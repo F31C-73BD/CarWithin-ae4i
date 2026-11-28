@@ -4327,6 +4327,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.18（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("「随画面传输（Wi-Fi）」下蓝牙耳机/车机蓝牙完全选不了（iOS 16 尤其明显）：音频会话没开 allowBluetoothA2DP")),
+                    (CWL("修改"), CWL("CarPlayAudio / BackgroundKeepAlive 的 .playback 加上 allowBluetoothA2DP（录音场景用 allowBluetooth）；保留「CarPlay 车载 → 强制扬声器」的环回兜底"))
+                ]),
                 changelogSection(CWL("1.3.17（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("iOS 16 用户反馈「启动本机 CarPlay」连不上、仪表不出画；iAP2 认证通过但没有 SETUP/RECORD。极核模式被强制「由 iPhone 输出」→ CarPlay 只协商视频、不带音频，iOS 16 建不起来")),
                     (CWL("修改"), CWL("声音页在仪表模式下也显示「由 iPhone 输出 / 随画面传输（Wi-Fi）」两个可选项并真正生效；默认「随画面传输」（老安装自动迁移）；另加诊断日志：系统版本/机型标识、CoreAccessories 私有方法清单、CarPlay 启动请求载荷"))

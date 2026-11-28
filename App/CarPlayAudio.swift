@@ -118,7 +118,11 @@ final class CarPlayAudio {
                 #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
                 let needsDuplexCategory = microphone != nil || Self.hasSpeakerOverride
-                var options: AVAudioSession.CategoryOptions = needsDuplexCategory ? [.defaultToSpeaker] : []
+                // .playback 必须带 allowBluetoothA2DP：否则蓝牙耳机/车机蓝牙不会出现在路由里，
+                // iOS 16 及以下会表现为「Wi-Fi 声音能用、蓝牙完全选不了」。
+                var options: AVAudioSession.CategoryOptions = needsDuplexCategory
+                    ? [.defaultToSpeaker, .allowBluetooth]
+                    : [.allowBluetoothA2DP]
                 if BackgroundKeepAlive.holdsAudioSession { options.insert(.mixWithOthers) }
                 let category: AVAudioSession.Category = needsDuplexCategory ? .playAndRecord : .playback
                 if session.category != category || session.mode != .default || session.categoryOptions != options {
@@ -263,7 +267,7 @@ final class CarPlayAudio {
             guard releaseSpeakerOverride else { return }
             hasSpeakerOverride = false
             try? session.overrideOutputAudioPort(.none)
-            try? session.setCategory(.playback, mode: .default, options: keepAlive ? [.mixWithOthers] : [])
+            try? session.setCategory(.playback, mode: .default, options: keepAlive ? [.allowBluetoothA2DP, .mixWithOthers] : [.allowBluetoothA2DP])
         }
         guard !keepAlive else { return }
         try? session.setActive(false, options: .notifyOthersOnDeactivation)

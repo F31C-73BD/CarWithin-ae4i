@@ -191,6 +191,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var zeehoAdaptiveSourceSize: InstrumentFrameSize?
     /// 本次会话是否已自动匹配过源画布（防反复重启）。
     var zeehoAdaptiveAutoMatched = false
+    /// 诊断：每 30 秒记录一次内存，定位 jetsam（用一会就被系统杀）。
+    var memoryLogTimer: Timer?
     var waitsForExternalOutput: Bool {
         outputMode != .browser && outputMode != .carLife && outputMode != .airPlay
     }
@@ -233,7 +235,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portName)（\($0.portType.rawValue)）" }.joined(separator: "、")
     }
     private var selectedZeehoFrameRate: ZeehoFrameRate {
-        if outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 { return selectedZeehoAE4iFrameRate }
+        if outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 { return selectedZeehoAE4iFrameRate }
         guard outputMode == .zeehoSEPlus else { return .fps25 }
         let rates = ZeehoFrameRate.allCases
         let index = max(0, min(zeehoSEPlusFrameRateControl.selectedSegmentIndex, rates.count - 1))
@@ -276,7 +278,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private var usesAutomaticZeehoAddress: Bool {
         if outputMode == .zeehoSEPlus { return zeehoSEPlusAutomaticSwitch.isOn }
-        return (outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8) && zeeho62AutomaticSwitch.isOn
+        return (outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6) && zeeho62AutomaticSwitch.isOn
     }
     private var activeZeehoAddressField: UITextField {
         outputMode == .zeehoSEPlus ? zeehoSEPlusAddressField : zeehoAddressField
@@ -377,9 +379,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title))
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. Append new modes after existing values.
-        case browser, carLife, airPlay, tailing, ninebot, zeeho, ninebotSeven, ninebot43, zeehoSEPlus, zeehoAE2, cfmoto5, cfmoto62, cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550, kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, zeehoAE4i, koveInstrument, zeehoAE4Max25, zeehoAdaptive, zeehoAE5iPro, zeehoAE4Pro, zeehoAE8
+        case browser, carLife, airPlay, tailing, ninebot, zeeho, ninebotSeven, ninebot43, zeehoSEPlus, zeehoAE2, cfmoto5, cfmoto62, cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550, kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, zeehoAE4i, koveInstrument, zeehoAE4Max25, zeehoAdaptive, zeehoAE5iPro, zeehoAE4Pro, zeehoAE8, zeehoAE6
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeehoAdaptive, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .koveInstrument, .moriniXCape1200, .kove450Rally, .kove800X, .zeehoAE4Max25]
+        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeehoAdaptive, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE6, .zeehoAE8, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .koveInstrument, .moriniXCape1200, .kove450Rally, .kove800X, .zeehoAE4Max25]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var title: String {
             switch self {
@@ -395,6 +397,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .zeehoAE5iPro: return CWL("极核 AE5i Pro（2025）")
             case .zeehoAE4Pro: return CWL("极核 AE4 Pro（2025）")
             case .zeehoAE8: return CWL("极核 AE8 MY25")
+            case .zeehoAE6: return CWL("极核 AE6（2025）")
             case .zeehoAE4Max25: return CWL("极核 AE4 MAX（2025）6.2 寸")
             case .zeeho: return CWL("极核一代屏（自适应）")
             case .zeehoSEPlus: return CWL("极核 SE+ 5/5.5 寸")
@@ -423,6 +426,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .zeehoAE5iPro: return .zeehoAE4i
             case .zeehoAE4Pro: return .zeehoAE4i
             case .zeehoAE8: return .zeehoAE4i
+            case .zeehoAE6: return .zeehoAE4i
             default: return nil
             }
         }
@@ -451,7 +455,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         /// 是否支持在 App 内调帧率/码率/编码档位。旧协议栈固定 25 FPS / Baseline；AE2 新栈但固定 auto/baseline。
         var supportsZeehoEncodingControls: Bool {
             switch self {
-            case .zeehoAE4i, .zeehoAE4Max25, .zeehoAdaptive, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8: return true
+            case .zeehoAE4i, .zeehoAE4Max25, .zeehoAdaptive, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8, .zeehoAE6: return true
             default: return false
             }
         }
@@ -488,7 +492,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return HeadUnitOutput.menuOrder.indices.contains(index) ? HeadUnitOutput.menuOrder[index] : .browser
     }
     /// 仪表自己出画面时，本机预览只是额外负担：离开 App 后暂停解码，也不再开画中画。
-    private var pausesLocalPreviewWhenInactive: Bool { outputMode == .zeehoSEPlus || outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 }
+    private var pausesLocalPreviewWhenInactive: Bool { outputMode == .zeehoSEPlus || outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 }
     private let carLifeAddressField = UITextField()
     private let carLifeStatus = StatusLabel()
     private func updateCarLifeStatus(_ message: String) {
@@ -578,6 +582,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         locationManager.delegate = self
         heading.font = .systemFont(ofSize: 32, weight: .bold)
         heading.numberOfLines = 0
+        // 诊断：每 30 秒记一次内存，定位「用一会就被系统杀」（jetsam）。
+        memoryLogTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self, self.running else { return }
+            let app = Self.residentMB()
+            let free = Self.availableMB()
+            self.log(CWL("内存：App {1} MB · 可用 {2} MB", [String(describing: app), String(describing: free)]))
+        }
 
         explanation.font = .preferredFont(forTextStyle: .body); explanation.textColor = .secondaryLabel; explanation.numberOfLines = 0
         [heading, explanation, statusLabel, connectionHelp, networkSummary].forEach { $0.adjustsFontForContentSizeCategory = true; $0.lineBreakMode = .byWordWrapping }
@@ -1130,7 +1141,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if let profile = outputMode.zeehoProfile {
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
             // 全系自适应 / 一代屏 / 二代屏 / AE5i Pro：仪表上报尺寸后自动用上报尺寸做源画布，保证 1:1。
-            let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8
+            let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6
             let size = (adaptive ? zeehoAdaptiveSourceSize : nil)
                 ?? (profile == .zeehoSEPlus ? selectedZeehoCanvas.size : profile.preferredSize)
             return DisplayPlan(width: size.width, height: size.height, fps: selectedZeehoFrameRate.sourceFPS,
@@ -1371,7 +1382,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func brand(of mode: HeadUnitOutput) -> HeadUnitBrand {
         switch mode {
         case .ninebot, .ninebotSeven, .ninebot43: return .ninebot
-        case .zeeho, .zeehoAE4i, .zeehoAE4Max25, .zeehoSEPlus, .zeehoAE2, .zeehoAdaptive, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8: return .zeeho
+        case .zeeho, .zeehoAE4i, .zeehoAE4Max25, .zeehoSEPlus, .zeehoAE2, .zeehoAdaptive, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8, .zeehoAE6: return .zeeho
         case .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR: return .cfmoto
         case .tailing: return .tailing
         default: return .motorcycle
@@ -1554,6 +1565,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    /// App 当前常驻内存（MB）。
+    private static func residentMB() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Int(info.resident_size / 1_048_576) : -1
+    }
+
+    /// 系统给本进程剩余的可用内存（MB）。
+    private static func availableMB() -> Int {
+        let bytes = os_proc_available_memory()
+        return bytes > 0 ? bytes / 1_048_576 : -1
+    }
+
     /// 分辨率 → 车型。
     private static func model(for sizeText: String) -> HeadUnitOutput? {
         switch sizeText {
@@ -1646,7 +1675,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// 全系/一代/二代/AE5i Pro：仪表上报尺寸后，自动把源画布匹配成上报尺寸（1:1），必要时重启一次。
     private func autoMatchAdaptiveSourceSize(_ sizeText: String) {
-        let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8
+        let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6
         guard adaptive, !zeehoAdaptiveAutoMatched, let reported = Self.parseFrameSize(sizeText) else { return }
         zeehoAdaptiveAutoMatched = true
         // 一代屏走旧协议栈，固定 1024 宽；480/484/488 原样输出，源画布跟着上报高度即可。
@@ -1673,13 +1702,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func updateZeehoStats(fps: Double, bitrate: Int) {
         let target = activeZeehoFrameRate.rawValue
         let bitrateChoice: String
-        if outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 {
+        if outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 {
             let option = selectedZeehoAE4iBitrate
             bitrateChoice = option == .auto ? CWL("自动") : "\(option.rawValue) Mbit/s"
         } else {
             bitrateChoice = CWL("自动")
         }
-        let profile = (outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8) && selectedZeehoAE4iEncodeProfile == .main ? "Main" : "Baseline"
+        let profile = (outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6) && selectedZeehoAE4iEncodeProfile == .main ? "Main" : "Baseline"
         let meter = [meterName, meterSizeText].compactMap { $0 }.joined(separator: " · ")
         let meterText = meter.isEmpty ? "" : meter + (recognizedZeehoModel.map { " · 识别：" + $0 } ?? "")
         let stats = String(format: CWL("帧率 %.1f/%d · 码率 %.1f/%@ · 编码 %@"),
@@ -1693,7 +1722,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if let name = meterName {
             if name.hasPrefix("CFDL29-F200") { return CWL("极核二代屏（AE4i Pro+）") }
             if name.hasPrefix("CFDL29-FE4V") { return CWL("极核 AE3 Pro") }
-            if name.hasPrefix("CFDL29-FB71") { return CWL("极核 AE6 U") }
+            if name.hasPrefix("CFDL29-FB71") { return CWL("极核 AE6（2025）") }
             // ZEEHO-xxxxxx 系列按上报尺寸识别（同尺寸的 AE4 Pro / AE5i Pro 合并显示）。
             if name.range(of: "^ZEEHO-[A-Fa-f0-9]{6}$", options: .regularExpression) != nil {
                 switch meterSizeText {
@@ -2382,6 +2411,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             revealSettings(wifi: true); return
         }
         let password = !requiresWiFiCredentials || openNetworkSwitch.isOn ? "" : (passwordField.text ?? "")
+        // 提醒：预设勾了「无密码」但仪表热点可能有密码 —— CarPlay 会连不上，表现为有界面、没画面。
+        if requiresWiFiCredentials, openNetworkSwitch.isOn, !(ssidField.text ?? "").isEmpty {
+            log(CWL("提示：当前 Wi-Fi 预设标记为「无密码」。如果仪表热点其实有密码，CarPlay 会连不上（有界面但没画面），请到 Wi-Fi 设置里填上密码。"))
+        }
         if modeControl.selectedSegmentIndex == 2 {
             guard let identity, let target = remoteTarget else {
                 statusLabel.text = CWL("请先选择 iPad 接收端，并确保两台设备位于同一 Wi-Fi。"); return
@@ -2946,7 +2979,7 @@ extension ReceiverViewController {
         let brands: [(String, [HeadUnitOutput])] = [
             (CWL("九号"), [.ninebot43, .ninebot, .ninebotSeven]),
             (CWL("台铃"), [.tailing]),
-            (CWL("极核"), [.zeehoAdaptive, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8]),
+            (CWL("极核"), [.zeehoAdaptive, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE6, .zeehoAE8]),
             (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR]),
             (CWL("首驱"), [.shouqu]),
             (CWL("贝纳利"), [.benelliTRK]), (CWL("无极"), [.vogeDS800X]),
@@ -3857,12 +3890,13 @@ extension ReceiverViewController {
             case .carLife: return carLifeOutputSections()
             case .airPlay: return airPlayOutputSections()
             case .tailing: return tailingOutputSections()
-            case .zeeho, .zeehoAE4i, .zeehoSEPlus, .zeehoAE2, .zeehoAdaptive, .zeehoAE4Max25, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8:
+            case .zeeho, .zeehoAE4i, .zeehoSEPlus, .zeehoAE2, .zeehoAdaptive, .zeehoAE4Max25, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8, .zeehoAE6:
                 let name: String
                 switch outputMode {
                 case .zeehoAE2: name = "极核 AE2 Pro 5 寸"
                 case .zeehoSEPlus: name = "极核 AE4 SE+ 升级版 5/5.5 寸"
                 case .zeehoAE4i: name = CWL("极核二代屏（自适应）")
+                case .zeehoAE6: name = CWL("极核 AE6（2025）")
                 case .zeehoAE4Max25: name = CWL("极核 AE4 MAX（2025）6.2 寸")
                 case .zeehoAdaptive: name = CWL("极核全系自适应")
                 case .zeehoAE5iPro: name = CWL("极核 AE5i Pro（2025）")
@@ -4327,6 +4361,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.19（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("AE6 Pro 放歌时 Opus 48000 音频解码报 -50（导航播报没声、音频被打断）；AE6 会发 0x10350 导致会话被当成「未支持」断掉；没有 AE6 车型档；Wi-Fi 预设勾「无密码」时 CarPlay 连不上却没有提示；长时间投屏后 App 被系统按 jetsam 杀掉（JetsamEvent 实证 App 4.07 GB + videocodecd 3.65 GB）")),
+                    (CWL("修改"), CWL("Opus 改可变帧长（mFramesPerPacket=0），连续解码失败只停该路音频不影响画面；0x10350/0x103b0/0x103a0 等改为记日志+空 ack；新增「极核 AE6（2025）」车型档 + 识别（CFDL29-FB71）；Wi-Fi 预设标记无密码时启动前提示；CarPlay 传输组打印原始字节便于诊断；视频编码缓冲改用 CVPixelBufferPool 复用（修内存泄漏）；每 30 秒记录 App 与系统可用内存"))
+                ]),
                 changelogSection(CWL("1.3.18（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("「随画面传输（Wi-Fi）」下蓝牙耳机/车机蓝牙完全选不了（iOS 16 尤其明显）：音频会话没开 allowBluetoothA2DP")),
                     (CWL("修改"), CWL("CarPlayAudio / BackgroundKeepAlive 的 .playback 加上 allowBluetoothA2DP（录音场景用 allowBluetooth）；保留「CarPlay 车载 → 强制扬声器」的环回兜底"))

@@ -34,12 +34,38 @@ final class InstrumentVideoCanvas {
         }
     }
 
+    private var pools: [String: CVPixelBufferPool] = [:]
+
+    /// 复用像素缓冲：每帧 CVPixelBufferCreate 会造成 40+ MB/s 的 IOSurface 分配 churn，
+    /// 长时间投屏会堆到几 GB 并被系统按 jetsam 杀掉（见 JetsamEvent 实证）。
+    private func pool(width: Int, height: Int) -> CVPixelBufferPool? {
+        let key = "\(width)x\(height)"
+        if let pool = pools[key] { return pool }
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey: width,
+            kCVPixelBufferHeightKey: height,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            kCVPixelBufferPoolMinimumBufferCountKey: 3
+        ]
+        var pool: CVPixelBufferPool?
+        guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess,
+              let pool else { return nil }
+        pools[key] = pool
+        return pool
+    }
+
     func fittedImage(_ image: CVPixelBuffer, width: Int, height: Int) throws -> CVPixelBuffer {
         if bmsOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
         var buffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
-                                         [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
-        guard status == kCVReturnSuccess, let buffer else { throw CanvasError.allocation(status) }
+        if let pool = pool(width: width, height: height) {
+            CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        }
+        if buffer == nil {
+            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                                [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+        }
+        guard let buffer else { throw CanvasError.allocation(kCVReturnError) }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         compositor.render(fittedCanvas(image, in: bounds), to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
         return buffer

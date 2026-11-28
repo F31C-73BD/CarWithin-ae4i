@@ -144,6 +144,9 @@ final class SameDeviceProbe {
                 if let value = nested.first(where: { $0.id == 0 })?.value.first {
                     onLog?(CWL("CarPlay 可用传输 {1}：{2}", [String(describing: group.id), String(describing: value)]))
                 }
+                // 诊断：把每个传输组的原始字节也打出来，便于对比 iOS 16/17/27 的字段结构。
+                onLog?(CWL("CarPlay 传输组 {1}：{2}", [String(describing: group.id),
+                    group.value.map { String(format: "%02X", $0) }.joined(separator: " ")]))
             }
             if controlConnected || (!expectsLocalControl && requested) { return }
             try requestSession(configuration)

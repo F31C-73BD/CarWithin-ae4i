@@ -582,6 +582,11 @@ enum Zeeho62Legacy {
                 case 0x10690 where isZeeho, 0x10780 where isZeeho:
                     // 极核上报 FTP 速率和运行日志，投屏会话只确认收到。
                     break
+                case 0x10350 where isZeeho, 0x103b0 where isZeeho, 0x103a0 where isZeeho,
+                     0x10470 where isZeeho, 0x104a0 where isZeeho:
+                    // AE6 等新表会发这些通知：记日志 + 空 ack，不再当作「未支持」而断连。
+                    log(String(format: "极核通知 0x%08x（%d 字节），已空 ack 继续", request.command, request.payload.count))
+                    break
                 case 0x103e0 where isZeeho:
                     // 0x103e1 是收件确认。序列号校验结果使用独立命令。
                     log("极核收到序列号校验请求，等待仪表继续媒体协商")

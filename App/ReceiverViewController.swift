@@ -175,7 +175,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 极核卡片标题（随车型变化：品牌+型号+仪表连接）。
     var zeehoCardTitleLabel: UILabel?
     /// 实验开关：媒体协商改为 JPEG。
-    private let zeehoJPEGSwitch = UISwitch()
+    /// 媒体格式二选一：H.264（默认）/ JPEG（部分旧屏）。挪到「连接设置」页。
+    private let zeehoFormatControl = ChoiceMenu(items: [CWL("H.264（默认）"), CWL("JPEG（部分旧屏）")])
     /// 车型与仪表分辨率不符时的“一键切换”按钮。
     private var zeehoFixButton: UIButton?
     /// 外部输出（极核/春风/九号/台铃）必须先连上仪表，App 内才显示预览。
@@ -392,6 +393,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let keepAliveSwitch = UISwitch()
     private let locationKeepAlive = LocationKeepAlive()
     private let locationKeepAliveSwitch = UISwitch()
+    /// 连上仪表 Wi-Fi 后自动启动（参考 liberty322 的 AutoStartCoordinator）。
+    private let autoStartSwitch = UISwitch()
+    private var autoStartTimer: Timer?
+    /// 用户手动停止后抑制自动启动，直到仪表 Wi-Fi 断开（避免「停了 3 秒又自己起来」）。
+    private var autoStartSuppressed = false
+    private var autoStartTicks = 0
+    /// 用户最后一次在使用界面的时间：自动启动只在这个时间之后 30 分钟内生效。
+    private var lastActiveAt = Date()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title))
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. Append new modes after existing values.
@@ -769,23 +778,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoButtons.spacing = 8
         zeehoButtons.distribution = .fillEqually
         zeehoCard.addArrangedSubview(zeehoButtons)
-        let jpegRow = UIStackView()
-        jpegRow.axis = .horizontal
-        jpegRow.alignment = .center
-        jpegRow.spacing = 8
-        let jpegLabel = UILabel()
-        jpegLabel.text = CWL("媒体格式 JPEG（实验，部分旧屏只认 JPEG）")
-        jpegLabel.font = .preferredFont(forTextStyle: .footnote)
-        jpegLabel.textColor = .secondaryLabel
-        jpegLabel.numberOfLines = 0
-        jpegRow.addArrangedSubview(jpegLabel)
-        zeehoJPEGSwitch.isOn = ReceiverConfiguration.zeehoJPEGHandshake
-        zeehoJPEGSwitch.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            ReceiverConfiguration.zeehoJPEGHandshake = self.zeehoJPEGSwitch.isOn
-        }, for: .valueChanged)
-        jpegRow.addArrangedSubview(zeehoJPEGSwitch)
-        zeehoCard.addArrangedSubview(jpegRow)
+        // 媒体格式已挪到「连接设置」页的二选一（H.264 / JPEG），主页不再放开关。
         stack.addArrangedSubview(zeehoCard)
 
         configureConnectionCard(cfmotoCard, title: "春风仪表连接", symbol: "scooter", color: .systemBlue,
@@ -917,7 +910,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if !self.displayedVideo {
                     self.displayedVideo = true
                     self.refreshInlinePreview()
-                    self.displayedVideo = true; self.statusLabel.text = CWL("正在显示 CarPlay")
+                    self.displayedVideo = true; self.statusLabel.text = self.testingCasting ? CWL("测试投屏中…") : CWL("正在显示 CarPlay")
                     self.clearStartupHint()
                     self.networkStartupTask?.cancel()
                     self.networkStartupTask = nil
@@ -1707,6 +1700,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     // 记住尺寸：之后测试投屏和自适应投屏都直接按它走，不再撞车型。
                     UserDefaults.standard.set(text.replacingOccurrences(of: "×", with: "x"), forKey: "lastTestedSize")
                     log(CWL("测试投屏结果：{1}", [summary]))
+                    statusLabel.text = CWL("测试成功：{1}", [summary])
                 }
                 refreshModelMismatchHint()
                 autoMatchAdaptiveSourceSize(text)
@@ -2058,7 +2052,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let combo = ZeehoAdaptiveCombo.allCases.indices.contains(zeehoAdaptiveAttemptIndex)
                     ? ZeehoAdaptiveCombo.allCases[zeehoAdaptiveAttemptIndex] : ZeehoAdaptiveCombo.newH264
                 config.zeehoProfile = combo.profile
-                ReceiverConfiguration.zeehoJPEGHandshake = combo.jpeg
+                // 只改本次会话，不写用户设置（见 BD）。
+                ReceiverConfiguration.zeehoJPEGSessionOverride = combo.jpeg
                 config.zeehoFrameRate = selectedZeehoFrameRate
                 activeZeehoFrameRate = config.zeehoFrameRate
                 config.zeehoVideoMode = selectedZeehoVideoMode
@@ -2430,7 +2425,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func toggleReceiver() {
-        if running || waitingForNetwork { stop(); return }
+        if running || waitingForNetwork { autoStartSuppressed = true; stop(); return }
         if !restartingAutomatically {
             networkRestartCount = 0
             if outputMode == .zeehoAdaptive { zeehoAdaptiveAttemptIndex = savedZeehoAdaptiveComboIndex() ?? 0 }
@@ -2536,9 +2531,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         rebuildModelMenu(); modeControl.isEnabled = false; setEditing(false)
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
             antBMS.setReceiving(true)
-            startButton.setTitle(CWL("停止 CarPlay"), for: .normal)
+            startButton.setTitle(testingCasting ? CWL("停止测试投屏") : CWL("停止 CarPlay"), for: .normal)
             startButton.configuration?.image = UIImage(systemName: "stop.fill")
-            statusLabel.text = CWL("正在启动本机 CarPlay…")
+            statusLabel.text = testingCasting ? CWL("正在测试投屏…") : CWL("正在启动本机 CarPlay…")
             UIApplication.shared.isIdleTimerDisabled = true
             let startupID = UUID()
             localStartupID = startupID
@@ -2658,6 +2653,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false) {
         testingCasting = false
+        ReceiverConfiguration.zeehoJPEGSessionOverride = nil
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
         if !keepVehicleNavigation {
@@ -2870,6 +2866,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func becameActive() {
         videoSurface.previewFrameRate = nil
+        lastActiveAt = Date()
         refreshNetworkAddresses()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
@@ -3139,6 +3136,35 @@ extension ReceiverViewController {
         locationKeepAlive.onLog = { [weak self] message in self?.log(message) }
         locationKeepAliveSwitch.isOn = defaults.object(forKey: "locationKeepAlive") as? Bool ?? false
         locationKeepAliveSwitch.addTarget(self, action: #selector(locationKeepAliveChanged), for: .valueChanged)
+        autoStartSwitch.isOn = defaults.bool(forKey: "autoStart")
+        autoStartSwitch.addTarget(self, action: #selector(autoStartChanged), for: .valueChanged)
+        // 每 3 秒检查一次：连上仪表 Wi-Fi 且未在投屏时自动启动（可关）。
+        // 条件需连续命中 2 次（约 6 秒）才启动；用户手动停止后不再自动启动，直到 Wi-Fi 断开。
+        autoStartTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard self.autoStartSwitch.isOn, !self.running, !self.waitingForNetwork,
+                  self.outputMode.zeehoProfile != nil else {
+                self.autoStartTicks = 0
+                return
+            }
+            // 30 分钟内用户还在用 App 才自动启动；太久没动就不擅自拉起 CarPlay。
+            guard Date().timeIntervalSince(self.lastActiveAt) <= 30 * 60 else {
+                self.autoStartTicks = 0
+                return
+            }
+            guard ReceiverConfiguration.wifiIPv4Address() != nil else {
+                self.autoStartSuppressed = false
+                self.autoStartTicks = 0
+                return
+            }
+            guard !self.autoStartSuppressed else { return }
+            // 蓝牙只是记录，不参与判断：iOS 同时连着耳机和车机，音频路由是哪个都不该挡自动启动。
+            self.autoStartTicks += 1
+            guard self.autoStartTicks >= 2 else { return }
+            self.autoStartTicks = 0
+            self.log(CWL("自动启动：已连上仪表 Wi-Fi，开始启动"))
+            self.toggleReceiver()
+        }
         let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
         let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
         let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
@@ -3210,6 +3236,8 @@ extension ReceiverViewController {
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
         backgroundSurvivalControl.selectedSegmentIndex = backgroundSurvivalMode == .pictureInPicture ? 1 : 0
         backgroundSurvivalControl.addTarget(self, action: #selector(backgroundSurvivalChanged), for: .valueChanged)
+        zeehoFormatControl.selectedSegmentIndex = ReceiverConfiguration.zeehoJPEGHandshake ? 1 : 0
+        zeehoFormatControl.addTarget(self, action: #selector(zeehoFormatChanged), for: .valueChanged)
         videoOutputPortField.text = String(defaults.object(forKey: "videoOutputPort") as? Int ?? 9888)
         secureVideoOutputPortField.text = (defaults.object(forKey: "secureVideoOutputPort") as? Int).map { String($0) }
         for (field, label) in [(videoOutputPortField, CWL("HTTP 端口")), (secureVideoOutputPortField, CWL("HTTPS 端口"))] {
@@ -3354,6 +3382,14 @@ extension ReceiverViewController {
     }
     @objc private func audioSettingChanged() {
         UserDefaults.standard.set(selectedSoundOutput.rawValue, forKey: "soundOutput")
+    }
+    @objc private func autoStartChanged() {
+        UserDefaults.standard.set(autoStartSwitch.isOn, forKey: "autoStart")
+        reloadVisibleSettings()
+    }
+    @objc private func zeehoFormatChanged() {
+        ReceiverConfiguration.zeehoJPEGHandshake = zeehoFormatControl.selectedSegmentIndex == 1
+        log(CWL("媒体格式改为 {1}，下次启动生效", [zeehoFormatControl.selectedSegmentIndex == 1 ? "JPEG" : "H.264"]))
     }
     @objc private func backgroundSurvivalChanged() {
         backgroundSurvivalMode = backgroundSurvivalControl.selectedSegmentIndex == 1 ? .pictureInPicture : .audio
@@ -4013,7 +4049,9 @@ extension ReceiverViewController {
                     .control(CWL("画中画（稳定）"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming),
                     .control(CWL("定位（耗电）"), icon: ("location.fill", .systemRed), locationKeepAliveSwitch)
                 ]),
-                SettingsSection(footer: CWL("「定位」仅在投屏期间开启低精度定位，用于保持 App 在后台运行；不记录、不上传位置，停止投屏后立即关闭。首次开启需在系统里允许「始终」定位。"), [])
+                SettingsSection(footer: CWL("「定位」仅在投屏期间开启低精度定位，用于保持 App 在后台运行；不记录、不上传位置，停止投屏后立即关闭。首次开启需在系统里允许「始终」定位。「连上仪表后自动启动」需要保持后台保活开启（音频或定位），否则 App 被系统挂起后无法自动启动；用户 30 分钟内用过 App 才会自动启动。"), [
+                    .control(CWL("连上仪表后自动启动"), icon: ("bolt.fill", .systemYellow), autoStartSwitch)
+                ])
             ]
         }
     }
@@ -4046,6 +4084,7 @@ extension ReceiverViewController {
                 default: name = CWL("极核一代屏（自适应）")
                 }
                 var rows: [SettingsRow] = []
+                rows.append(.control(CWL("媒体格式"), icon: ("film", .systemTeal), zeehoFormatControl))
                 rows.append(.control("自动查找仪表 IP", icon: ("network", .systemBlue), outputMode == .zeehoSEPlus ? zeehoSEPlusAutomaticSwitch : zeeho62AutomaticSwitch))
                 if outputMode == .zeehoSEPlus {
                     rows.append(.control(CWL("仪表目标帧率"), icon: ("gauge.with.dots.needle.67percent", .systemGreen), zeehoSEPlusFrameRateControl))

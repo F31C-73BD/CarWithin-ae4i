@@ -78,7 +78,8 @@ enum TailingDiscovery {
 
     static func connect(localIP: String, port: UInt16,
                         track: @escaping (TailingSocket) throws -> TailingSocket,
-                        check: @escaping () throws -> Void) throws -> (address: String, socket: TailingSocket) {
+                        check: @escaping () throws -> Void,
+                        verify: ((TailingSocket) -> Bool)? = nil) throws -> (address: String, socket: TailingSocket) {
         guard let mask = netmask(localIP: localIP) else {
             throw TailingError.protocolFailure("无法读取当前 Wi-Fi 子网，请连接仪表 Wi-Fi，或关闭自动查找并填写仪表 IP")
         }
@@ -102,6 +103,11 @@ enum TailingDiscovery {
                         socket = next
                         try next.connect(localIP: localIP, remoteIP: address, port: port, timeout: 0.4)
                         try check()
+                        // 协议验真：开着的端口不代表是 PXC 仪表，必须回 0x70000011 才算。
+                        if let verify, !verify(next) {
+                            next.close()
+                            return
+                        }
                         results.add(address: address, socket: next)
                     } catch { socket?.close() }
                 }

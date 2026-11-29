@@ -73,7 +73,14 @@ final class TailingConnection: @unchecked Sendable {
         if targetIP.isEmpty && isZeeho {
             log("极核正在自动查找仪表 IP，本机 Wi-Fi 地址 \(localIP)")
             let discovered = try TailingDiscovery.connect(localIP: localIP, port: ports.announcement,
-                track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() })
+                track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() },
+                verify: { socket in
+                    // 协议验真：发 0x70000010，必须回 0x70000011 才算找到仪表。
+                    let body = TailingProtocol.json(["phoneType": "iOS", "packageName": phone.package])
+                    guard (try? socket.write(TailingProtocol.control(0x70000010, payload: body))) != nil else { return false }
+                    guard let reply = try? TailingProtocol.readControl({ try socket.readExactly($0, timeout: 1.5) }) else { return false }
+                    return reply.command == 0x70000011
+                })
             targetIP = discovered.address
             discoveredSocket = discovered.socket
             log("极核发现仪表候选地址 \(targetIP)，正在验证 PXC 投屏请求")
@@ -517,9 +524,9 @@ final class TailingConnection: @unchecked Sendable {
                 condition.unlock()
                 // 回退：0x11 保持 8 字节（encoder + width + height）。
                 // 之前照抄春风加 ext 字节属于未验证的协议改动，先撤回。
-                payload = TailingProtocol.mediaConfiguration(size: size, h264: isZeeho && !ReceiverConfiguration.zeehoJPEGHandshake)
+                payload = TailingProtocol.mediaConfiguration(size: size, h264: isZeeho && !ReceiverConfiguration.zeehoJPEGActive)
                 response = 0x11
-                log("媒体身份回显校验通过，仪表报告 \(reported)，回应 \(isZeeho ? "H.264" : "JPEG") / \(size)")
+                log("媒体身份回显校验通过，仪表报告 \(reported)，回应 \(isZeeho && !ReceiverConfiguration.zeehoJPEGActive ? "H.264" : "JPEG") / \(size)")
             case 0x70:
                 condition.lock(); let ready = mediaSize != nil; condition.unlock()
                 guard ready else { throw TailingError.protocolFailure(CWL("仪表在配置完成前请求媒体启动")) }

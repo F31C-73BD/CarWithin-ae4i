@@ -38,6 +38,10 @@ struct ReceiverConfiguration {
         get { UserDefaults.standard.bool(forKey: "zeehoJPEGHandshake") }
         set { UserDefaults.standard.set(newValue, forKey: "zeehoJPEGHandshake") }
     }
+    /// 会话级临时覆盖：自动回退 / 全系自适应组合只影响本次连接，不写用户设置。
+    static var zeehoJPEGSessionOverride: Bool?
+    /// 本次连接实际使用的媒体格式（优先会话覆盖）。
+    static var zeehoJPEGActive: Bool { zeehoJPEGSessionOverride ?? zeehoJPEGHandshake }
     var zeehoVideoMode: ZeehoVideoMode = .transcode
     /// 新一代 6.2 寸（AE4i Pro+）可单独调的码率与 H.264 档位。
     var zeehoBitrate: ZeehoBitrate = .auto

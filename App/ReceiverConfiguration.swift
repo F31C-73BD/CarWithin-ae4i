@@ -30,6 +30,8 @@ struct ReceiverConfiguration {
     var zeehoAutomaticAddress = false
     var zeehoProfile: TailingDisplayProfile = .zeeho62
     var zeehoFrameRate: ZeehoFrameRate = .fps25
+    /// 测试投屏：不依赖 CarPlay 画面，用生成的测试画面走完整协议，用来确认尺寸与车型。
+    var zeehoTestPattern = false
 
     /// 实验：媒体协商时声明 JPEG 而不是 H.264（部分新屏可能只认 JPEG）。
     static var zeehoJPEGHandshake: Bool {

@@ -141,6 +141,7 @@ final class NativeReceiver {
                         encodeProfile: configuration.zeehoEncodeProfile,
                         videoMode: configuration.zeehoVideoMode,
                         sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height), phone: phone,
+                        testPattern: configuration.zeehoTestPattern,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
                         onStats: { [weak self] fps, bps in

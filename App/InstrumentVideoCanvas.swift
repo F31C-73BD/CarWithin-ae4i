@@ -2,6 +2,7 @@ import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
+import UIKit
 
 /// Shared canvas for Ninebot JPEG and Ninebot/ZEEHO H.264 outputs. Used only on the output queue.
 final class InstrumentVideoCanvas {
@@ -88,5 +89,82 @@ final class InstrumentVideoCanvas {
             translationX: bmsConfiguration.position.isAtRight ? bounds.maxX - margin - scaledOverlay.extent.width : margin,
             y: bmsConfiguration.position.isAtTop ? bounds.maxY - margin - scaledOverlay.extent.height : margin))
         return overlay.composited(over: canvas).cropped(to: bounds)
+    }
+}
+
+/// 「测试投屏」用的画面：彩条 + 时间 + 尺寸/帧率，并明确标注「CarWithin 测试画面」。
+/// 只用于测试投屏，不参与 CarPlay 转发。
+final class TestPatternCanvas {
+    private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+    private var pools: [String: CVPixelBufferPool] = [:]
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    private func pool(width: Int, height: Int) -> CVPixelBufferPool? {
+        let key = "\(width)x\(height)"
+        if let pool = pools[key] { return pool }
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey: width,
+            kCVPixelBufferHeightKey: height,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            kCVPixelBufferPoolMinimumBufferCountKey: 3
+        ]
+        var pool: CVPixelBufferPool?
+        guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess,
+              let pool else { return nil }
+        pools[key] = pool
+        return pool
+    }
+
+    /// 生成一帧测试画面（尺寸以仪表上报为准）。
+    func render(width: Int, height: Int, fps: Int) -> CVPixelBuffer? {
+        let size = CGSize(width: width, height: height)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            draw(in: context.cgContext, size: size, fps: fps)
+        }
+        var buffer: CVPixelBuffer?
+        if let pool = pool(width: width, height: height) {
+            CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        }
+        guard let buffer, let cgImage = image.cgImage else { return nil }
+        compositor.render(CIImage(cgImage: cgImage), to: buffer,
+                          bounds: CGRect(origin: .zero, size: size), colorSpace: CGColorSpaceCreateDeviceRGB())
+        return buffer
+    }
+
+    private func draw(in context: CGContext, size: CGSize, fps: Int) {
+        let width = size.width, height = size.height
+        context.setFillColor(UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1).cgColor)
+        context.fill(CGRect(origin: .zero, size: size))
+        let bars: [UIColor] = [.white, .yellow, .cyan, .green, .magenta, .red, .blue]
+        let barWidth = width / CGFloat(bars.count)
+        let barHeight = height * 0.42
+        for (index, color) in bars.enumerated() {
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: CGFloat(index) * barWidth, y: 0, width: barWidth + 1, height: barHeight))
+        }
+        let titleSize = max(14, width / 24)
+        draw("CarWithin 测试画面", at: CGPoint(x: width / 2, y: barHeight + height * 0.10), size: titleSize, weight: .bold, color: .white)
+        draw("\(Int(width))×\(Int(height)) · 目标 \(fps) FPS", at: CGPoint(x: width / 2, y: barHeight + height * 0.28),
+             size: titleSize * 0.8, weight: .semibold, color: UIColor(white: 0.85, alpha: 1))
+        draw(Self.clock.string(from: Date()), at: CGPoint(x: width / 2, y: barHeight + height * 0.40),
+             size: titleSize * 1.2, weight: .heavy, color: .white)
+        draw("看到这个画面说明连接与尺寸协商正常", at: CGPoint(x: width / 2, y: barHeight + height * 0.54),
+             size: titleSize * 0.62, weight: .regular, color: UIColor(white: 0.6, alpha: 1))
+    }
+
+    private func draw(_ text: String, at point: CGPoint, size: CGFloat, weight: UIFont.Weight, color: UIColor) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: size, weight: weight),
+            .foregroundColor: color
+        ]
+        let string = NSAttributedString(string: text, attributes: attributes)
+        let bounds = string.boundingRect(with: CGSize(width: .greatestFiniteMagnitude, height: size * 2),
+                                         options: [.usesLineFragmentOrigin], context: nil)
+        string.draw(at: CGPoint(x: point.x - bounds.width / 2, y: point.y))
     }
 }

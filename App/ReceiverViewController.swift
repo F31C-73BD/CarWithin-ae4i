@@ -186,6 +186,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var autoReconnectScheduled = false
     /// 首次断连时间：重连窗口从这里起算（与春风一致，最多撑 3 分钟）。
     var autoReconnectSince: Date?
+    /// 测试投屏：下一次启动时用测试画面代替 CarPlay 画面。
+    var testPatternMode = false
+    /// 当前这次投屏就是「测试投屏」（用来决定要不要保存检测到的尺寸/车型）。
+    var testingCasting = false
     /// 本次会话是否已经因为“分辨率不匹配”自动换过车型（只换一次，避免来回跳）。
     var mismatchFixAttempted = false
     /// 本次会话是否已自动尝试过 JPEG 回退（只试一次）。
@@ -1687,6 +1691,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if let text = Self.parseSize(from: rest), text != meterSizeText {
                 meterSizeText = text
                 changed = true
+                if testingCasting {
+                    // 测试投屏拿到了尺寸：保存下来，下次启动 CarPlay 直接套用。
+                    let summary = "\(text) · \(recognizedZeehoModel ?? CWL("未知型号"))"
+                    UserDefaults.standard.set(summary, forKey: "lastTestInstrument")
+                    log(CWL("测试投屏结果：{1}", [summary]))
+                }
                 refreshModelMismatchHint()
                 autoMatchAdaptiveSourceSize(text)
                 if text == "2048×968", outputMode.zeehoProfile != nil, outputMode != .zeehoAE4i, outputMode != .zeehoAdaptive, !running {
@@ -2485,6 +2495,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
             configureDisplay(&config)
+            config.zeehoTestPattern = testPatternMode
+            testingCasting = testPatternMode
+            testPatternMode = false
             do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
                     log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
                 revealSettings(); statusLabel.text = error.localizedDescription; return
@@ -2625,6 +2638,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func stop(keepVehicleNavigation: Bool = false) {
+        testingCasting = false
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
         if !keepVehicleNavigation {
@@ -3532,6 +3546,7 @@ extension ReceiverViewController {
                 kind: .info))
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray), detail: { CWL("车型选择") }) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("后台保活"), icon: ("bolt.shield.fill", .systemOrange), detail: { [unowned self] in self.backgroundSurvivalDetail() }) { [unowned self] in self.backgroundPage() })
+            connection.append(.action(CWL("测试投屏"), icon: ("play.rectangle.fill", .systemTeal), detail: { [unowned self] in self.lastTestSummary() }) { [unowned self] in self.startTestCasting() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
             }
@@ -3932,6 +3947,26 @@ extension ReceiverViewController {
     }
 
     // MARK: 输出方式
+
+    /// 上次测试投屏的结果（启动时不用再撞车型）。
+    private func lastTestSummary() -> String {
+        UserDefaults.standard.string(forKey: "lastTestInstrument") ?? CWL("先测尺寸与车型")
+    }
+
+    /// 测试投屏：不启动 CarPlay 画面，只用生成的测试画面走完整协议。
+    @objc private func startTestCasting() {
+        guard !running else {
+            alert(CWL("请先停止当前投屏"), CWL("测试投屏需要先停止正在运行的投屏。"))
+            return
+        }
+        guard outputMode.zeehoProfile != nil else {
+            alert(CWL("仅极核车型支持"), CWL("测试投屏目前只对极核车型开放。"))
+            return
+        }
+        testPatternMode = true
+        log(CWL("开始测试投屏：不启动 CarPlay 画面，先确认仪表尺寸与车型"))
+        toggleReceiver()
+    }
 
     /// 主页「后台保活」行的副标题：列出当前开启的保活方式。
     private func backgroundSurvivalDetail() -> String {
@@ -4445,6 +4480,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.25（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("判断车型必须真投一轮 CarPlay，CarPlay 起不来时完全没法定位是协议问题还是画面问题")),
+                    (CWL("修改"), CWL("新增主页「测试投屏」：不启动 CarPlay 画面，用生成的测试画面（彩条 + 时间 + 尺寸/帧率 + 「CarWithin 测试画面」）走完整协议（发现/握手/身份/媒体配置），拿到仪表真实尺寸与车型并保存，主页显示上次结果；之后启动 CarPlay 可直接按已知尺寸走"))
+                ]),
                 changelogSection(CWL("1.3.24（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("后台保活只有「音频」一种，锁屏后容易被系统挂起；入口藏在二级设置里不好找")),
                     (CWL("修改"), CWL("新增「后台保活」页：音频（省电）/ 画中画（稳定）/ 定位（耗电）三种可同时开启；入口放到主页「连接与输出」下方；「输出设置」加「车型选择」备注；定位仅在投屏期间开启、停止即关，只保活不记录不上传"))

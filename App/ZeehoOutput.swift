@@ -21,6 +21,7 @@ final class ZeehoOutput {
                frameRate: ZeehoFrameRate = .fps25,
                bitrateOverride: Int? = nil, encodeProfile: ZeehoEncodeProfile = .baseline,
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
+               testPattern: Bool = false,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, onStats: ((Double, Int) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
@@ -37,6 +38,7 @@ final class ZeehoOutput {
                            sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
+                           testPattern: testPattern,
                            onState: onState, onLog: onLog, onStats: onStats,
                            requestKeyframe: requestKeyframe)
         session = next
@@ -80,6 +82,9 @@ final class ZeehoOutput {
         private let prioritizeQuality: Bool
         private let profileLevel: CFString
         private let encodeProfileName: String
+        /// 测试投屏：不依赖 CarPlay，直接用生成的测试画面推流。
+        private let testPattern: Bool
+        private let testCanvas = TestPatternCanvas()
         private let onStats: ((Double, Int) -> Void)?
         private var usesRelay: Bool
         private var isRelaying: Bool { lock.withLock { usesRelay } }
@@ -114,7 +119,8 @@ final class ZeehoOutput {
              frameRate: ZeehoFrameRate,
              videoMode: ZeehoVideoMode, sourceSize: InstrumentFrameSize, bitrate: Int,
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
-             phone: TailingPhoneInfo, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+             phone: TailingPhoneInfo, testPattern: Bool = false,
+             onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              onStats: ((Double, Int) -> Void)?, requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.frameRate = frameRate
@@ -124,7 +130,8 @@ final class ZeehoOutput {
             self.profileLevel = profileLevel
             self.encodeProfileName = encodeProfileName
             self.onStats = onStats
-            self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay
+            self.testPattern = testPattern
+            self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay && !testPattern
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                 profile: profile, phone: phone, log: onLog)
             self.onState = onState
@@ -171,7 +178,7 @@ final class ZeehoOutput {
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         while active {
                             try connection.checkHealth()
-                            let ready = queue.sync { latest != nil }
+                            let ready = testPattern || queue.sync { latest != nil }
                             if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
@@ -179,7 +186,13 @@ final class ZeehoOutput {
                             nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(frameRate.rawValue)
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
-                                guard active, let image = latest else { return nil }
+                                guard active else { return nil }
+                                if testPattern {
+                                    guard let frame = testCanvas.render(width: size.width, height: size.height,
+                                                                        fps: frameRate.rawValue) else { return nil }
+                                    return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                }
+                                guard let image = latest else { return nil }
                                 return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                             }
                             guard let result else {

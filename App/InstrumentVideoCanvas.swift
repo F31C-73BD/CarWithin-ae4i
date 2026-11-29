@@ -180,8 +180,8 @@ final class TestPatternCanvas {
         let fontName = bold ? "Helvetica-Bold" : "Helvetica"
         let font = CTFontCreateWithName(fontName as CFString, size, nil)
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: color
+            kCTFontAttributeName as NSAttributedString.Key: font,
+            kCTForegroundColorAttributeName as NSAttributedString.Key: color
         ]
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
         let bounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)

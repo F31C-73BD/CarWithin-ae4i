@@ -1166,7 +1166,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
             // 全系自适应 / 一代屏 / 二代屏 / AE5i Pro：仪表上报尺寸后自动用上报尺寸做源画布，保证 1:1。
             let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 || outputMode == .zeehoAE2
-            let size = (adaptive ? zeehoAdaptiveSourceSize : nil)
+            // 优先用手动匹配过的尺寸，其次用「测试投屏」学到的尺寸，最后才是车型默认值。
+            let size = (adaptive ? (zeehoAdaptiveSourceSize ?? Self.savedTestedSize()) : nil)
                 ?? (profile == .zeehoSEPlus ? selectedZeehoCanvas.size : profile.preferredSize)
             return DisplayPlan(width: size.width, height: size.height, fps: selectedZeehoFrameRate.sourceFPS,
                                codec: .h264, iconWidthMM: icon)
@@ -1700,9 +1701,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 meterSizeText = text
                 changed = true
                 if testingCasting {
-                    // 测试投屏拿到了尺寸：保存下来，下次启动 CarPlay 直接套用。
-                    let summary = "\(text) · \(recognizedZeehoModel ?? CWL("未知型号"))"
+                    // 测试投屏拿到了尺寸：保存下来（型号没匹配上就给分辨率和 HUName）。
+                    let summary = "\(text) · \(meterName ?? CWL("HUName 未知")) · \(recognizedZeehoModel ?? CWL("未知型号"))"
                     UserDefaults.standard.set(summary, forKey: "lastTestInstrument")
+                    // 记住尺寸：之后测试投屏和自适应投屏都直接按它走，不再撞车型。
+                    UserDefaults.standard.set(text.replacingOccurrences(of: "×", with: "x"), forKey: "lastTestedSize")
                     log(CWL("测试投屏结果：{1}", [summary]))
                 }
                 refreshModelMismatchHint()
@@ -1807,7 +1810,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func scheduleNegotiationWatchdog() {
         negotiationWatchdog?.cancel()
         let isAdaptive = outputMode == .zeehoAdaptive
-        let timeout: TimeInterval = isAdaptive ? 10 : 12
+        // 测试投屏要现场渲染测试画面，首帧比正常投屏慢，给足 20 秒。
+        let timeout: TimeInterval = testingCasting ? 20 : (isAdaptive ? 10 : 12)
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.running, !self.outputConnected else { return }
             let reason = CWL("媒体协商通过但 {1} 秒内没有首帧（车型 {2}）", [String(Int(timeout)), self.outputMode.title])
@@ -1828,6 +1832,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 全部失败则停住并提示，保留最后一份抓包。
     private func advanceZeehoAdaptiveCombo() {
         guard outputMode == .zeehoAdaptive, !zeehoAdaptiveAdvancing else { return }
+        // 测试投屏只测一次：不切换组合、不拉起 CarPlay，测完就停。
+        guard !testingCasting else {
+            log(CWL("测试投屏：本组未出帧，测试结束（不切换组合、不启动 CarPlay）"))
+            updateZeehoStatus(CWL("测试结束：本组未出帧"))
+            stop()
+            return
+        }
         let combos = ZeehoAdaptiveCombo.allCases
         let nextIndex = zeehoAdaptiveAttemptIndex + 1
         guard nextIndex < combos.count else {
@@ -3955,6 +3966,14 @@ extension ReceiverViewController {
     }
 
     // MARK: 输出方式
+
+    /// 测试投屏学到的尺寸（形如 "1024x488"）。之后所有投屏优先按它走。
+    private static func savedTestedSize() -> InstrumentFrameSize? {
+        guard let text = UserDefaults.standard.string(forKey: "lastTestedSize") else { return nil }
+        let parts = text.split(separator: "x")
+        guard parts.count == 2, let width = Int(parts[0]), let height = Int(parts[1]) else { return nil }
+        return InstrumentFrameSize(width: width, height: height)
+    }
 
     /// 上次测试投屏的结果（启动时不用再撞车型）。
     private func lastTestSummary() -> String {

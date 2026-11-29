@@ -442,7 +442,7 @@ enum Zeeho62Legacy {
                 DispatchQueue.global(qos: .userInitiated).async { [self] in accept(server, port: port) }
             }
             log("\(dashboard) TCP 已监听 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，正在协商")
-            let announcement: TailingSocket
+            var announcement: TailingSocket
             if let discoveredSocket { announcement = discoveredSocket }
             else {
                 announcement = try tracked(TailingSocket.create())
@@ -452,10 +452,10 @@ enum Zeeho62Legacy {
             var probeAttempt = 0
             while true {
                 probeAttempt += 1
-                try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
-                    "phoneType": "iOS", "packageName": phone.package
-                ])))
                 do {
+                    try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
+                        "phoneType": "iOS", "packageName": phone.package
+                    ])))
                     let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 4) }
                     guard reply.command == 0x70000011,
                           try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
@@ -467,6 +467,10 @@ enum Zeeho62Legacy {
                     guard probeAttempt < 4 else { throw error }
                     log(CWL("投屏探测未成功（第 {1} 次），重试", [String(describing: probeAttempt)]))
                     Thread.sleep(forTimeInterval: 0.5)
+                    // 写失败时 10930 已经被仪表关掉，必须在新的 socket 上重试。
+                    announcement.close()
+                    announcement = try tracked(TailingSocket.create())
+                    try announcement.connect(localIP: localIP, remoteIP: targetIP, port: ports.announcement)
                 }
             }
             let deadline = Date().addingTimeInterval(20)

@@ -1682,7 +1682,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
             }
         }
-        if changed { reloadVisibleSettings() }
+        if changed {
+            reloadVisibleSettings()
+            // 合并成一行，方便用户直接复制反馈「HUName + 上报尺寸 + 识别结果」。
+            if let name = meterName, let size = meterSizeText {
+                log(CWL("仪表：HUName={1} · 上报 {2} · 识别为 {3}",
+                        [name, size, recognizedZeehoModel ?? CWL("未知型号")]))
+            }
+        }
     }
 
     /// 全系/一代/二代/AE5i Pro：仪表上报尺寸后，自动把源画布匹配成上报尺寸（1:1），必要时重启一次。
@@ -1750,7 +1757,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case "1600×770": return CWL("极核 AE3 Pro")
         case "1024×600": return CWL("极核 AE4 MAX（2025）")
         case "1024×480", "1024×484", "1024×488": return CWL("极核 AE2 / AE6 类")
-        default: return nil
+        // 有尺寸但没收录：明确写「未知型号」，不要再猜，方便用户反馈 HUName + 尺寸。
+        default: return meterSizeText == nil ? nil : CWL("未知型号")
         }
     }
 
@@ -4398,6 +4406,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.22（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("仪表型号和上报尺寸分散在两行日志，用户反馈时容易漏；没收录的仪表被当成「什么都没有」，不利于收集新车型数据")),
+                    (CWL("修改"), CWL("新增一行合并日志「仪表：HUName=… · 上报 … · 识别为 …」；有尺寸但没收录的型号明确显示「未知型号」（不再返回空），便于按用户反馈补表"))
+                ]),
                 changelogSection(CWL("1.3.21（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("自动重连最多 3 次、固定 1.5 秒就放弃（蓝牙抢 2.4G 抖 10 秒就回不来）；编码恢复只等 1 秒，锁屏/切后台后一卡就判死；旧栈（一代屏 AE6 / 2f33a6）拉帧超时无重试；投屏探测只试一次；自动查找把「端口能连上」当成仪表")),
                     (CWL("修改"), CWL("重连改退避 1.5/3/5 秒 + 3 分钟窗口（去掉次数上限）；编码恢复 20→60 次（1→3 秒）两套栈；旧栈拉帧首次 10 秒 + 重试 2 次；探测最多 4 次；每帧解码加 autoreleasepool；0x10 打印原始字节并解析上报 fps/编码字段；身份回显补 appVersionFingerPrint、bluetoothName 填 CarWithin"))

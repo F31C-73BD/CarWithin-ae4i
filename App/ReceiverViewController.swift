@@ -6156,17 +6156,20 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     }
 
     static func aesDecrypt(_ cipher: Data, key: Data) -> Data? {
-        var out = Data(count: cipher.count + kCCBlockSizeAES128)
+        let capacity = cipher.count + kCCBlockSizeAES128
+        var out = Data(count: capacity)
         var outLength = 0
+        let cipherCount = cipher.count
+        let keyCount = key.count
         let status = out.withUnsafeMutableBytes { outBytes in
             cipher.withUnsafeBytes { cipherBytes in
                 key.withUnsafeBytes { keyBytes in
                     CCCrypt(CCOperation(kCCDecrypt),
                             CCAlgorithm(kCCAlgorithmAES),
                             CCOptions(kCCOptionECBMode | kCCOptionPKCS7Padding),
-                            keyBytes.baseAddress, key.count, nil,
-                            cipherBytes.baseAddress, cipher.count,
-                            outBytes.baseAddress, out.count, &outLength)
+                            keyBytes.baseAddress, keyCount, nil,
+                            cipherBytes.baseAddress, cipherCount,
+                            outBytes.baseAddress, capacity, &outLength)
                 }
             }
         }

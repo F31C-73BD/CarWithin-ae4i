@@ -191,6 +191,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var testPatternMode = false
     /// 当前这次投屏就是「测试投屏」（用来决定要不要保存检测到的尺寸/车型）。
     var testingCasting = false
+    // MARK: 测试投屏 · 3 组组合遍历（BH-1）
+    /// 本次测试从「开始测试」到汇总弹窗之间为 true。
+    var zeehoTestRunning = false
+    /// 当前正在测的组合下标；nil 表示不在某一组会话里（组间 1 秒空档或已结束）。
+    var zeehoTestGroupIndex: Int?
+    /// 每组结果，按测试顺序存放。
+    var zeehoTestResults: [ZeehoComboTestResult] = []
+    var zeehoTestGroupStartedAt: Date?
+    var zeehoTestFirstFrameAt: Date?
+    var zeehoTestFrameCount = 0
+    var zeehoTestMeasurementStartedAt: Date?
+    var zeehoTestMeasuredFPS: Double?
+    var zeehoTestSizeText: String?
+    var zeehoTestConnected = false
+    var zeehoTestGroupTimeout: DispatchWorkItem?
+    var zeehoTestMeasureTimeout: DispatchWorkItem?
+    /// 测试投屏 / 全系自适应要尝试的组合数（3 组：新栈 H.264、新栈 JPEG、旧栈 H.264）。
+    static var zeehoComboCount: Int { ZeehoAdaptiveCombo.allCases.count }
     /// 本次会话是否已经因为“分辨率不匹配”自动换过车型（只换一次，避免来回跳）。
     var mismatchFixAttempted = false
     /// 本次会话是否已自动尝试过 JPEG 回退（只试一次）。
@@ -299,6 +317,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         outputMode == .zeehoSEPlus ? zeehoSEPlusAddressField : zeehoAddressField
     }
     private func updateZeehoStatus(_ message: String) {
+        if testingCasting, zeehoTestGroupIndex != nil { noteZeehoTestState(message) }
         if message.contains(CWL("正在投屏")) { markOutputConnected() }
         // 失败处理统一在原始错误日志那一侧触发（见 log 里的“极核连接失败（原始）”）。
         if !message.hasPrefix(CWL("正在投屏")) {
@@ -953,6 +972,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.running, self.outputMode.zeehoProfile != nil else { return }
             self.updateZeehoStats(fps: fps, bitrate: bitrate)
         }
+        receiver.onZeehoFrameSent = { [weak self] in
+            guard let self, self.zeehoTestGroupIndex != nil else { return }
+            self.zeehoTestFrameSent()
+        }
         receiver.onMotorcycleState = { [weak self] message in
             guard let self, self.running, self.outputMode.motorcycleProfile != nil else { return }
             self.updateMotorcycleStatus(message)
@@ -1557,6 +1580,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func handleZeehoFailure(_ message: String) {
         // 任何极核失败都先把最近的协议收发落盘，便于事后分析。
         _ = ProtocolTrace.shared.saveOnFailure(CWL("极核失败：") + message)
+        // 组合测试：本组失败只记录，由测试流程推进下一组（不自动重连、不换车型）。
+        if zeehoTestRunning, zeehoTestGroupIndex != nil {
+            finishZeehoTestGroup(failure: message)
+            return
+        }
         // 全系自适应：协商失败就换下一组，不自动重连也不自动换车型。
         if outputMode == .zeehoAdaptive {
             advanceZeehoAdaptiveCombo()
@@ -1690,22 +1718,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let rest = String(message[range.upperBound...])
             // 日志是「仪表报告 2048×968，回应 H.264 / 2048×968」，按空格切会把「，回应」吞进去；
             // 用正则只取分辨率本身。
-            if let text = Self.parseSize(from: rest), text != meterSizeText {
-                meterSizeText = text
-                changed = true
-                if testingCasting {
-                    // 测试投屏拿到了尺寸：保存下来（型号没匹配上就给分辨率和 HUName）。
-                    let summary = "\(text) · \(meterName ?? CWL("HUName 未知")) · \(recognizedZeehoModel ?? CWL("未知型号"))"
-                    UserDefaults.standard.set(summary, forKey: "lastTestInstrument")
-                    // 记住尺寸：之后测试投屏和自适应投屏都直接按它走，不再撞车型。
-                    UserDefaults.standard.set(text.replacingOccurrences(of: "×", with: "x"), forKey: "lastTestedSize")
-                    log(CWL("测试投屏结果：{1}", [summary]))
-                    statusLabel.text = CWL("测试成功：{1}", [summary])
-                }
-                refreshModelMismatchHint()
-                autoMatchAdaptiveSourceSize(text)
-                if text == "2048×968", outputMode.zeehoProfile != nil, outputMode != .zeehoAE4i, outputMode != .zeehoAdaptive, !running {
-                    log(CWL("检测到仪表上报 2048×968，建议在「输出设置 → 车型选择」里选择「极核 AE4i Pro+ 6.2 寸」。"))
+            if let text = Self.parseSize(from: rest) {
+                // 组合测试：同一尺寸在不同组重复上报时也要记到当前组（不能只看 meterSizeText 是否变化）。
+                if testingCasting, zeehoTestGroupIndex != nil { zeehoTestSizeText = text }
+                if text != meterSizeText {
+                    meterSizeText = text
+                    changed = true
+                    if testingCasting {
+                        log(CWL("测试投屏：仪表上报 {1}", [text]))
+                    }
+                    refreshModelMismatchHint()
+                    autoMatchAdaptiveSourceSize(text)
+                    if text == "2048×968", outputMode.zeehoProfile != nil, outputMode != .zeehoAE4i, outputMode != .zeehoAdaptive, !running {
+                        log(CWL("检测到仪表上报 2048×968，建议在「输出设置 → 车型选择」里选择「极核 AE4i Pro+ 6.2 寸」。"))
+                    }
                 }
             }
         }
@@ -1721,6 +1747,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// 全系/一代/二代/AE5i Pro：仪表上报尺寸后，自动把源画布匹配成上报尺寸（1:1），必要时重启一次。
     private func autoMatchAdaptiveSourceSize(_ sizeText: String) {
+        // 测试投屏：测试画面由输出栈按仪表上报尺寸直接渲染，不需要（也不能）重启整个 CarPlay。
+        guard !testingCasting, zeehoTestGroupIndex == nil else { return }
         let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 || outputMode == .zeehoAE2
         guard adaptive, !zeehoAdaptiveAutoMatched, let reported = Self.parseFrameSize(sizeText) else { return }
         zeehoAdaptiveAutoMatched = true
@@ -1802,10 +1830,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// 协商已通过却迟迟没有首帧：自动落盘抓包。全系自适应按 10 秒推进组合，其余车型走 JPEG 回退。
     private func scheduleNegotiationWatchdog() {
+        // 组合测试由每组自己的 10 秒计时器推进，不用通用看门狗。
+        guard !testingCasting, zeehoTestGroupIndex == nil else { return }
         negotiationWatchdog?.cancel()
         let isAdaptive = outputMode == .zeehoAdaptive
-        // 测试投屏要现场渲染测试画面，首帧比正常投屏慢，给足 20 秒。
-        let timeout: TimeInterval = testingCasting ? 20 : (isAdaptive ? 10 : 12)
+        let timeout: TimeInterval = isAdaptive ? 10 : 12
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.running, !self.outputConnected else { return }
             let reason = CWL("媒体协商通过但 {1} 秒内没有首帧（车型 {2}）", [String(Int(timeout)), self.outputMode.title])
@@ -1825,19 +1854,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 全系自适应：当前组合没出首帧（或协商失败）就切下一组，每组等 10 秒。
     /// 全部失败则停住并提示，保留最后一份抓包。
     private func advanceZeehoAdaptiveCombo() {
-        guard outputMode == .zeehoAdaptive, !zeehoAdaptiveAdvancing else { return }
-        // 测试投屏只测一次：不切换组合、不拉起 CarPlay，测完就停。
-        guard !testingCasting else {
-            log(CWL("测试投屏：本组未出帧，测试结束（不切换组合、不启动 CarPlay）"))
-            updateZeehoStatus(CWL("测试结束：本组未出帧"))
-            stop()
-            return
-        }
+        // 测试投屏由多组遍历统一推进（失败回调 / 每组计时器），不走这里。
+        guard outputMode == .zeehoAdaptive, !zeehoAdaptiveAdvancing,
+              !testingCasting, zeehoTestGroupIndex == nil else { return }
         let combos = ZeehoAdaptiveCombo.allCases
         let nextIndex = zeehoAdaptiveAttemptIndex + 1
         guard nextIndex < combos.count else {
             zeehoAdaptiveAttemptIndex = 0
-            let text = CWL("全系自适应：4 组组合（新栈 H.264/JPEG、旧栈 H.264/JPEG）都没出首帧，该仪表不在已知组合内。已保留最后一份抓包，可在「关于」里查看。")
+            let text = CWL("全系自适应：{1} 组组合（{2}）都没出首帧，该仪表不在已知组合内。已保留最后一份抓包，可在「关于」里查看。",
+                           [String(combos.count), combos.map(\.title).joined(separator: " / ")])
             log(text)
             updateZeehoStatus(CWL("该仪表不在已知组合内"))
             stop()
@@ -1846,7 +1871,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoAdaptiveAdvancing = true
         zeehoAdaptiveAttemptIndex = nextIndex
         let combo = combos[nextIndex]
-        log(CWL("全系自适应：第 {1}/4 组未出首帧，改用「{2}」重试", [String(nextIndex), combo.title]))
+        log(CWL("全系自适应：第 {1}/{2} 组未出首帧，改用「{3}」重试",
+                [String(nextIndex + 1), String(combos.count), combo.title]))
         stop()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self else { return }
@@ -1860,7 +1886,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func savedZeehoAdaptiveComboIndex() -> Int? {
         let raw = UserDefaults.standard.object(forKey: Self.zeehoAdaptiveBestComboKey) as? Int
-        guard let raw, ZeehoAdaptiveCombo(rawValue: raw) != nil else { return nil }
+        guard let raw else { return nil }
+        // 1.3.30：去掉与「旧栈 H.264」完全相同的「旧栈 JPEG」（旧 raw 3），老值映射回旧栈 H.264。
+        if raw == 3 {
+            UserDefaults.standard.set(ZeehoAdaptiveCombo.legacyH264.rawValue, forKey: Self.zeehoAdaptiveBestComboKey)
+            return ZeehoAdaptiveCombo.legacyH264.rawValue
+        }
+        guard ZeehoAdaptiveCombo(rawValue: raw) != nil else { return nil }
         return raw
     }
 
@@ -1902,7 +1934,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         awaitingOutputConnection = false
         outputConnected = true
         refreshInlinePreview()
-        if outputMode == .zeehoAdaptive {
+        if outputMode == .zeehoAdaptive, zeehoTestGroupIndex == nil {
             saveZeehoAdaptiveCombo()
             zeehoAdaptiveAdvancing = false
         }
@@ -2047,7 +2079,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
         if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
         if let profile = outputMode.zeehoProfile {
-            if outputMode == .zeehoAdaptive {
+            if let testIndex = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(testIndex) {
+                // 测试投屏：无论当前选的是哪一档，都按「第 N 组」切换协议栈与媒体格式。
+                // 只改本次会话（zeehoJPEGSessionOverride），不写用户设置（见 BD）。
+                let combo = ZeehoAdaptiveCombo.allCases[testIndex]
+                config.zeehoProfile = combo.profile
+                ReceiverConfiguration.zeehoJPEGSessionOverride = combo.jpeg
+                config.zeehoFrameRate = selectedZeehoFrameRate
+                activeZeehoFrameRate = config.zeehoFrameRate
+                config.zeehoVideoMode = selectedZeehoVideoMode
+                config.zeehoBitrate = selectedZeehoAE4iBitrate
+                config.zeehoEncodeProfile = selectedZeehoAE4iEncodeProfile
+            } else if outputMode == .zeehoAdaptive {
                 // 全系自适应：按当前组合在旧栈/新栈之间切换 profile，并按组合设置 JPEG 握手。
                 let combo = ZeehoAdaptiveCombo.allCases.indices.contains(zeehoAdaptiveAttemptIndex)
                     ? ZeehoAdaptiveCombo.allCases[zeehoAdaptiveAttemptIndex] : ZeehoAdaptiveCombo.newH264
@@ -2426,9 +2469,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { autoStartSuppressed = true; stop(); return }
+        // 组合测试的组间空档里用户点了启动：这是想停下测试，不是要起一个正常会话。
+        if zeehoTestRunning, zeehoTestGroupIndex == nil {
+            cancelZeehoComboTest()
+            return
+        }
         if !restartingAutomatically {
             networkRestartCount = 0
-            if outputMode == .zeehoAdaptive { zeehoAdaptiveAttemptIndex = savedZeehoAdaptiveComboIndex() ?? 0 }
+            if outputMode == .zeehoAdaptive, zeehoTestGroupIndex == nil {
+                zeehoAdaptiveAttemptIndex = savedZeehoAdaptiveComboIndex() ?? 0
+            }
             // 手动启动：允许重新做一次源画布自动匹配（匹配尺寸保留，切换到的目标一致时不会重启）。
             zeehoAdaptiveAutoMatched = false
         }
@@ -2510,6 +2560,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
             configureDisplay(&config)
             config.zeehoTestPattern = testPatternMode
+            if testPatternMode, let index = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(index) {
+                config.zeehoTestLabel = CWL("第 {1}/{2} 组 · {3}",
+                                             [String(index + 1), String(Self.zeehoComboCount),
+                                              ZeehoAdaptiveCombo.allCases[index].title])
+            }
             testingCasting = testPatternMode
             testPatternMode = false
             do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
@@ -2545,7 +2600,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
-            watchStartupAddress(address)
+            // 测试投屏不启动 CarPlay，也不需要在启动期间监视 CarPlay 地址切换。
+            if !testingCasting { watchStartupAddress(address) }
             return
         }
         guard let identity else { return }
@@ -2653,6 +2709,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false) {
         testingCasting = false
+        testPatternMode = false
+        // 正在某一组测试时被外部停止（用户点「停止测试投屏」、进后台等）：整个组合测试到此为止。
+        // 组与组之间的 stop() 会先把 zeehoTestGroupIndex 置空，不会误伤。
+        if zeehoTestRunning, zeehoTestGroupIndex != nil {
+            zeehoTestRunning = false
+            zeehoTestGroupIndex = nil
+            zeehoTestGroupTimeout?.cancel(); zeehoTestGroupTimeout = nil
+            zeehoTestMeasureTimeout?.cancel(); zeehoTestMeasureTimeout = nil
+            log(CWL("测试投屏已停止"))
+        }
         ReceiverConfiguration.zeehoJPEGSessionOverride = nil
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
@@ -3011,6 +3077,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
         updateCheckTask?.cancel()
         receiverBrowser.stop()
+        // 测试投屏需要前台逐组推进；进后台直接结束，避免 40 秒里空转。
+        if zeehoTestRunning { cancelZeehoComboTest() }
         guard running else { return }
         // willResignActive may have failed to start it (e.g. the session was busy); try once more
         // before deciding the session cannot survive in the background.
@@ -3031,7 +3099,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !logView.text.isEmpty { logView.scrollRangeToVisible(NSRange(location: logView.text.utf16.count - 1, length: 1)) }
         }
         LocalDiagnosticLog.append("\(timestamp)  \(message)")
-        if message.contains(CWL("媒体协商完成")) { scheduleNegotiationWatchdog() }
+        if message.contains(CWL("媒体协商完成")), zeehoTestGroupIndex == nil { scheduleNegotiationWatchdog() }
         detectMeterInfo(message)
         if let range = message.range(of: CWL("极核连接失败（原始）：")) {
             let raw = String(message[range.upperBound...])
@@ -4016,7 +4084,9 @@ extension ReceiverViewController {
         UserDefaults.standard.string(forKey: "lastTestInstrument") ?? CWL("先测尺寸与车型")
     }
 
-    /// 测试投屏：不启动 CarPlay 画面，只用生成的测试画面走完整协议。
+    // MARK: 测试投屏 · 3 组组合遍历（BH-1）
+
+    /// 测试投屏：先弹窗说明，再依次测 3 组协议组合。
     @objc private func startTestCasting() {
         guard !running else {
             alert(CWL("请先停止当前投屏"), CWL("测试投屏需要先停止正在运行的投屏。"))
@@ -4026,9 +4096,292 @@ extension ReceiverViewController {
             alert(CWL("仅极核车型支持"), CWL("测试投屏目前只对极核车型开放。"))
             return
         }
+        guard identity != nil else {
+            alert(CWL("需要 MFi 身份"), CWL("请先在「关于」页导入 MFi 身份，再测试投屏。"))
+            return
+        }
+        guard modeControl.selectedSegmentIndex == 1 else {
+            alert(CWL("请先切到「本机 CarPlay」"), CWL("测试投屏需要在本机 CarPlay 模式下运行。"))
+            return
+        }
+        guard !waitingForNetwork else {
+            alert(CWL("正在连接"), CWL("等当前连接结束，再测试投屏。"))
+            return
+        }
+        guard !zeehoTestRunning else {
+            alert(CWL("测试正在进行"), CWL("等当前测试结束，或点「停止测试投屏」后再试。"))
+            return
+        }
+        let prompt = UIAlertController(
+            title: CWL("测试投屏"),
+            message: CWL("将自动测试 {1} 组连接，每组约 10 秒，共约 {2} 秒。请保持仪表停在「投屏导航」页，不要切走。",
+                         [String(Self.zeehoComboCount), String(Self.zeehoComboCount * 10)]),
+            preferredStyle: .alert)
+        prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        prompt.addAction(UIAlertAction(title: CWL("开始测试"), style: .default) { [weak self] _ in
+            self?.beginZeehoComboTest()
+        })
+        (settingsNavigation ?? self).present(prompt, animated: true)
+    }
+
+    private func beginZeehoComboTest() {
+        guard !running, !waitingForNetwork, identity != nil, outputMode.zeehoProfile != nil,
+              modeControl.selectedSegmentIndex == 1 else { return }
+        testPatternMode = false
+        zeehoTestRunning = true
+        zeehoTestResults = []
+        zeehoTestGroupIndex = 0
+        log(CWL("测试投屏：开始 {1} 组组合测试（{2}）", [
+            String(Self.zeehoComboCount),
+            ZeehoAdaptiveCombo.allCases.map(\.title).joined(separator: " → ")
+        ]))
+        startZeehoTestGroup()
+    }
+
+    private func startZeehoTestGroup() {
+        guard zeehoTestRunning, let index = zeehoTestGroupIndex,
+              ZeehoAdaptiveCombo.allCases.indices.contains(index) else { return }
+        let combo = ZeehoAdaptiveCombo.allCases[index]
+        zeehoTestGroupStartedAt = Date()
+        zeehoTestFirstFrameAt = nil
+        zeehoTestFrameCount = 0
+        zeehoTestMeasurementStartedAt = nil
+        zeehoTestMeasuredFPS = nil
+        zeehoTestSizeText = nil
+        zeehoTestConnected = false
+        // 让 configureDisplay 按这一组切协议栈与媒体格式（只影响本次会话）。
+        zeehoAdaptiveAttemptIndex = index
+        let title = CWL("测试投屏：第 {1}/{2} 组「{3}」",
+                        [String(index + 1), String(Self.zeehoComboCount), combo.title])
+        log(title + CWL("，最多等 10 秒首帧"))
+        updateZeehoStatus(title)
         testPatternMode = true
-        log(CWL("开始测试投屏：不启动 CarPlay 画面，先确认仪表尺寸与车型"))
         toggleReceiver()
+        scheduleZeehoTestGroupTimeout()
+    }
+
+    /// 每组最多等 10 秒首帧；到点还没首帧就收尾。
+    private func scheduleZeehoTestGroupTimeout() {
+        zeehoTestGroupTimeout?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.zeehoTestRunning, let index = self.zeehoTestGroupIndex,
+                  self.zeehoTestFirstFrameAt == nil else { return }
+            self.log(CWL("测试投屏：第 {1}/{2} 组 10 秒内没有首帧",
+                         [String(index + 1), String(Self.zeehoComboCount)]))
+            self.finishZeehoTestGroup(failure: nil)
+        }
+        zeehoTestGroupTimeout = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: item)
+    }
+
+    /// 输出栈在状态里报「正在投屏」时说明第一帧已发出。
+    private func noteZeehoTestState(_ message: String) {
+        if message.contains(CWL("仪表已连接")) || message.contains(CWL("正在投屏")) {
+            zeehoTestConnected = true
+        }
+        if message.contains(CWL("正在投屏")) { zeehoTestFirstFrameArrived() }
+    }
+
+    private func zeehoTestFirstFrameArrived() {
+        guard zeehoTestRunning, let index = zeehoTestGroupIndex, zeehoTestFirstFrameAt == nil else { return }
+        zeehoTestFirstFrameAt = Date()
+        zeehoTestGroupTimeout?.cancel(); zeehoTestGroupTimeout = nil
+        zeehoTestFrameCount = 0
+        zeehoTestMeasurementStartedAt = Date()
+        log(CWL("测试投屏：第 {1}/{2} 组已出画面，测 3 秒帧率",
+                [String(index + 1), String(Self.zeehoComboCount)]))
+        statusLabel.text = CWL("测试投屏：第 {1}/{2} 组已出画面，正在测帧率…",
+                               [String(index + 1), String(Self.zeehoComboCount)])
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.zeehoTestRunning, self.zeehoTestGroupIndex == index,
+                  let started = self.zeehoTestMeasurementStartedAt else { return }
+            let elapsed = Date().timeIntervalSince(started)
+            self.zeehoTestMeasuredFPS = elapsed > 0 ? Double(self.zeehoTestFrameCount) / elapsed : nil
+            self.finishZeehoTestGroup(failure: nil)
+        }
+        zeehoTestMeasureTimeout = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
+    }
+
+    private func zeehoTestFrameSent() {
+        guard zeehoTestGroupIndex != nil, zeehoTestMeasurementStartedAt != nil else { return }
+        zeehoTestFrameCount += 1
+    }
+
+    private func finishZeehoTestGroup(failure: String?) {
+        guard zeehoTestRunning, let index = zeehoTestGroupIndex else { return }
+        zeehoTestGroupTimeout?.cancel(); zeehoTestGroupTimeout = nil
+        zeehoTestMeasureTimeout?.cancel(); zeehoTestMeasureTimeout = nil
+        var result = ZeehoComboTestResult(combo: ZeehoAdaptiveCombo.allCases[index])
+        result.connected = zeehoTestConnected
+        result.sizeText = zeehoTestSizeText
+        result.firstFrameSeconds = zeehoTestFirstFrameAt.map { $0.timeIntervalSince(zeehoTestGroupStartedAt ?? $0) }
+        result.fps = zeehoTestMeasuredFPS
+        // 旧栈固定 Baseline；新栈用本组实际跑过的档位，避免推荐一个没测过的组合。
+        result.encodeProfile = ZeehoAdaptiveCombo.allCases[index].usesLegacyStack ? .baseline : selectedZeehoAE4iEncodeProfile
+        result.failure = failure
+        zeehoTestResults.append(result)
+        log(CWL("测试投屏：{1}", [result.summaryLine]))
+        zeehoTestGroupIndex = nil
+        stop()
+        let next = index + 1
+        guard next < ZeehoAdaptiveCombo.allCases.count else {
+            finishZeehoComboTest()
+            return
+        }
+        // 等 1 秒让上一组会话彻底关干净，再测下一组（避免第二次 EPIPE，见 BG）。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self, self.zeehoTestRunning else { return }
+            self.zeehoTestGroupIndex = next
+            self.startZeehoTestGroup()
+        }
+    }
+
+    private func cancelZeehoComboTest() {
+        guard zeehoTestRunning else { return }
+        zeehoTestRunning = false
+        zeehoTestGroupIndex = nil
+        testPatternMode = false
+        zeehoTestGroupTimeout?.cancel(); zeehoTestGroupTimeout = nil
+        zeehoTestMeasureTimeout?.cancel(); zeehoTestMeasureTimeout = nil
+        log(CWL("测试投屏已取消"))
+        if running { stop() }
+        statusLabel.text = CWL("测试已取消，点「测试投屏」可再试")
+        updateZeehoStatus(statusLabel.text ?? "")
+    }
+
+    private func finishZeehoComboTest() {
+        guard zeehoTestRunning else { return }
+        zeehoTestRunning = false
+        zeehoTestGroupIndex = nil
+        zeehoTestGroupTimeout?.cancel(); zeehoTestGroupTimeout = nil
+        zeehoTestMeasureTimeout?.cancel(); zeehoTestMeasureTimeout = nil
+        let recommendation = zeehoTestRecommendation()
+        if let recommendation {
+            saveZeehoTestResult(recommendation)
+            reloadVisibleSettings()
+        }
+        let numbers = ["①", "②", "③", "④"]
+        let lines = zeehoTestResults.enumerated().map { offset, result in
+            "\(numbers.indices.contains(offset) ? numbers[offset] : "\(offset + 1)") \(result.combo.title)  \(result.summaryLine)"
+        }.joined(separator: "\n")
+        var message = CWL("测试完成（{1} 组）", [String(Self.zeehoComboCount)]) + "\n\n" + lines
+        if let recommendation {
+            let bitrate = recommendation.bitrate == .auto ? CWL("自动码率") : "\(recommendation.bitrate.rawValue) Mbit/s"
+            message += "\n\n" + CWL("推荐：{1} · {2} · {3} FPS · {4}", [
+                recommendation.combo.title,
+                recommendation.size?.description ?? "-",
+                String(recommendation.frameRate.rawValue),
+                bitrate
+            ]) + " · " + recommendation.encodeProfile.title
+        } else {
+            // 所有组都没画面（含「能连但无首帧」这种不会走失败回调的情况）也保留一份抓包。
+            _ = ProtocolTrace.shared.saveOnFailure(CWL("测试投屏：{1} 组都没有画面", [String(Self.zeehoComboCount)]))
+            message += "\n\n" + CWL("该仪表不在已知组合内。已保留最后一份抓包，可在「关于」里查看。")
+        }
+        log(message)
+        statusLabel.text = recommendation.map { CWL("测试完成：推荐 {1}", [$0.combo.title]) }
+            ?? CWL("测试完成：{1} 组都没有画面", [String(Self.zeehoComboCount)])
+        updateZeehoStatus(statusLabel.text ?? "")
+        let summary = UIAlertController(title: CWL("测试投屏结果"), message: message, preferredStyle: .alert)
+        if let recommendation {
+            summary.addAction(UIAlertAction(title: CWL("应用推荐设置"), style: .default) { [weak self] _ in
+                self?.applyZeehoTestRecommendation(recommendation)
+            })
+        }
+        summary.addAction(UIAlertAction(title: CWL("关闭"), style: .cancel))
+        (settingsNavigation ?? self).present(summary, animated: true)
+    }
+
+    /// 推荐规则（BH-1）：优先「✅ 正常」，多条时选实测 FPS 最高；打平选新栈；全失败不推荐。
+    private func zeehoTestRecommendation() -> ZeehoTestRecommendation? {
+        // 出画后又断开的组不算「正常」，不能作为推荐。
+        let successes = zeehoTestResults.filter { $0.isSuccess && $0.failure == nil }
+        guard let best = successes.max(by: { lhs, rhs in
+            let left = lhs.fps ?? 0, right = rhs.fps ?? 0
+            if abs(left - right) > 0.5 { return left < right }
+            return lhs.combo.rawValue > rhs.combo.rawValue
+        }) else { return nil }
+        let measured = best.fps ?? Double(selectedZeehoFrameRate.rawValue)
+        let frameRate = ZeehoFrameRate.allCases
+            .filter { Double($0.rawValue) <= measured + 0.5 }
+            .max(by: { $0.rawValue < $1.rawValue }) ?? .fps25
+        let sizeText = best.sizeText ?? zeehoTestResults.compactMap { $0.sizeText }.first
+        let size = sizeText.flatMap { Self.parseFrameSize($0) }
+        return ZeehoTestRecommendation(
+            combo: best.combo, size: size, frameRate: frameRate,
+            bitrate: Self.recommendedTestBitrate(size: size, frameRate: frameRate),
+            encodeProfile: best.encodeProfile)
+    }
+
+    /// 推荐码率：沿用项目「2.5 Mbit/s @ 25 FPS · 1024×480」的线性公式
+    /// （与 BH-1 示例一致：2048×968 @ 30 FPS → 12 Mbit/s）；小屏不足 12 Mbit 时用自动档。
+    private static func recommendedTestBitrate(size: InstrumentFrameSize?, frameRate: ZeehoFrameRate) -> ZeehoBitrate {
+        guard let size else { return .auto }
+        let scale = Double(size.width * size.height) / Double(1024 * 480)
+        let bits = 2_500_000.0 * Double(frameRate.rawValue) / 25.0 * scale
+        let mbit = Int((bits / 1_000_000).rounded())
+        guard mbit >= 12 else { return .auto }
+        return ZeehoBitrate.allCases
+            .filter { $0 != .auto && $0.rawValue <= min(24, mbit) }
+            .max(by: { $0.rawValue < $1.rawValue }) ?? .auto
+    }
+
+    /// 测试成功后保存「上次测试」信息（主页显示用）。
+    private func saveZeehoTestResult(_ recommendation: ZeehoTestRecommendation) {
+        let defaults = UserDefaults.standard
+        if let size = recommendation.size {
+            defaults.set("\(size.width)x\(size.height)", forKey: "lastTestedSize")
+        }
+        var parts: [String] = []
+        if let size = recommendation.size { parts.append(size.description) }
+        parts.append(recommendation.combo.title)
+        parts.append(CWL("{1} FPS", [String(recommendation.frameRate.rawValue)]))
+        if let model = recognizedZeehoModel { parts.append(model) }
+        else if let name = meterName { parts.append(name) }
+        defaults.set(parts.joined(separator: " · "), forKey: "lastTestInstrument")
+    }
+
+    /// 一键应用推荐设置：组合（全系自适应下次直接用）、尺寸、帧率、码率、编码档位。
+    private func applyZeehoTestRecommendation(_ recommendation: ZeehoTestRecommendation) {
+        let defaults = UserDefaults.standard
+        zeehoAdaptiveAttemptIndex = recommendation.combo.rawValue
+        defaults.set(recommendation.combo.rawValue, forKey: Self.zeehoAdaptiveBestComboKey)
+        if let index = ZeehoFrameRate.allCases.firstIndex(of: recommendation.frameRate) {
+            zeehoAE4iFrameRateControl.selectedSegmentIndex = index
+            zeehoSEPlusFrameRateControl.selectedSegmentIndex = index
+        }
+        if let index = ZeehoBitrate.allCases.firstIndex(of: recommendation.bitrate) {
+            zeehoAE4iBitrateControl.selectedSegmentIndex = index
+            zeehoSEPlusBitrateControl.selectedSegmentIndex = index
+        }
+        if let index = ZeehoEncodeProfile.allCases.firstIndex(of: recommendation.encodeProfile) {
+            zeehoAE4iEncodeProfileControl.selectedSegmentIndex = index
+            zeehoSEPlusEncodeProfileControl.selectedSegmentIndex = index
+        }
+        defaults.set(recommendation.frameRate.rawValue, forKey: "zeehoAE4iFrameRate")
+        defaults.set(recommendation.bitrate.rawValue, forKey: "zeehoAE4iBitrate")
+        defaults.set(recommendation.encodeProfile.rawValue, forKey: "zeehoAE4iEncodeProfile")
+        // SE+ 用另一组设置键，一并写入，保证「一键应用」在 SE+ 档也生效。
+        defaults.set(recommendation.frameRate.rawValue, forKey: "zeehoSEPlusFrameRate")
+        defaults.set(recommendation.bitrate.rawValue, forKey: "zeehoSEPlusBitrate")
+        defaults.set(recommendation.encodeProfile.rawValue, forKey: "zeehoSEPlusEncodeProfile")
+        saveZeehoTestResult(recommendation)
+        let bitrate = recommendation.bitrate == .auto ? CWL("自动码率") : "\(recommendation.bitrate.rawValue) Mbit/s"
+        let text = CWL("已应用推荐设置：{1} · {2} · {3} FPS · {4}", [
+            recommendation.combo.title,
+            recommendation.size?.description ?? "-",
+            String(recommendation.frameRate.rawValue),
+            bitrate
+        ])
+        log(text)
+        statusLabel.text = text
+        updateZeehoStatus(text)
+        refreshVideoOutputSummary()
+        reloadVisibleSettings()
+        if outputMode != .zeehoAdaptive {
+            log(CWL("组合设置只对「极核全系自适应」生效；当前车型档仍按自己的协议栈连接。"))
+        }
     }
 
     /// 主页「后台保活」行的副标题：列出当前开启的保活方式。
@@ -4097,7 +4450,8 @@ extension ReceiverViewController {
                     rows.append(.info(CWL("使用说明"), "全宽适合本机 1600×770 仪表。直传兼容性待实测，黑屏时改回兼容转码。25 FPS 或启用 BMS 卡片时自动使用转码。锁屏时暂停手机预览，后台保持需开启。"))
                 } else if outputMode.supportsZeehoEncodingControls {
                     if outputMode == .zeehoAdaptive {
-                        rows.append(.info(CWL("自适应方式"), CWL("依次尝试：新栈 H.264 → 新栈 JPEG → 旧栈 H.264 → 旧栈 JPEG，每组等 10 秒首帧；成功后记住组合，下次直接用。")))
+                        rows.append(.info(CWL("自适应方式"), CWL("依次尝试：{1}，每组等 10 秒首帧；成功后记住组合，下次直接用。",
+                            [ZeehoAdaptiveCombo.allCases.map(\.title).joined(separator: " → ")])))
                     }
                     rows.append(.control(CWL("仪表目标帧率"), icon: ("gauge.with.dots.needle.67percent", .systemGreen), zeehoAE4iFrameRateControl))
                     rows.append(.control(CWL("编码码率"), icon: ("speedometer", .systemOrange), zeehoAE4iBitrateControl))
@@ -4555,6 +4909,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.30（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("「测试投屏」只测一组，且会沿用上次记住的组合——尺寸拿到不等于出得了画面；旧栈的「旧栈 JPEG」与「旧栈 H.264」实际发给仪表的内容相同，白跑一组")),
+                    (CWL("修改"), CWL("「测试投屏」改为自动依次测 3 组（新栈 H.264 → 新栈 JPEG → 旧栈 H.264），每组最多等 10 秒首帧、出画面后测 3 秒帧率；结束弹汇总表并推荐最优组合，一键应用组合/尺寸/帧率/码率/编码；全系自适应同步改为 3 组（去掉重复的旧栈 JPEG）；测试中进后台会自动结束"))
+                ]),
                 changelogSection(CWL("1.3.25（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("判断车型必须真投一轮 CarPlay，CarPlay 起不来时完全没法定位是协议问题还是画面问题")),
                     (CWL("修改"), CWL("新增主页「测试投屏」：不启动 CarPlay 画面，用生成的测试画面（彩条 + 时间 + 尺寸/帧率 + 「CarWithin 测试画面」）走完整协议（发现/握手/身份/媒体配置），拿到仪表真实尺寸与车型并保存，主页显示上次结果；之后启动 CarPlay 可直接按已知尺寸走"))
@@ -4826,4 +5184,49 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
             }
         }
     }
+}
+
+// MARK: - 测试投屏（BH-1）
+
+/// 组合测试里每一组的结果。
+struct ZeehoComboTestResult {
+    let combo: ZeehoAdaptiveCombo
+    var connected = false
+    var sizeText: String?
+    var firstFrameSeconds: Double?
+    var fps: Double?
+    /// 这一组实际用的编码档位（旧栈固定 Baseline）。
+    var encodeProfile: ZeehoEncodeProfile = .baseline
+    var failure: String?
+    var isSuccess: Bool { firstFrameSeconds != nil }
+
+    /// 汇总表里的一行（不含序号）。
+    var summaryLine: String {
+        if let firstFrameSeconds, failure == nil {
+            let size = sizeText ?? "-"
+            let fpsText = fps.map { String(format: "%.1f FPS", $0) } ?? CWL("帧率未知")
+            return CWL("✅ {1} · 首帧 {2}s · {3}", [size, String(format: "%.1f", firstFrameSeconds), fpsText])
+        }
+        if let firstFrameSeconds {
+            return sizeText.map { CWL("⚠️ 出画后断开 · {1}", [$0]) } ?? CWL("⚠️ 出画后断开")
+        }
+        if connected {
+            return sizeText.map { CWL("⚠️ 能连但无首帧 · {1}", [$0]) } ?? CWL("⚠️ 能连但无首帧")
+        }
+        if let failure {
+            let friendly = InstrumentErrorText.friendly(failure)
+            let text = friendly.count > 60 ? String(friendly.prefix(60)) + "…" : friendly
+            return CWL("❌ {1}", [text])
+        }
+        return CWL("❌ 连接失败")
+    }
+}
+
+/// 组合测试给出的推荐设置。
+struct ZeehoTestRecommendation {
+    let combo: ZeehoAdaptiveCombo
+    let size: InstrumentFrameSize?
+    let frameRate: ZeehoFrameRate
+    let bitrate: ZeehoBitrate
+    let encodeProfile: ZeehoEncodeProfile
 }

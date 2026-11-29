@@ -59,8 +59,8 @@ struct ZeehoSEPlusSizeSmoke {
         for (w, h) in [(479, 480), (2049, 968), (480, 1081), (480, 800), (0, 480), (65535, 480)] {
             precondition(TailingDisplayProfile.zeeho62.outputSize(for: InstrumentFrameSize(width: w, height: h)) == nil)
         }
-        precondition(ZeehoAdaptiveCombo.allCases.map(\.profile) == [.zeehoAE4i, .zeehoAE4i, .zeeho62, .zeeho62])
-        precondition(ZeehoAdaptiveCombo.allCases.map(\.jpeg) == [false, true, false, true])
+        precondition(ZeehoAdaptiveCombo.allCases.map(\.profile) == [.zeehoAE4i, .zeehoAE4i, .zeeho62])
+        precondition(ZeehoAdaptiveCombo.allCases.map(\.jpeg) == [false, true, false])
         let jpeg = InstrumentFrameSize(width: 480, height: 272)
         precondition(TailingDisplayProfile.tailing43.outputSize(for: jpeg) == jpeg)
         precondition(TailingDisplayProfile.tailing43.outputSize(for: original) == nil)

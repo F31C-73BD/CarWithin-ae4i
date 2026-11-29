@@ -184,20 +184,19 @@ enum ZeehoAdaptiveCombo: Int, CaseIterable, Sendable {
     /// 新协议栈 + JPEG 握手。
     case newJPEG = 1
     /// 旧协议栈 + H.264。
+    /// 旧栈的 0x11 对极核固定声明 H.264，不存在「旧栈 JPEG」这一独立组合。
     case legacyH264 = 2
-    /// 旧协议栈 + JPEG 握手。
-    case legacyJPEG = 3
 
     /// 走哪套协议栈：新栈用 AE4i 档，旧栈用一代屏档（走 Zeeho62Legacy）。
     var profile: TailingDisplayProfile {
         switch self {
         case .newH264, .newJPEG: return .zeehoAE4i
-        case .legacyH264, .legacyJPEG: return .zeeho62
+        case .legacyH264: return .zeeho62
         }
     }
 
     /// 媒体协商是否声明 JPEG（仅新协议栈真正按此切换；旧栈自身固定 H.264）。
-    var jpeg: Bool { self == .newJPEG || self == .legacyJPEG }
+    var jpeg: Bool { self == .newJPEG }
 
     /// 是否为旧协议栈（NativeReceiver 据此路由到 Zeeho62Legacy）。
     var usesLegacyStack: Bool { profile == .zeeho62 }
@@ -207,7 +206,6 @@ enum ZeehoAdaptiveCombo: Int, CaseIterable, Sendable {
         case .newH264: return CWL("新栈 H.264")
         case .newJPEG: return CWL("新栈 JPEG")
         case .legacyH264: return CWL("旧栈 H.264")
-        case .legacyJPEG: return CWL("旧栈 JPEG")
         }
     }
 }

@@ -124,7 +124,8 @@ final class TestPatternCanvas {
     }
 
     /// 生成一帧测试画面（尺寸以仪表上报为准）。可在任意线程调用。
-    func render(width: Int, height: Int, fps: Int) -> CVPixelBuffer? {
+    /// - Parameter label: 第 N 组 · 新栈 H.264；多组遍历时画在第二行，单组测试可不传。
+    func render(width: Int, height: Int, fps: Int, label: String? = nil) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         if let pool = pool(width: width, height: height) {
             CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
@@ -138,11 +139,11 @@ final class TestPatternCanvas {
                                       bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
             return nil
         }
-        draw(in: context, size: CGSize(width: width, height: height), fps: fps)
+        draw(in: context, size: CGSize(width: width, height: height), fps: fps, label: label)
         return buffer
     }
 
-    private func draw(in context: CGContext, size: CGSize, fps: Int) {
+    private func draw(in context: CGContext, size: CGSize, fps: Int, label: String?) {
         let width = size.width, height = size.height
         context.setFillColor(CGColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
@@ -165,6 +166,21 @@ final class TestPatternCanvas {
         let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
         let grey = CGColor(red: 0.85, green: 0.85, blue: 0.85, alpha: 1)
         let dim = CGColor(red: 0.6, green: 0.6, blue: 0.6, alpha: 1)
+        if let label, !label.isEmpty {
+            // 多组遍历：明确写出「第 N 组 · 协议组合」，用户一眼能对上汇总表。
+            let accent = CGColor(red: 1, green: 0.84, blue: 0.2, alpha: 1)
+            drawText("CarWithin 测试画面", in: context, centerX: width / 2, y: barHeight + height * 0.06,
+                     size: titleSize, bold: true, color: white)
+            drawText(label, in: context, centerX: width / 2, y: barHeight + height * 0.18,
+                     size: titleSize * 0.9, bold: true, color: accent)
+            drawText("\(Int(width))×\(Int(height)) · 目标 \(fps) FPS", in: context, centerX: width / 2,
+                     y: barHeight + height * 0.30, size: titleSize * 0.8, bold: false, color: grey)
+            drawText(Self.clock.string(from: Date()), in: context, centerX: width / 2,
+                     y: barHeight + height * 0.42, size: titleSize * 1.15, bold: true, color: white)
+            drawText("看到这个画面说明连接与尺寸协商正常", in: context, centerX: width / 2,
+                     y: barHeight + height * 0.55, size: titleSize * 0.62, bold: false, color: dim)
+            return
+        }
         drawText("CarWithin 测试画面", in: context, centerX: width / 2, y: barHeight + height * 0.10,
                  size: titleSize, bold: true, color: white)
         drawText("\(Int(width))×\(Int(height)) · 目标 \(fps) FPS", in: context, centerX: width / 2,

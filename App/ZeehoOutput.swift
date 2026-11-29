@@ -21,9 +21,10 @@ final class ZeehoOutput {
                frameRate: ZeehoFrameRate = .fps25,
                bitrateOverride: Int? = nil, encodeProfile: ZeehoEncodeProfile = .baseline,
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
-               testPattern: Bool = false,
+               testPattern: Bool = false, testLabel: String? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, onStats: ((Double, Int) -> Void)? = nil,
+               onFrameSent: (() -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
         stop()
         // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
@@ -38,8 +39,9 @@ final class ZeehoOutput {
                            sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
-                           testPattern: testPattern,
+                           testPattern: testPattern, testLabel: testLabel,
                            onState: onState, onLog: onLog, onStats: onStats,
+                           onFrameSent: onFrameSent,
                            requestKeyframe: requestKeyframe)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
@@ -84,8 +86,10 @@ final class ZeehoOutput {
         private let encodeProfileName: String
         /// 测试投屏：不依赖 CarPlay，直接用生成的测试画面推流。
         private let testPattern: Bool
+        private let testLabel: String?
         private let testCanvas = TestPatternCanvas()
         private let onStats: ((Double, Int) -> Void)?
+        private let onFrameSent: (() -> Void)?
         private var usesRelay: Bool
         private var isRelaying: Bool { lock.withLock { usesRelay } }
         private let relayCondition = NSCondition()
@@ -120,8 +124,10 @@ final class ZeehoOutput {
              videoMode: ZeehoVideoMode, sourceSize: InstrumentFrameSize, bitrate: Int,
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
              phone: TailingPhoneInfo, testPattern: Bool = false,
+             testLabel: String? = nil,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
-             onStats: ((Double, Int) -> Void)?, requestKeyframe: @escaping () -> Void) {
+             onStats: ((Double, Int) -> Void)?, onFrameSent: (() -> Void)?,
+             requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.frameRate = frameRate
             self.sourceSize = sourceSize
@@ -130,7 +136,9 @@ final class ZeehoOutput {
             self.profileLevel = profileLevel
             self.encodeProfileName = encodeProfileName
             self.onStats = onStats
+            self.onFrameSent = onFrameSent
             self.testPattern = testPattern
+            self.testLabel = testLabel
             self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay && !testPattern
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                 profile: profile, phone: phone, log: onLog)
@@ -189,7 +197,8 @@ final class ZeehoOutput {
                                 guard active else { return nil }
                                 if testPattern {
                                     guard let frame = testCanvas.render(width: size.width, height: size.height,
-                                                                        fps: frameRate.rawValue) else { return nil }
+                                                                        fps: frameRate.rawValue,
+                                                                        label: testLabel) else { return nil }
                                     return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                                 }
                                 guard let image = latest else { return nil }
@@ -210,11 +219,13 @@ final class ZeehoOutput {
                                 try connection.sendH264(recovered.data)
                                 first = false
                                 reportFrameSent(size: size)
+                                onFrameSent?()
                                 continue
                             }
                             try connection.sendH264(result.data)
                             first = false
                             reportFrameSent(size: size)
+                            onFrameSent?()
                         }
                     }
                 } catch {

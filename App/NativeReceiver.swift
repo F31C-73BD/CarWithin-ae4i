@@ -61,6 +61,8 @@ final class NativeReceiver {
     var onZeehoState: ((String) -> Void)?
     /// Main thread: 极核投屏的实测帧率与生效码率（约每 5 秒一次）。
     var onZeehoStats: ((Double, Int) -> Void)?
+    /// Main thread: 测试投屏每发出一帧（只有测试会话会回调，用来实测 FPS）。
+    var onZeehoFrameSent: (() -> Void)?
     private let ninebot = NinebotOutput()
     var onNinebotState: ((String) -> Void)?
     var onMotorcycleState: ((String) -> Void)?
@@ -121,6 +123,13 @@ final class NativeReceiver {
             }
             self.videoOutput.onStruggling = { [weak self] peer, reason in DispatchQueue.main.async { self?.onBrowserStruggling?(peer, reason) } }
             if let target = configuration.zeehoAddress {
+                // 测试投屏才需要逐帧回调（实测 FPS），正常投屏不产生主线程开销。
+                let testFrame: (() -> Void)?
+                if configuration.zeehoTestPattern {
+                    testFrame = { [weak self] in DispatchQueue.main.async { self?.onZeehoFrameSent?() } }
+                } else {
+                    testFrame = nil
+                }
                 let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
@@ -130,8 +139,10 @@ final class NativeReceiver {
                         model: phone.model, systemVersion: phone.systemVersion, width: phone.width, height: phone.height, rotation: phone.rotation)
                     self.zeeho62.start(localAddress: configuration.address,
                         targetAddress: configuration.zeehoAutomaticAddress ? "" : target, phone: legacyPhone,
+                        testPattern: configuration.zeehoTestPattern, testLabel: configuration.zeehoTestLabel,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
+                        onFrameSent: testFrame,
                         requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") })
                 } else {
                     self.zeeho.start(localAddress: configuration.address,
@@ -141,12 +152,13 @@ final class NativeReceiver {
                         encodeProfile: configuration.zeehoEncodeProfile,
                         videoMode: configuration.zeehoVideoMode,
                         sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
-                        testPattern: configuration.zeehoTestPattern, phone: phone,
+                        testPattern: configuration.zeehoTestPattern, testLabel: configuration.zeehoTestLabel, phone: phone,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
                         onStats: { [weak self] fps, bps in
                             DispatchQueue.main.async { self?.onZeehoStats?(fps, bps) }
                         },
+                        onFrameSent: testFrame,
                         requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
                 }
             }

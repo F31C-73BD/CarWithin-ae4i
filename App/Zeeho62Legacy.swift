@@ -26,10 +26,16 @@ enum Zeeho62Legacy {
 
         deinit { stop() }
 
-        func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
-                   onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+        func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, testPattern: Bool = false,
+                   testLabel: String? = nil,
+                   onState: @escaping (String) -> Void,
+                   onLog: @escaping (String) -> Void, onFrameSent: (() -> Void)? = nil,
+                   requestKeyframe: @escaping () -> Void) {
             stop()
-            let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress, phone: phone, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+            let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress, phone: phone,
+                               testPattern: testPattern, testLabel: testLabel,
+                               onState: onState, onLog: onLog, onFrameSent: onFrameSent,
+                               requestKeyframe: requestKeyframe)
             session = next
             queue.sync { next.setBMSOverlay(bmsImage, configuration: bmsConfiguration) }
             next.start()
@@ -67,6 +73,11 @@ enum Zeeho62Legacy {
             private var parameters = VideoParameterSets(codec: .h264)
             private var waitingForIDR = true
             private var latest: CVPixelBuffer?
+            /// 测试投屏：不依赖 CarPlay 画面，直接用生成的测试画面。
+            private let testPattern: Bool
+            private let testLabel: String?
+            private let testCanvas = TestPatternCanvas()
+            private let onFrameSent: (() -> Void)?
             private var bmsOverlay: CIImage?
             private var bmsConfiguration = ANTBMSCardConfiguration()
 
@@ -87,9 +98,15 @@ enum Zeeho62Legacy {
             private var sentPicture = false
             private var status = ""
 
-            init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+            init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
+                 testPattern: Bool = false, testLabel: String? = nil,
+                 onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+                 onFrameSent: (() -> Void)? = nil,
                  requestKeyframe: @escaping () -> Void) {
                 self.queue = queue
+                self.testPattern = testPattern
+                self.testLabel = testLabel
+                self.onFrameSent = onFrameSent
                 self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                     profile: .zeeho62, phone: phone, log: onLog)
                 self.onState = onState
@@ -108,7 +125,7 @@ enum Zeeho62Legacy {
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         while active {
                             try connection.checkHealth()
-                            let ready = queue.sync { latest != nil }
+                            let ready = testPattern || queue.sync { latest != nil }
                             if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
@@ -116,7 +133,15 @@ enum Zeeho62Legacy {
                             nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(ZeehoOutput.fps)
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
-                                guard active, let image = latest else { return nil }
+                                guard active else { return nil }
+                                if testPattern {
+                                    guard let frame = testCanvas.render(width: connection.outputDimensions.width,
+                                                                        height: connection.outputDimensions.height,
+                                                                        fps: ZeehoOutput.fps,
+                                                                        label: testLabel) else { return nil }
+                                    return encode(frame, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                }
+                                guard let image = latest else { return nil }
                                 return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                             }
                             guard let result else {
@@ -134,11 +159,13 @@ enum Zeeho62Legacy {
                                 try connection.sendH264(recovered.data)
                                 first = false
                                 report("正在投屏 · \(connection.outputDimensions.width)×\(connection.outputDimensions.height) · H.264")
+                                onFrameSent?()
                                 continue
                             }
                             try connection.sendH264(result.data)
                             first = false
                             report("正在投屏 · \(connection.outputDimensions.width)×\(connection.outputDimensions.height) · H.264")
+                            onFrameSent?()
                         }
                     } catch {
                         if active {

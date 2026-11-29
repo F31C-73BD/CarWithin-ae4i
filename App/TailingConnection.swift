@@ -335,8 +335,7 @@ final class TailingConnection: @unchecked Sendable {
                     "phoneOsVersion": phone.systemVersion, "phoneOs": "iOS",
                     "package": phone.package, "versionCode": phone.versionCode, "token": 0,
                     "pubkey": try identity.publicKey().base64EncodedString(),
-                    "encryptedHUID": signature.base64EncodedString(), "bluetoothName": "CarWithin",
-                    "appVersionFingerPrint": "carwithin",
+                    "encryptedHUID": signature.base64EncodedString(), "bluetoothName": "",
                     "supportH264IFrame": isZeeho, "mirrorRequestReconnect": true
                 ]
                 if newFirmware {
@@ -516,9 +515,9 @@ final class TailingConnection: @unchecked Sendable {
                 }
                 mediaSize = size
                 condition.unlock()
-                // ext 取仪表 0x10 载荷的 body[29]（缺省 0），与春风一致回给仪表。
-                let ext: UInt8 = request.payload.count > 29 ? request.payload[request.payload.startIndex + 29] : 0
-                payload = TailingProtocol.mediaConfiguration(size: size, h264: isZeeho && !ReceiverConfiguration.zeehoJPEGHandshake, ext: ext)
+                // 回退：0x11 保持 8 字节（encoder + width + height）。
+                // 之前照抄春风加 ext 字节属于未验证的协议改动，先撤回。
+                payload = TailingProtocol.mediaConfiguration(size: size, h264: isZeeho && !ReceiverConfiguration.zeehoJPEGHandshake)
                 response = 0x11
                 log("媒体身份回显校验通过，仪表报告 \(reported)，回应 \(isZeeho ? "H.264" : "JPEG") / \(size)")
             case 0x70:

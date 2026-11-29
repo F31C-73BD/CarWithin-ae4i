@@ -745,7 +745,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(carLifeCard)
 
         configureConnectionCard(zeehoCard, title: "极核仪表连接", symbol: "scooter", color: .systemBlue,
-            instructions: CWL("先在 CarWithin 点“启动本机 CarPlay”。若仪表没出画，保持 CarWithin 运行，再去极核 APP 打开仪表投屏导航。仪表出画后立刻切回或划掉极核 APP。"), status: zeehoCardStatus,
+            instructions: CWL("① 先用极核官方 APP 打开仪表「投屏导航」；② 把极核官方 APP 划掉（关闭）；③ 回到 CarWithin 点“启动本机 CarPlay”。不做第 ① 步时，仪表不会开放连接端口，CarWithin 会报「连接被拒绝」——那不是 App 坏了。"), status: zeehoCardStatus,
             onTitle: { [weak self] label in
                 self?.zeehoCardTitleLabel = label
                 self?.updateConnectionCardTitle()
@@ -760,7 +760,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoSettings.configuration = .tinted()
         zeehoSettings.configuration?.title = CWL("连接设置")
         zeehoSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
-        zeehoCard.addArrangedSubview(zeehoSettings)
+        let zeehoTest = UIButton(type: .system)
+        zeehoTest.configuration = .tinted()
+        zeehoTest.configuration?.title = CWL("测试投屏")
+        zeehoTest.addAction(UIAction { [weak self] _ in self?.startTestCasting() }, for: .touchUpInside)
+        let zeehoButtons = UIStackView(arrangedSubviews: [zeehoSettings, zeehoTest])
+        zeehoButtons.axis = .horizontal
+        zeehoButtons.spacing = 8
+        zeehoButtons.distribution = .fillEqually
+        zeehoCard.addArrangedSubview(zeehoButtons)
         let jpegRow = UIStackView()
         jpegRow.axis = .horizontal
         jpegRow.alignment = .center
@@ -4392,16 +4400,25 @@ extension ReceiverViewController {
     // MARK: 日志 / 实验 / 关于
 
     /// 导出诊断日志（日志页与关于页共用，避免用户来回找）。
+    /// 导出诊断日志（日志页与关于页共用）。直接导出界面上的最新缓冲，
+    /// 不再依赖 LocalDiagnosticLog 落盘（锁屏时写文件可能失败，导致导出内容不更新）。
     fileprivate func exportDiagnosticLog() {
-        LocalDiagnosticLog.export { [weak self] url in
-            guard let self, let url else { return }
-            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            sheet.popoverPresentationController?.sourceView = self.view
-            sheet.popoverPresentationController?.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
-            var presenter: UIViewController = self
-            while let next = presenter.presentedViewController { presenter = next }
-            presenter.present(sheet, animated: true)
+        let header = CWL("CarWithin {1}（{2}）日志", [Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-",
+                                                      Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"])
+        let content = header + "\n" + lines.joined(separator: "\n")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("CarWithin-diagnostics.txt")
+        do {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            alert(CWL("导出失败"), error.localizedDescription)
+            return
         }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceView = view
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController { presenter = next }
+        presenter.present(sheet, animated: true)
     }
 
     fileprivate func logPage() -> SettingsPageController {        let controller = page(CWL("日志")) { [unowned self] in

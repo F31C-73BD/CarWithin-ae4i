@@ -1,4 +1,5 @@
 import CoreImage
+import CoreText
 import CoreVideo
 import Foundation
 import ImageIO
@@ -94,8 +95,10 @@ final class InstrumentVideoCanvas {
 
 /// 「测试投屏」用的画面：彩条 + 时间 + 尺寸/帧率，并明确标注「CarWithin 测试画面」。
 /// 只用于测试投屏，不参与 CarPlay 转发。
+///
+/// 全部用 CoreGraphics / CoreText 绘制：这个函数在**输出队列（后台线程）**调用，
+/// UIKit 的 UIGraphicsImageRenderer 要求主线程，会在后台崩溃（实测闪退），所以不能用。
 final class TestPatternCanvas {
-    private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     private var pools: [String: CVPixelBufferPool] = [:]
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -120,51 +123,69 @@ final class TestPatternCanvas {
         return pool
     }
 
-    /// 生成一帧测试画面（尺寸以仪表上报为准）。
+    /// 生成一帧测试画面（尺寸以仪表上报为准）。可在任意线程调用。
     func render(width: Int, height: Int, fps: Int) -> CVPixelBuffer? {
-        let size = CGSize(width: width, height: height)
-        let image = UIGraphicsImageRenderer(size: size).image { context in
-            draw(in: context.cgContext, size: size, fps: fps)
-        }
         var buffer: CVPixelBuffer?
         if let pool = pool(width: width, height: height) {
             CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
         }
-        guard let buffer, let cgImage = image.cgImage else { return nil }
-        compositor.render(CIImage(cgImage: cgImage), to: buffer,
-                          bounds: CGRect(origin: .zero, size: size), colorSpace: CGColorSpaceCreateDeviceRGB())
+        guard let buffer, CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer),
+              let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
+            return nil
+        }
+        draw(in: context, size: CGSize(width: width, height: height), fps: fps)
         return buffer
     }
 
     private func draw(in context: CGContext, size: CGSize, fps: Int) {
         let width = size.width, height = size.height
-        context.setFillColor(UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1).cgColor)
+        context.setFillColor(CGColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
-        let bars: [UIColor] = [.white, .yellow, .cyan, .green, .magenta, .red, .blue]
+        let bars: [CGColor] = [
+            CGColor(red: 1, green: 1, blue: 1, alpha: 1),
+            CGColor(red: 1, green: 1, blue: 0, alpha: 1),
+            CGColor(red: 0, green: 1, blue: 1, alpha: 1),
+            CGColor(red: 0, green: 1, blue: 0, alpha: 1),
+            CGColor(red: 1, green: 0, blue: 1, alpha: 1),
+            CGColor(red: 1, green: 0, blue: 0, alpha: 1),
+            CGColor(red: 0, green: 0, blue: 1, alpha: 1)
+        ]
         let barWidth = width / CGFloat(bars.count)
         let barHeight = height * 0.42
         for (index, color) in bars.enumerated() {
-            context.setFillColor(color.cgColor)
+            context.setFillColor(color)
             context.fill(CGRect(x: CGFloat(index) * barWidth, y: 0, width: barWidth + 1, height: barHeight))
         }
         let titleSize = max(14, width / 24)
-        draw("CarWithin 测试画面", at: CGPoint(x: width / 2, y: barHeight + height * 0.10), size: titleSize, weight: .bold, color: .white)
-        draw("\(Int(width))×\(Int(height)) · 目标 \(fps) FPS", at: CGPoint(x: width / 2, y: barHeight + height * 0.28),
-             size: titleSize * 0.8, weight: .semibold, color: UIColor(white: 0.85, alpha: 1))
-        draw(Self.clock.string(from: Date()), at: CGPoint(x: width / 2, y: barHeight + height * 0.40),
-             size: titleSize * 1.2, weight: .heavy, color: .white)
-        draw("看到这个画面说明连接与尺寸协商正常", at: CGPoint(x: width / 2, y: barHeight + height * 0.54),
-             size: titleSize * 0.62, weight: .regular, color: UIColor(white: 0.6, alpha: 1))
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let grey = CGColor(red: 0.85, green: 0.85, blue: 0.85, alpha: 1)
+        let dim = CGColor(red: 0.6, green: 0.6, blue: 0.6, alpha: 1)
+        drawText("CarWithin 测试画面", in: context, centerX: width / 2, y: barHeight + height * 0.10,
+                 size: titleSize, bold: true, color: white)
+        drawText("\(Int(width))×\(Int(height)) · 目标 \(fps) FPS", in: context, centerX: width / 2,
+                 y: barHeight + height * 0.28, size: titleSize * 0.8, bold: false, color: grey)
+        drawText(Self.clock.string(from: Date()), in: context, centerX: width / 2,
+                 y: barHeight + height * 0.40, size: titleSize * 1.2, bold: true, color: white)
+        drawText("看到这个画面说明连接与尺寸协商正常", in: context, centerX: width / 2,
+                 y: barHeight + height * 0.54, size: titleSize * 0.62, bold: false, color: dim)
     }
 
-    private func draw(_ text: String, at point: CGPoint, size: CGFloat, weight: UIFont.Weight, color: UIColor) {
+    private func drawText(_ text: String, in context: CGContext, centerX: CGFloat, y: CGFloat,
+                          size: CGFloat, bold: Bool, color: CGColor) {
+        let fontName = bold ? "Helvetica-Bold" : "Helvetica"
+        let font = CTFontCreateWithName(fontName as CFString, size, nil)
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: size, weight: weight),
+            .font: font,
             .foregroundColor: color
         ]
-        let string = NSAttributedString(string: text, attributes: attributes)
-        let bounds = string.boundingRect(with: CGSize(width: .greatestFiniteMagnitude, height: size * 2),
-                                         options: [.usesLineFragmentOrigin], context: nil)
-        string.draw(at: CGPoint(x: point.x - bounds.width / 2, y: point.y))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        let bounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
+        context.textPosition = CGPoint(x: centerX - bounds.width / 2, y: y)
+        CTLineDraw(line, context)
     }
 }

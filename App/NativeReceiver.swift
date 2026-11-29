@@ -150,6 +150,11 @@ final class NativeReceiver {
                         requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
                 }
             }
+            if configuration.zeehoTestPattern {
+                // 测试投屏：只建立极核连接、推测试画面，不启动 CarPlay（避免抢走会话）。
+                log(CWL("测试投屏：只连接极核仪表，不启动 CarPlay"))
+                return
+            }
             if let profile = configuration.cfmotoProfile,
                let target = configuration.cfmotoAddress.flatMap({ $0.isEmpty ? nil : $0 })
                    ?? PxcConnection.gateway(for: configuration.address) {

@@ -98,36 +98,40 @@ final class TailingConnection: @unchecked Sendable {
         }
         log("\(dashboard) TCP 已监听 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，正在协商")
         var announcement: TailingSocket
-        if let discoveredSocket { announcement = discoveredSocket }
-        else {
+        if let discoveredSocket {
+            // 发现阶段已经用 0x70000010/0x70000011 验真过 10930；仪表随后会打开反向端口并关掉 10930。
+            // 这里再探测一次会拿到 61，把已经协商成功的会话杀掉，所以直接跳过。
+            announcement = discoveredSocket
+            log(CWL("极核 10930 已在发现阶段验真，跳过二次探测"))
+        } else {
             announcement = try tracked(TailingSocket.create())
             try announcement.connect(localIP: localIP, remoteIP: targetIP, port: ports.announcement)
-        }
-        defer { announcement.close() }
-        var probeAttempt = 0
-        while true {
-            probeAttempt += 1
-            do {
-                try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
-                    "phoneType": "iOS", "packageName": phone.package
-                ])))
-                let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 4) }
-                guard reply.command == 0x70000011,
-                      try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
-                    throw TailingError.protocolFailure(CWL("仪表未接受 iOS 投屏请求"))
+            var probeAttempt = 0
+            while true {
+                probeAttempt += 1
+                do {
+                    try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
+                        "phoneType": "iOS", "packageName": phone.package
+                    ])))
+                    let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 4) }
+                    guard reply.command == 0x70000011,
+                          try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
+                        throw TailingError.protocolFailure(CWL("仪表未接受 iOS 投屏请求"))
+                    }
+                    break
+                } catch {
+                    // 与春风一致：探测最多试 4 次（仪表刚打开投屏页时可能还没就绪）。
+                    guard probeAttempt < 4 else { throw error }
+                    log(CWL("投屏探测未成功（第 {1} 次），重试", [String(describing: probeAttempt)]))
+                    Thread.sleep(forTimeInterval: 0.5)
+                    // 写失败时 10930 已经被仪表关掉，必须在新的 socket 上重试。
+                    announcement.close()
+                    announcement = try tracked(TailingSocket.create())
+                    try announcement.connect(localIP: localIP, remoteIP: targetIP, port: ports.announcement)
                 }
-                break
-            } catch {
-                // 与春风一致：探测最多试 4 次（仪表刚打开投屏页时可能还没就绪）。
-                guard probeAttempt < 4 else { throw error }
-                log(CWL("投屏探测未成功（第 {1} 次），重试", [String(describing: probeAttempt)]))
-                Thread.sleep(forTimeInterval: 0.5)
-                // 写失败时 10930 已经被仪表关掉，必须在新的 socket 上重试。
-                announcement.close()
-                announcement = try tracked(TailingSocket.create())
-                try announcement.connect(localIP: localIP, remoteIP: targetIP, port: ports.announcement)
             }
         }
+        defer { announcement.close() }
         let deadline = Date().addingTimeInterval(20)
         condition.lock()
         defer { condition.unlock() }

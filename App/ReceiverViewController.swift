@@ -2146,10 +2146,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let combo = ZeehoAdaptiveCombo.allCases[testIndex]
                 config.zeehoProfile = combo.profile
                 ReceiverConfiguration.zeehoJPEGSessionOverride = combo.jpeg
-                config.zeehoFrameRate = selectedZeehoFrameRate
+                // 稳定性轮测的新栈组统一按 60 FPS 目标、15 Mbit 跑，避免 60 档自动码率（24M）把 Wi-Fi 压垮，
+                // 用实测 FPS 反推推荐档；旧栈固定 25/2.5M，忽略这两个值。
+                if zeehoTestPhase == .rounds, !combo.usesLegacyStack {
+                    config.zeehoFrameRate = .fps60
+                    config.zeehoBitrate = .m15
+                } else {
+                    config.zeehoFrameRate = selectedZeehoFrameRate
+                    config.zeehoBitrate = selectedZeehoAE4iBitrate
+                }
                 activeZeehoFrameRate = config.zeehoFrameRate
                 config.zeehoVideoMode = selectedZeehoVideoMode
-                config.zeehoBitrate = selectedZeehoAE4iBitrate
                 config.zeehoEncodeProfile = selectedZeehoAE4iEncodeProfile
             } else if outputMode == .zeehoAdaptive {
                 // 全系自适应：按当前组合在旧栈/新栈之间切换 profile，并按组合设置 JPEG 握手。
@@ -4183,7 +4190,7 @@ extension ReceiverViewController {
         }
         let prompt = UIAlertController(
             title: CWL("测试投屏"),
-            message: CWL("将先识别仪表（最多 3 组、约 30 秒），识别成功并锁定尺寸/车型后，再做 3 轮 × 3 组稳定性测试（9 次）。请保持仪表停在「投屏导航」页，不要切走。"),
+            message: CWL("将先识别仪表（最多 3 组、约 30 秒），识别成功并锁定尺寸/车型后，再做 3 轮 × 3 组稳定性测试（9 次）。新栈组按 60 FPS / 15 Mbit 目标跑，用实测 FPS 反推推荐帧率；旧栈固定 25 FPS。请保持仪表停在「投屏导航」页，不要切走。"),
             preferredStyle: .alert)
         prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         prompt.addAction(UIAlertAction(title: CWL("开始测试"), style: .default) { [weak self] _ in
@@ -4342,7 +4349,7 @@ extension ReceiverViewController {
         let text = CWL("稳定性测试：第 {1}/{2} 轮 · 第 {3}/{4} 组「{5}」", [
             String(zeehoTestRound + 1), String(Self.zeehoTestRounds),
             String(index + 1), String(Self.zeehoComboCount), combo.title
-        ])
+        ]) + (combo.usesLegacyStack ? CWL("（旧栈固定 25）") : CWL("（60 FPS / 15M 目标）"))
         log(text + CWL("，最多等 10 秒首帧"))
         updateZeehoStatus(text)
         testPatternMode = true
@@ -4589,7 +4596,7 @@ extension ReceiverViewController {
                     : (result.successCount > 0 || result.attempts.contains(where: { $0.connected }) ? "⚠️" : "❌"))
             return "\(numbers.indices.contains(offset) ? numbers[offset] : "\(offset + 1)") \(result.combo.title)  \(mark) \(result.summaryLine)"
         }.joined(separator: "\n")
-        var header = CWL("测试完成（{1} 轮 × {2} 组）", [String(Self.zeehoTestRounds), String(Self.zeehoComboCount)])
+        var header = CWL("测试完成（{1} 轮 × {2} 组；新栈按 60 FPS / 15 Mbit 目标）", [String(Self.zeehoTestRounds), String(Self.zeehoComboCount)])
         if let size = zeehoTestLockedSize {
             header += "\n" + CWL("已识别：{1} · {2} · {3}", [
                 zeehoTestLockedHUName ?? CWL("HUName 未知"), size.description,
@@ -4607,9 +4614,9 @@ extension ReceiverViewController {
             } else if let frameRate = recommendation.frameRate {
                 let bitrate = recommendation.bitrate?.rawValue == ZeehoBitrate.auto.rawValue ? CWL("自动码率")
                     : "\(recommendation.bitrate?.rawValue ?? 0) Mbit/s"
-                message += "\n\n" + CWL("推荐：{1} · {2} · {3}/{4} 稳定 · {5} FPS · {6} · {7}", [
-                    recommendation.combo.title, recommendation.size.description,
-                    String(recommendation.successCount), String(recommendation.attemptCount),
+                let measured = recommendation.minimumFPS.map { String(format: "%.1f", $0) } ?? CWL("未知")
+                message += "\n\n" + CWL("推荐：{1} · {2} · 60 目标最差 {3} FPS → 推荐 {4} FPS · {5} · {6}", [
+                    recommendation.combo.title, recommendation.size.description, measured,
                     String(frameRate.rawValue), bitrate,
                     recommendation.encodeProfile?.title ?? CWL("Baseline（兼容）")
                 ])
@@ -4654,7 +4661,7 @@ extension ReceiverViewController {
         let candidates = zeehoTestResults.filter { $0.successCount > 0 }
         guard let best = candidates.max(by: { lhs, rhs in
             if lhs.successCount != rhs.successCount { return lhs.successCount < rhs.successCount }
-            let leftFPS = lhs.averageFPS ?? 0, rightFPS = rhs.averageFPS ?? 0
+            let leftFPS = lhs.minimumFPS ?? 0, rightFPS = rhs.minimumFPS ?? 0
             if abs(leftFPS - rightFPS) > 0.5 { return leftFPS < rightFPS }
             let leftNative = !lhs.combo.usesLegacyStack == zeehoTestLockedNativeNewStack
             let rightNative = !rhs.combo.usesLegacyStack == zeehoTestLockedNativeNewStack
@@ -4663,19 +4670,30 @@ extension ReceiverViewController {
         }), let size = zeehoTestLockedSize else { return nil }
         let isNative = !best.combo.usesLegacyStack == zeehoTestLockedNativeNewStack
         let downgrade = zeehoTestLockedNativeNewStack && best.combo.usesLegacyStack
-        let averageFPS = best.averageFPS ?? Double(selectedZeehoFrameRate.rawValue)
+        let measuredFPS = best.minimumFPS ?? 0
+        // 只有 1/3 成功的组合不配拿高帧率，保守 25；2/3 以上才按最差 FPS 反推。
         let frameRate: ZeehoFrameRate? = best.combo.usesLegacyStack ? nil
-            : (ZeehoFrameRate.allCases.filter { Double($0.rawValue) <= averageFPS + 0.5 }
-                .max(by: { $0.rawValue < $1.rawValue }) ?? .fps25)
+            : (best.successCount >= 2 ? Self.recommendedFrameRate(for: measuredFPS) : .fps25)
         let bitrate: ZeehoBitrate? = best.combo.usesLegacyStack ? nil
             : Self.recommendedTestBitrate(size: size, frameRate: frameRate ?? .fps25)
         return ZeehoTestRecommendation(
             combo: best.combo, size: size,
             model: zeehoTestLockedModel, huName: zeehoTestLockedHUName,
             successCount: best.successCount, attemptCount: best.attempts.count,
+            averageFPS: best.averageFPS,
+            minimumFPS: best.minimumFPS,
             isNative: isNative, downgrade: downgrade,
             frameRate: frameRate, bitrate: bitrate,
             encodeProfile: best.combo.usesLegacyStack ? nil : .baseline)
+    }
+
+    /// 新栈轮测统一按 60 FPS 目标跑，用实测 FPS 反推推荐档；旧栈固定 25 不走这里。
+    private static func recommendedFrameRate(for actualFPS: Double) -> ZeehoFrameRate {
+        if actualFPS >= 57 { return .fps60 }
+        if actualFPS >= 49 { return .fps50 }
+        if actualFPS >= 44 { return .fps45 }
+        if actualFPS >= 30 { return .fps30 }
+        return .fps25
     }
 
     /// 推荐码率：沿用项目「2.5 Mbit/s @ 25 FPS · 1024×480」的线性公式；小屏不足 12 Mbit 时用自动档。
@@ -4748,8 +4766,10 @@ extension ReceiverViewController {
         } else if let frameRate = recommendation.frameRate {
             let bitrate = recommendation.bitrate?.rawValue == ZeehoBitrate.auto.rawValue ? CWL("自动码率")
                 : "\(recommendation.bitrate?.rawValue ?? 0) Mbit/s"
-            text = CWL("已应用推荐设置（已切到全系自适应 · {1}）：{2} · {3} FPS · {4} · 稳定 {5}/{6}", [
-                recommendation.combo.title, recommendation.size.description, String(frameRate.rawValue), bitrate,
+            let measured = recommendation.minimumFPS.map { String(format: "%.1f", $0) } ?? CWL("未知")
+            text = CWL("已应用推荐设置（已切到全系自适应 · {1}）：{2} · 60 目标最差 {3} → 推荐 {4} FPS · {5} · 稳定 {6}/{7}", [
+                recommendation.combo.title, recommendation.size.description, measured,
+                String(frameRate.rawValue), bitrate,
                 String(recommendation.successCount), String(recommendation.attemptCount)
             ])
         } else {
@@ -5323,6 +5343,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.32（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("发现阶段已经验真过 10930，启动阶段又探测一次；仪表打开反向端口后会关掉 10930，第二次探测拿 61，把已经媒体协商成功的会话杀掉。测试里每轮第一个新栈 H.264 最容易被误判失败")),
+                    (CWL("修改"), CWL("发现阶段拿到已验真 socket 时跳过二次 10930 探测（新栈和旧栈都改）；新栈稳定性轮测改为 60 FPS / 15 Mbit 目标，用成功轮次的最差实测 FPS 反推推荐档（<30→25、30–43→30、44–48→45、49–56→50、≥57→60），至少 2/3 成功才给高帧率；旧栈仍固定 25 FPS"))
+                ]),
                 changelogSection(CWL("1.3.31（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("1.3.30 的测试投屏只跑一轮就推荐，且「应用推荐」没切车型、没清旧的 1024×968 源画布，2048 仪表会出黑边；旧栈 25 FPS 被当成调优结果；10930 探测失败也不重连")),
                     (CWL("修改"), CWL("测试投屏重构：先识别并锁定尺寸/型号（最多 3 组），锁定后再做 3 轮 × 3 组稳定性测试；每组 10 秒首帧 + 3 秒帧率，连续 3 次连不上提前停；推荐按稳定率→FPS→原生栈，旧栈标「降级」并固定 25 FPS；应用统一切全系自适应并清旧源画布/诊断；新栈和旧栈的 10930 探测失败都会重连再试；修复组间空档被误启动、启动失败空等"))
@@ -5649,6 +5673,11 @@ struct ZeehoComboTestResult {
         return values.reduce(0.0, +) / Double(values.count)
     }
 
+    /// 成功轮次里的最差帧率；推荐帧率按它算，避免一次 60、两次 22 被平均成 34。
+    var minimumFPS: Double? {
+        attempts.filter { $0.isSuccess }.compactMap { $0.fps }.min()
+    }
+
     var averageFirstFrame: Double? {
         let values = attempts.filter { $0.isSuccess }.compactMap { $0.firstFrameSeconds }
         guard !values.isEmpty else { return nil }
@@ -5701,6 +5730,8 @@ struct ZeehoTestRecommendation {
     let huName: String?
     let successCount: Int
     let attemptCount: Int
+    let averageFPS: Double?
+    let minimumFPS: Double?
     let isNative: Bool
     let downgrade: Bool
     let frameRate: ZeehoFrameRate?

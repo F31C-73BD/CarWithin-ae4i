@@ -74,9 +74,9 @@ final class TailingConnection: @unchecked Sendable {
             log("极核正在自动查找仪表 IP，本机 Wi-Fi 地址 \(localIP)")
             let discovered = try TailingDiscovery.connect(localIP: localIP, port: ports.announcement,
                 track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() },
-                verify: { socket in
+                verify: { [self] socket in
                     // 协议验真：发 0x70000010，必须回 0x70000011 才算找到仪表。
-                    let body = TailingProtocol.json(["phoneType": "iOS", "packageName": phone.package])
+                    guard let body = try? TailingProtocol.json(["phoneType": "iOS", "packageName": phone.package]) else { return false }
                     guard (try? socket.write(TailingProtocol.control(0x70000010, payload: body))) != nil else { return false }
                     guard let reply = try? TailingProtocol.readControl({ try socket.readExactly($0, timeout: 1.5) }) else { return false }
                     return reply.command == 0x70000011

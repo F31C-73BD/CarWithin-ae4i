@@ -6,6 +6,9 @@ import AVKit
 import Network
 import NetworkExtension
 import CoreLocation
+import CoreBluetooth
+import WebKit
+import CommonCrypto
 import PhotosUI
 import ImageIO
 import UniformTypeIdentifiers
@@ -89,6 +92,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let httpsStatus = StatusLabel()
     private let portStatus = StatusLabel()
     private let pictureInPictureButton = UIButton(type: .system)
+    private var zeehoBleWake: ZeehoBleWake?
+    private let zeehoWakeStatus = UILabel()
+    private let zeehoWakeAutoStart: UISwitch = {
+        let toggle = UISwitch(); toggle.isOn = true; return toggle
+    }()
     private let driveControl = ChoiceMenu(items: [CWL("左舵"), CWL("右舵")])
     private let networkSummary = UILabel()
     private let locationManager = CLLocationManager()
@@ -3745,6 +3753,7 @@ extension ReceiverViewController {
                 kind: .info))
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray), detail: { CWL("车型选择") }) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("后台保活"), icon: ("bolt.shield.fill", .systemOrange), detail: { [unowned self] in self.backgroundSurvivalDetail() }) { [unowned self] in self.backgroundPage() })
+            connection.append(.page(CWL("极核 BLE 唤醒"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
             connection.append(.action(CWL("测试投屏"), icon: ("play.rectangle.fill", .systemTeal), detail: { [unowned self] in self.lastTestSummary() }) { [unowned self] in self.startTestCasting() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
@@ -4783,6 +4792,82 @@ extension ReceiverViewController {
         reloadVisibleSettings()
     }
 
+    // MARK: 极核 BLE 唤醒
+
+    private func zeehoBleWakeDetail() -> String {
+        ZeehoWakeStore.load() == nil ? CWL("未登录") : CWL("已获取密钥")
+    }
+
+    fileprivate func zeehoBleWakePage() -> SettingsPageController {
+        page(CWL("极核 BLE 唤醒")) { [unowned self] in
+            self.zeehoWakeStatus.font = .preferredFont(forTextStyle: .footnote)
+            self.zeehoWakeStatus.textColor = .secondaryLabel
+            self.zeehoWakeStatus.numberOfLines = 0
+            if self.zeehoWakeStatus.text?.isEmpty != false {
+                self.zeehoWakeStatus.text = ZeehoWakeStore.load() == nil
+                    ? CWL("先登录极核账号获取这台车的唤醒密钥；只需一次。")
+                    : CWL("密钥已保存。关闭官方 App，点「BLE 唤醒并启动投屏」。")
+            }
+            return [
+                SettingsSection(footer: CWL("通过极核账号取这台车的 BLE 唤醒密钥（encryptValue/key），再连仪表 BLE 完成 0x5A→0x5D 握手，解锁 10930。唤醒期间保持 BLE 连接；官方 App 必须先退出。"), [
+                    .action(CWL("登录极核账号 / 获取唤醒密钥"), icon: ("person.crop.circle.badge.checkmark", .systemBlue)) { [unowned self] in
+                        self.presentZeehoWakeLogin()
+                    },
+                    .action(CWL("BLE 唤醒并启动投屏"), icon: ("bolt.horizontal.circle.fill", .systemBlue)) { [unowned self] in
+                        self.startZeehoBleWake()
+                    },
+                    .control(CWL("唤醒后自动启动投屏"), icon: ("play.circle.fill", .systemTeal), self.zeehoWakeAutoStart),
+                    .info(CWL("密钥状态"), ZeehoWakeStore.load() == nil ? CWL("未获取") : CWL("已保存")),
+                    .note(self.zeehoWakeStatus)
+                ])
+            ]
+        }
+    }
+
+    private func presentZeehoWakeLogin() {
+        let controller = ZeehoWakeLoginController()
+        controller.onFinished = { [weak self] in
+            guard let self else { return }
+            self.zeehoWakeStatus.text = ZeehoWakeStore.load() == nil
+                ? CWL("没有取到密钥，请重试。")
+                : CWL("密钥已保存，可以点「BLE 唤醒并启动投屏」。")
+            self.reloadVisibleSettings()
+        }
+        let nav = UINavigationController(rootViewController: controller)
+        nav.modalPresentationStyle = .pageSheet
+        (settingsNavigation ?? self).present(nav, animated: true)
+    }
+
+    private func startZeehoBleWake() {
+        guard let material = ZeehoWakeStore.load() else {
+            alert(CWL("还没有唤醒密钥"), CWL("先点「登录极核账号 / 获取唤醒密钥」，登录一次即可。"))
+            return
+        }
+        zeehoBleWake?.stop()
+        let wake = ZeehoBleWake(token: material.token, key: material.key)
+        zeehoBleWake = wake
+        zeehoWakeStatus.text = CWL("正在扫描仪表 BLE…")
+        wake.onLog = { [weak self] message in
+            guard let self else { return }
+            self.log(CWL("[BLE] ") + message)
+            self.zeehoWakeStatus.text = message
+        }
+        wake.onReady = { [weak self] in
+            guard let self else { return }
+            self.zeehoWakeStatus.text = CWL("BLE 唤醒成功，10930 已解锁；保持连接中。")
+            self.log(CWL("极核 BLE 唤醒成功，已解锁 10930"))
+            if self.zeehoWakeAutoStart.isOn, !self.running, !self.waitingForNetwork {
+                self.toggleReceiver()
+            }
+        }
+        wake.onFailure = { [weak self] reason in
+            guard let self else { return }
+            self.zeehoWakeStatus.text = CWL("BLE 唤醒失败：") + reason
+            self.log(CWL("极核 BLE 唤醒失败：") + reason)
+        }
+        wake.start()
+    }
+
     // MARK: 识别辅助
 
     private static func inferredSize(forHUName name: String) -> InstrumentFrameSize? {
@@ -5340,6 +5425,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.34（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("极核仪表必须先用官方 App 打开「投屏导航」才会监听 10930；官方 App 一关/切走，投屏就连不上")),
+                    (CWL("修改"), CWL("新增「极核 BLE 唤醒」：内嵌极核网页登录一次，取这台车的 encryptValue/key（存 Keychain）；按 CFMOTO MotoPlay 的 BLE 协议连仪表，0x5A→0x5B 挑战→AES→0x5C→0x5D 解锁 10930；成功后可直接启动投屏，官方 App 不必先开。官方 App 需先退出，BLE 连接保持到投屏结束"))
+                ]),
                 changelogSection(CWL("1.3.33（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("「声音」页底部和主页「后台保活」页都放了一份「后台保活方式」，两处重复")),
                     (CWL("修改"), CWL("移除「声音」页重复的「后台保活方式」选择；后台保活统一到主页「后台保活」页（音频 / 画中画 / 定位），功能不变"))
@@ -5738,4 +5827,473 @@ struct ZeehoTestRecommendation {
     let frameRate: ZeehoFrameRate?
     let bitrate: ZeehoBitrate?
     let encodeProfile: ZeehoEncodeProfile?
+}
+
+// MARK: - 极核 BLE 唤醒（OpenCfMoto 协议）
+
+struct ZeehoWakeMaterial {
+    let token: Data
+    let key: Data
+    let hmiAddress: String?
+}
+
+enum ZeehoWakeStore {
+    private static let service = "com.hanlinzhou.SameDeviceCarPlayPoC.zeeho"
+    private static let account = "bleWake"
+
+    static func save(token: Data, key: Data, hmiAddress: String?) {
+        var payload: [String: Any] = [
+            "token": token.base64EncodedString(),
+            "key": key.base64EncodedString()
+        ]
+        if let hmiAddress { payload["hmi"] = hmiAddress }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func load() -> ZeehoWakeMaterial? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let json = try? JSONSerialization.jsonObject(with: data),
+              let object = json as? [String: Any],
+              let tokenText = object["token"] as? String,
+              let token = Data(base64Encoded: tokenText), token.count == 64,
+              let keyText = object["key"] as? String,
+              let key = Data(base64Encoded: keyText), key.count == 32 else { return nil }
+        return ZeehoWakeMaterial(token: token, key: key, hmiAddress: object["hmi"] as? String)
+    }
+
+    static func clear() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+/// 复刻 OpenCfMoto 的 CFMOTO MotoPlay BLE 唤醒：
+/// 扫描 → 订阅 NOTIFY → 0x5A(encryptValue) → 0x5B 挑战 → AES-256-ECB → 0x5C → 0x5D ACK。
+final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    static let serviceUUID = CBUUID(string: "0000B354-D6D8-C7EC-BDF0-EAB1BFC6BCBC")
+    static let writeUUID = CBUUID(string: "0000B356-D6D8-C7EC-BDF0-EAB1BFC6BCBC")
+    static let notifyUUID = CBUUID(string: "0000B357-D6D8-C7EC-BDF0-EAB1BFC6BCBC")
+
+    private let token: Data
+    private let key: Data
+    private var central: CBCentralManager!
+    private var peripheral: CBPeripheral?
+    private var writeChar: CBCharacteristic?
+    private var notifyChar: CBCharacteristic?
+    private var buffer = Data()
+    private var started = false
+    private var finished = false
+    private var ready = false
+    private var timeout: DispatchWorkItem?
+
+    var onLog: ((String) -> Void)?
+    var onReady: (() -> Void)?
+    var onFailure: ((String) -> Void)?
+
+    init(token: Data, key: Data) {
+        self.token = token
+        self.key = key
+        super.init()
+        central = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    func start() {
+        guard !started, !finished else { return }
+        started = true
+        let item = DispatchWorkItem { [weak self] in
+            self?.fail("超时：没有扫到或连上仪表 BLE")
+        }
+        timeout = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: item)
+        if central.state == .poweredOn { scan() }
+    }
+
+    func stop() {
+        finished = true
+        timeout?.cancel(); timeout = nil
+        central?.stopScan()
+        if let peripheral { central?.cancelPeripheralConnection(peripheral) }
+        peripheral = nil
+        writeChar = nil
+        notifyChar = nil
+    }
+
+    private func scan() {
+        guard central.state == .poweredOn else { return }
+        onLog?("扫描仪表 BLE（CFDL / CFMOTO / ZEEHO）…")
+        central.stopScan()
+        central.scanForPeripherals(withServices: nil,
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        switch central.state {
+        case .poweredOn:
+            if started { scan() }
+        case .poweredOff:
+            fail("蓝牙未打开")
+        case .unauthorized:
+            fail("蓝牙权限被拒绝")
+        default:
+            break
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
+        let upper = name.uppercased()
+        let services = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        let nameHit = ["CFDL", "CFMOTO", "ZEEHO", "GUV"].contains { upper.contains($0) }
+        let serviceHit = services.contains(Self.serviceUUID)
+        guard nameHit || serviceHit else { return }
+        central.stopScan()
+        self.peripheral = peripheral
+        peripheral.delegate = self
+        onLog?("找到 \(name.isEmpty ? "未命名设备" : name)，连接中…")
+        central.connect(peripheral, options: nil)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        onLog?("已连接，发现服务…")
+        peripheral.discoverServices([Self.serviceUUID])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        fail("连接失败：\(error?.localizedDescription ?? "未知")")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        if ready {
+            onLog?("BLE 已断开；唤醒可能失效，请重新唤醒")
+        } else if !finished {
+            fail("连接中途断开")
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        if let error { fail("发现服务失败：\(error.localizedDescription)"); return }
+        guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+            fail("仪表没有 B354 服务"); return
+        }
+        peripheral.discoverCharacteristics([Self.writeUUID, Self.notifyUUID], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        if let error { fail("发现特征失败：\(error.localizedDescription)"); return }
+        for characteristic in service.characteristics ?? [] {
+            if characteristic.uuid == Self.writeUUID { writeChar = characteristic }
+            if characteristic.uuid == Self.notifyUUID { notifyChar = characteristic }
+        }
+        guard writeChar != nil, let notifyChar else { fail("缺少 B356/B357 特征"); return }
+        onLog?("写/通知特征就绪，单次写入上限 \(peripheral.maximumWriteValueLength(for: .withResponse)) 字节")
+        peripheral.setNotifyValue(true, for: notifyChar)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error { fail("订阅通知失败：\(error.localizedDescription)"); return }
+        guard characteristic.uuid == Self.notifyUUID, characteristic.isNotifying else { return }
+        onLog?("通知已开启，发送 0x5A 认证包…")
+        sendAuth()
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if let error { fail("写入失败：\(error.localizedDescription)") }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        if let error { fail("读取通知失败：\(error.localizedDescription)"); return }
+        guard let value = characteristic.value else { return }
+        buffer.append(value)
+        processFrames()
+    }
+
+    private func sendAuth() {
+        guard let peripheral, let writeChar else { fail("BLE 特征未就绪"); return }
+        let frame = Self.frame(cmd: 0x5A, payload: token)
+        onLog?("发送 0x5A（\(frame.count) 字节）")
+        peripheral.writeValue(frame, for: writeChar, type: .withResponse)
+    }
+
+    private func processFrames() {
+        while buffer.count >= 7 {
+            guard buffer[0] == 0xAB, buffer[1] == 0xCD else {
+                buffer.removeAll(); return
+            }
+            let length = Int(buffer[3]) | (Int(buffer[4]) << 8)
+            let total = 7 + length
+            guard buffer.count >= total else { return }
+            let frame = buffer.prefix(total)
+            let cmd = frame[2]
+            let payload = frame.subdata(in: 5..<(5 + length))
+            var sum = Int(cmd) + Int(frame[3]) + Int(frame[4])
+            for byte in payload { sum += Int(byte) }
+            let crc = UInt8(sum & 0xff)
+            guard frame[5 + length] == crc, frame[6 + length] == 0xCF else {
+                buffer.removeFirst(total); continue
+            }
+            buffer.removeFirst(total)
+            handle(cmd: cmd, payload: payload)
+        }
+    }
+
+    private func handle(cmd: UInt8, payload: Data) {
+        switch cmd {
+        case 0x5B:
+            guard let raw = Self.unwrap(payload),
+                  let text = String(data: raw, encoding: .ascii),
+                  let cipher = Self.hexData(text), cipher.count == 16 else {
+                fail("0x5B 挑战格式不对"); return
+            }
+            guard let plain = Self.aesDecrypt(cipher, key: key) else {
+                fail("0x5B AES 解密失败"); return
+            }
+            onLog?("0x5B 挑战解出 \(plain.count) 字节")
+            guard let peripheral, let writeChar else { fail("BLE 特征未就绪"); return }
+            let frame = Self.frame(cmd: 0x5C, payload: plain)
+            peripheral.writeValue(frame, for: writeChar, type: .withResponse)
+        case 0x5D:
+            ready = true
+            finished = true
+            timeout?.cancel(); timeout = nil
+            onLog?("0x5D ACK：仪表 PXC/10930 已解锁")
+            onReady?()
+        default:
+            onLog?("忽略命令 0x\(String(cmd, radix: 16))")
+        }
+    }
+
+    private func fail(_ reason: String) {
+        guard !finished else { return }
+        finished = true
+        timeout?.cancel(); timeout = nil
+        central?.stopScan()
+        if let peripheral { central?.cancelPeripheralConnection(peripheral) }
+        onLog?("失败：\(reason)")
+        onFailure?(reason)
+    }
+
+    static func frame(cmd: UInt8, payload: Data) -> Data {
+        var proto = Data([0x0A])
+        proto.append(varint(payload.count))
+        proto.append(payload)
+        var out = Data([0xAB, 0xCD, cmd,
+                        UInt8(proto.count & 0xff), UInt8((proto.count >> 8) & 0xff)])
+        out.append(proto)
+        var sum = Int(cmd) + Int(proto.count & 0xff) + Int((proto.count >> 8) & 0xff)
+        for byte in proto { sum += Int(byte) }
+        out.append(UInt8(sum & 0xff))
+        out.append(0xCF)
+        return out
+    }
+
+    static func varint(_ value: Int) -> Data {
+        var value = value
+        var out = Data()
+        repeat {
+            var byte = UInt8(value & 0x7f)
+            value >>= 7
+            if value != 0 { byte |= 0x80 }
+            out.append(byte)
+        } while value != 0
+        return out
+    }
+
+    static func unwrap(_ proto: Data) -> Data? {
+        guard proto.count >= 2, proto[0] == 0x0A else { return nil }
+        var index = 1
+        var length = 0
+        var shift = 0
+        while index < proto.count {
+            let byte = Int(proto[index])
+            index += 1
+            length |= (byte & 0x7f) << shift
+            if byte & 0x80 == 0 { break }
+            shift += 7
+            if shift > 28 { return nil }
+        }
+        guard index + length <= proto.count else { return nil }
+        return proto.subdata(in: index..<(index + length))
+    }
+
+    static func hexData(_ hex: String) -> Data? {
+        let clean = hex.replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count % 2 == 0 else { return nil }
+        var out = Data(capacity: clean.count / 2)
+        var index = clean.startIndex
+        while index < clean.endIndex {
+            let next = clean.index(index, offsetBy: 2)
+            guard let byte = UInt8(clean[index..<next], radix: 16) else { return nil }
+            out.append(byte)
+            index = next
+        }
+        return out
+    }
+
+    static func aesDecrypt(_ cipher: Data, key: Data) -> Data? {
+        var out = Data(count: cipher.count + kCCBlockSizeAES128)
+        var outLength = 0
+        let status = out.withUnsafeMutableBytes { outBytes in
+            cipher.withUnsafeBytes { cipherBytes in
+                key.withUnsafeBytes { keyBytes in
+                    CCCrypt(CCOperation(kCCDecrypt),
+                            CCAlgorithm(kCCAlgorithmAES),
+                            CCOptions(kCCOptionECBMode | kCCOptionPKCS7Padding),
+                            keyBytes.baseAddress, key.count, nil,
+                            cipherBytes.baseAddress, cipher.count,
+                            outBytes.baseAddress, out.count, &outLength)
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        return Data(out.prefix(outLength))
+    }
+}
+
+/// 极核网页登录：复用 zeeho-3d-models 的 vehicle-info.html，登录后 hook buildVehicleInfo 取 encryptValue/key。
+final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate {
+    var onFinished: (() -> Void)?
+    private var webView: WKWebView!
+    private let statusLabel = UILabel()
+    private var didSave = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = CWL("极核账号登录")
+        view.backgroundColor = .systemBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: CWL("关闭"), style: .plain,
+                                                            target: self, action: #selector(close))
+
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "zeeho")
+        let script = """
+        (function(){
+          let sent = false;
+          const b64url = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return s; };
+          const fromB64 = s => Uint8Array.from(atob(b64url(s)), c => c.charCodeAt(0));
+          const readText = (p, i) => { const n = p[i++]; const s = new TextDecoder().decode(p.slice(i, i + n)); return [s, i + n]; };
+          const readVarint = (p, i) => { let v = 0, shift = 0, b; do { b = p[i++]; v |= (b & 127) << shift; shift += 7; } while (b & 128); return [v, i]; };
+          async function decode(code) {
+            const raw = fromB64(code.slice(4));
+            const flags = raw[0];
+            let payload = raw.slice(1, raw.length - 4);
+            if (flags & 1) {
+              const stream = new Blob([payload]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+              payload = new Uint8Array(await new Response(stream).arrayBuffer());
+            }
+            let i = 0; i++;
+            let version; [version, i] = readVarint(payload, i);
+            let model; [model, i] = readText(payload, i);
+            const bt = payload.slice(i, i + 6); i += 6;
+            const hmi = payload.slice(i, i + 6); i += 6;
+            const token = payload.slice(i, i + 64); i += 64;
+            const key = payload.slice(i, i + 32); i += 32;
+            const iv = payload.slice(i, i + 16); i += 16;
+            const b64 = arr => btoa(String.fromCharCode.apply(null, arr));
+            return { token: b64(token), key: b64(key),
+                     hmiAddress: Array.from(hmi).map(x => x.toString(16).padStart(2, '0')).join(':') };
+          }
+          const timer = setInterval(async () => {
+            if (sent) return;
+            const el = document.getElementById('masked-preview');
+            const code = ((el && el.textContent) || '').trim();
+            if (!code.startsWith('ZH1:')) return;
+            try {
+              const material = await decode(code);
+              if (material && material.token && material.key) {
+                sent = true; clearInterval(timer);
+                window.webkit.messageHandlers.zeeho.postMessage(material);
+              }
+            } catch (e) {}
+          }, 500);
+        })();
+        """
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.numberOfLines = 0
+        statusLabel.text = CWL("登录后会自动取这台车的唤醒密钥；只保存本机。")
+        view.addSubview(statusLabel)
+
+        NSLayoutConstraint.activate([
+            statusLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            statusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            webView.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        if let url = URL(string: "https://lswlc33.github.io/zeeho-3d-models/vehicle-info.html") {
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    deinit {
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "zeeho")
+    }
+
+    @objc private func close() { dismiss(animated: true) }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "zeeho", !didSave, let body = message.body as? [String: Any] else { return }
+        let material = (body["material"] as? [String: Any]) ?? body
+        guard let tokenText = material["token"] as? String,
+              let keyText = material["key"] as? String,
+              let token = decode(tokenText, expected: 64),
+              let key = decode(keyText, expected: 32) else {
+            statusLabel.text = CWL("取到的密钥格式不对，请重试。")
+            return
+        }
+        didSave = true
+        ZeehoWakeStore.save(token: token, key: key, hmiAddress: material["hmiAddress"] as? String)
+        statusLabel.text = CWL("已保存唤醒密钥。")
+        onFinished?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.dismiss(animated: true)
+        }
+    }
+
+    private func decode(_ text: String, expected: Int) -> Data? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = Data(base64Encoded: clean), data.count == expected { return data }
+        if clean.count == expected * 2,
+           let data = ZeehoBleWake.hexData(clean), data.count == expected { return data }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        statusLabel.text = CWL("网页加载失败：") + error.localizedDescription
+    }
 }

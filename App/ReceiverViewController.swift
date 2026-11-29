@@ -46,12 +46,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var selectedSoundOutput: SoundOutput = {
         let defaults = UserDefaults.standard
         let receivesOnPad = UIDevice.current.userInterfaceIdiom == .pad
-        // iPhone 默认「随画面传输（Wi-Fi）」：iOS 16 上「由 iPhone 输出」会在媒体协商阶段断开投屏。
+        // 按 iOS 系统版本给默认值（不是机型）：
+        // iOS 16 及以下「由 iPhone 输出」会在媒体协商阶段断开投屏 → 默认「随画面传输（Wi-Fi）」；
+        // iOS 17 及以上默认「由 iPhone 输出」（蓝牙耳机/扬声器更自然）。
+        let modernOS = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 17
         let legacy: SoundOutput = receivesOnPad && (defaults.object(forKey: "speakerAudio") as? Bool ?? true)
-            ? .carWithin : .browser
+            ? .carWithin : (modernOS ? .phone : .browser)
         let saved = (defaults.object(forKey: "soundOutput") as? Int).flatMap(SoundOutput.init(rawValue:)) ?? legacy
-        // 一次性迁移：旧默认是「由 iPhone 输出」，iOS 16 上会在媒体协商阶段断开投屏，迁到「随画面传输」。
-        if !defaults.bool(forKey: "soundOutputMigratedToBrowser") {
+        // 一次性迁移只针对老系统：iOS 16 及以下把旧默认「由 iPhone 输出」迁到「随画面传输」。
+        if !modernOS, !defaults.bool(forKey: "soundOutputMigratedToBrowser") {
             defaults.set(true, forKey: "soundOutputMigratedToBrowser")
             if saved == .phone {
                 defaults.set(SoundOutput.browser.rawValue, forKey: "soundOutput")
@@ -3722,7 +3725,7 @@ extension ReceiverViewController {
                     ? CWL("更改在下次启动 CarPlay 时生效。使用 Wi-Fi 伴音时，通话和 Siri 留在 iPhone。")
                     : CWL("打开局域网接收页后可使用 Wi-Fi 伴音。更改在下次启动 CarPlay 时生效。")
             } else {
-                footer = CWL("仪表没有扬声器时建议选「随画面传输（Wi-Fi）」。个别车机或系统（如 iOS 16）在「由 iPhone 输出」时会在媒体协商阶段断开投屏，遇到就换成「随画面传输」。更改在下次启动 CarPlay 时生效。")
+                footer = CWL("仪表没有扬声器时建议选「随画面传输（Wi-Fi）」。默认值按 iOS 版本：iOS 17 及以上「由 iPhone 输出」，iOS 16 及以下「随画面传输（Wi-Fi）」——老系统在「由 iPhone 输出」时会在媒体协商阶段断开投屏。手动选择后会一直保留。更改在下次启动 CarPlay 时生效。")
             }
             return [
                 SettingsSection(footer: footer, rows),
@@ -4406,6 +4409,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.23（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("全系自适应/一代屏把 1600×770 的仪表（AE3 Pro / CFDL29）当成「不支持尺寸」直接拒绝；声音输出默认值一刀切，老系统新系统都走同一个")),
+                    (CWL("修改"), CWL("一代屏尺寸协商放宽到 480–2048 × 272–1080（与 profile 一致，480 仍归 standard，其余原样回显）；声音默认值按 iOS 版本：iOS 17 及以上「由 iPhone 输出」，iOS 16 及以下「随画面传输（Wi-Fi）」；手动选择后一直保留；0x11 媒体配置回应补上 ext 字节（取 0x10 的 body[29]，缺省 0）；后台保活首次失败自动重试一次"))
+                ]),
                 changelogSection(CWL("1.3.22（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("仪表型号和上报尺寸分散在两行日志，用户反馈时容易漏；没收录的仪表被当成「什么都没有」，不利于收集新车型数据")),
                     (CWL("修改"), CWL("新增一行合并日志「仪表：HUName=… · 上报 … · 识别为 …」；有尺寸但没收录的型号明确显示「未知型号」（不再返回空），便于按用户反馈补表"))

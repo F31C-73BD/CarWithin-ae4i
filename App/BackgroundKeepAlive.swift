@@ -40,7 +40,11 @@ final class BackgroundKeepAlive {
     func start() -> Bool {
         guard !isRunning else { return true }
         Self.setHolding(true)
-        guard play(reason: nil) else { Self.setHolding(false); return false }
+        // 首次从默认类别（SoloAmbient）起会报 -50（参数错误）：等一下重试一次，再判定失败。
+        if !play(reason: nil) {
+            Thread.sleep(forTimeInterval: 0.3)
+            guard play(reason: nil) else { Self.setHolding(false); return false }
+        }
         isRunning = true; restarts = 0
         let center = NotificationCenter.default
         observers = [

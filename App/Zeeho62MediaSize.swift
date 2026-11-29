@@ -8,13 +8,14 @@ struct Zeeho62MediaSize: Equatable {
     static let standard = Self(width: 1024, height: 480)
 
     static func negotiate(width: Int, height: Int) throws -> Self {
-        guard width == 1024 else { throw TailingError.protocolFailure("极核 6.2 寸不支持尺寸：\(width)×\(height)") }
-        switch height {
-        case 480: return .standard
-        // 488 的面板（AE4 Pro / AE5i Pro 等）必须原样回 488；回 480 会差 8 行，仪表对不上就不拉帧。
-        case 488: return Self(width: 1024, height: 488)
-        case 484: return Self(width: 1024, height: 484)
-        default: throw TailingError.protocolFailure("极核 6.2 寸不支持尺寸：\(width)×\(height)")
+        // 全系自适应 / 一代屏要接住各种面板（AE3 Pro / SE+ 的 1600×770 等）：
+        // 与 TailingDisplayProfile.zeeho62 的 outputSize 保持同一范围，偶数、横向。
+        guard (480...2048).contains(width), (272...1080).contains(height),
+              width >= height, width.isMultiple(of: 2), height.isMultiple(of: 2) else {
+            throw TailingError.protocolFailure("极核 6.2 寸不支持尺寸：\(width)×\(height)")
         }
+        // 480 的面板保持原 480 输出；484/488 及其它面板按上报原样回显。
+        if height == 480 { return .standard }
+        return Self(width: width, height: height)
     }
 }

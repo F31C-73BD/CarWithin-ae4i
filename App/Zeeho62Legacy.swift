@@ -788,6 +788,8 @@ enum Zeeho62Legacy {
                     payload.appendLE(UInt32(isZeeho ? 2 : 1))
                     payload.appendLE(UInt16(dimensions.width))
                     payload.appendLE(UInt16(dimensions.height))
+                    // ext 取仪表 0x10 载荷的 body[29]（缺省 0），与春风一致回给仪表。
+                    payload.append(request.payload.count > 29 ? request.payload[request.payload.startIndex + 29] : 0)
                     response = 0x11
                     condition.lock(); negotiatedDimensions = dimensions; configured = true; condition.unlock()
                     log("媒体身份回显校验通过，仪表报告 \(width)×\(height)，回应 \(isZeeho ? "H.264" : "JPEG") / \(dimensions.width)×\(dimensions.height)")

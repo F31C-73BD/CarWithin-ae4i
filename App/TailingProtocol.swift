@@ -67,11 +67,14 @@ enum TailingProtocol {
         return Auxiliary(command: head.uint16LE(0), token: head.uint32LE(4), payload: payload)
     }
 
-    static func mediaConfiguration(size: InstrumentFrameSize, h264: Bool) -> Data {
+    /// 0x11 媒体配置回应：encoder(4) + width(2) + height(2) + ext(1)。
+    /// ext 取仪表 0x10 载荷的 body[29]（缺省 0）——春风那边同样会回这一个字节。
+    static func mediaConfiguration(size: InstrumentFrameSize, h264: Bool, ext: UInt8 = 0) -> Data {
         var payload = Data()
         payload.appendLE(UInt32(h264 ? 2 : 1))
         payload.appendLE(UInt16(size.width))
         payload.appendLE(UInt16(size.height))
+        payload.append(ext)
         return payload
     }
 

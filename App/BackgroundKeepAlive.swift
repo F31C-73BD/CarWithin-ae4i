@@ -61,7 +61,7 @@ final class BackgroundKeepAlive {
             }
         ]
         // Catches every other way the player can be stopped (session deactivated, category change).
-        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self, self.isRunning, self.player?.isPlaying != true else { return }
             self.revive(reason: CWL("检测到静音播放已停止"))
         }

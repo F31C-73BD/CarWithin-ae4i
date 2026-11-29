@@ -132,9 +132,18 @@ final class H264Surface: UIView {
         return description
     }
 
+    /// 后台画中画保活时降到低帧率：nil = 逐帧（默认），2 = 只送约 2 帧/秒。
+    var previewFrameRate: Double?
+    private var lastPreviewTime: Double = 0
+
     func enqueue(accessUnit: Data, codec: VideoCodec) throws {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !suspended else { return }
+        if let rate = previewFrameRate, rate > 0 {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastPreviewTime >= 1 / rate else { return }
+            lastPreviewTime = now
+        }
         let units = try AnnexB.units(in: accessUnit)
         if parameters?.codec != codec { parameters = VideoParameterSets(codec: codec); format = nil }
         var picture: [Data] = []

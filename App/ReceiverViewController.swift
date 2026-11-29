@@ -73,6 +73,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return selectedSoundOutput
     }
     private let videoOutputSwitch = UISwitch()
+    /// 后台保活方式：音频（省电，默认）/ 画中画（更稳，本地预览降到 2 FPS）。
+    private enum BackgroundSurvival: Int { case audio = 0, pictureInPicture = 1 }
+    private var backgroundSurvivalMode = BackgroundSurvival(
+        rawValue: UserDefaults.standard.integer(forKey: "backgroundSurvivalMode")) ?? .audio
+    private let backgroundSurvivalControl = ChoiceMenu(items: [CWL("音频（省电）"), CWL("画中画（更稳）")])
     private let videoOutputPortField = UITextField()
     private let secureVideoOutputPortField = UITextField()
     private let httpsMode = ChoiceMenu(items: [CWL("本地 IP"), "sslip.io", "DuckDNS"])
@@ -397,7 +402,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .zeehoAE5iPro: return CWL("极核 AE5i Pro（2025）")
             case .zeehoAE4Pro: return CWL("极核 AE4 Pro（2025）")
             case .zeehoAE8: return CWL("极核 AE8 MY25")
-            case .zeehoAE6: return CWL("极核 AE6（2025）")
+            case .zeehoAE6: return CWL("极核 AE6")
             case .zeehoAE4Max25: return CWL("极核 AE4 MAX（2025）6.2 寸")
             case .zeeho: return CWL("极核一代屏（自适应）")
             case .zeehoSEPlus: return CWL("极核 SE+ 5/5.5 寸")
@@ -1141,7 +1146,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if let profile = outputMode.zeehoProfile {
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
             // 全系自适应 / 一代屏 / 二代屏 / AE5i Pro：仪表上报尺寸后自动用上报尺寸做源画布，保证 1:1。
-            let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6
+            let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 || outputMode == .zeehoAE2
             let size = (adaptive ? zeehoAdaptiveSourceSize : nil)
                 ?? (profile == .zeehoSEPlus ? selectedZeehoCanvas.size : profile.preferredSize)
             return DisplayPlan(width: size.width, height: size.height, fps: selectedZeehoFrameRate.sourceFPS,
@@ -1675,7 +1680,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// 全系/一代/二代/AE5i Pro：仪表上报尺寸后，自动把源画布匹配成上报尺寸（1:1），必要时重启一次。
     private func autoMatchAdaptiveSourceSize(_ sizeText: String) {
-        let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6
+        let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 || outputMode == .zeehoAE2
         guard adaptive, !zeehoAdaptiveAutoMatched, let reported = Self.parseFrameSize(sizeText) else { return }
         zeehoAdaptiveAutoMatched = true
         // 一代屏走旧协议栈，固定 1024 宽；480/484/488 原样输出，源画布跟着上报高度即可。
@@ -1722,7 +1727,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if let name = meterName {
             if name.hasPrefix("CFDL29-F200") { return CWL("极核二代屏（AE4i Pro+）") }
             if name.hasPrefix("CFDL29-FE4V") { return CWL("极核 AE3 Pro") }
-            if name.hasPrefix("CFDL29-FB71") { return CWL("极核 AE6（2025）") }
+            if name.hasPrefix("CFDL29-FB71") { return CWL("极核 AE6") }
             // ZEEHO-xxxxxx 系列按上报尺寸识别（同尺寸的 AE4 Pro / AE5i Pro 合并显示）。
             if name.range(of: "^ZEEHO-[A-Fa-f0-9]{6}$", options: .regularExpression) != nil {
                 switch meterSizeText {
@@ -2782,6 +2787,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
         if pausesLocalPreviewWhenInactive {
+            if backgroundSurvivalMode == .pictureInPicture {
+                // 画中画保活：保留 2 FPS 本地预览，让系统把 App 当「正在播放视频」保住。
+                videoSurface.previewFrameRate = 2
+                pictureInPicture.setAutomatic(true)
+                pictureInPicture.awaitAutomaticStart()
+                log(CWL("极核仪表继续输出；后台保活方式=画中画（本地预览降到 2 FPS）"))
+                return
+            }
             receiver.setLocalVideoEnabled(false)
             skippedLocalVideo = true
             pictureInPicture.stop()
@@ -2792,6 +2805,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.awaitAutomaticStart()
     }
     @objc private func becameActive() {
+        videoSurface.previewFrameRate = nil
         refreshNetworkAddresses()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
@@ -3127,6 +3141,8 @@ extension ReceiverViewController {
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
+        backgroundSurvivalControl.selectedSegmentIndex = backgroundSurvivalMode == .pictureInPicture ? 1 : 0
+        backgroundSurvivalControl.addTarget(self, action: #selector(backgroundSurvivalChanged), for: .valueChanged)
         videoOutputPortField.text = String(defaults.object(forKey: "videoOutputPort") as? Int ?? 9888)
         secureVideoOutputPortField.text = (defaults.object(forKey: "secureVideoOutputPort") as? Int).map { String($0) }
         for (field, label) in [(videoOutputPortField, CWL("HTTP 端口")), (secureVideoOutputPortField, CWL("HTTPS 端口"))] {
@@ -3271,6 +3287,12 @@ extension ReceiverViewController {
     }
     @objc private func audioSettingChanged() {
         UserDefaults.standard.set(selectedSoundOutput.rawValue, forKey: "soundOutput")
+    }
+    @objc private func backgroundSurvivalChanged() {
+        backgroundSurvivalMode = backgroundSurvivalControl.selectedSegmentIndex == 1 ? .pictureInPicture : .audio
+        UserDefaults.standard.set(backgroundSurvivalMode.rawValue, forKey: "backgroundSurvivalMode")
+        if backgroundSurvivalMode == .audio { videoSurface.previewFrameRate = nil }
+        reloadVisibleSettings()
     }
     @objc private func receiverNameChanged() {
         guard !running else { return }
@@ -3692,6 +3714,9 @@ extension ReceiverViewController {
                 SettingsSection(footer: CWL("当前声音路由与耳机选择。"), [
                     .info("当前声音路由", audioRouteDescription),
                     .control("选择耳机或扬声器", icon: ("headphones", .systemOrange), audioRoutePicker)
+                ]),
+                SettingsSection(footer: CWL("「画中画（更稳）」后台保留 2 FPS 本地预览，用画中画保住 App，耗电更高；「音频（省电）」只靠静音音频保活，个别机型后台仍可能被挂起。下次启动 CarPlay 生效。"), [
+                    .control(CWL("后台保活方式"), icon: ("timer", .systemPurple), backgroundSurvivalControl)
                 ])
             ]
         }
@@ -3896,7 +3921,7 @@ extension ReceiverViewController {
                 case .zeehoAE2: name = "极核 AE2 Pro 5 寸"
                 case .zeehoSEPlus: name = "极核 AE4 SE+ 升级版 5/5.5 寸"
                 case .zeehoAE4i: name = CWL("极核二代屏（自适应）")
-                case .zeehoAE6: name = CWL("极核 AE6（2025）")
+                case .zeehoAE6: name = CWL("极核 AE6")
                 case .zeehoAE4Max25: name = CWL("极核 AE4 MAX（2025）6.2 寸")
                 case .zeehoAdaptive: name = CWL("极核全系自适应")
                 case .zeehoAE5iPro: name = CWL("极核 AE5i Pro（2025）")
@@ -4277,22 +4302,26 @@ extension ReceiverViewController {
 
     // MARK: 日志 / 实验 / 关于
 
-    fileprivate func logPage() -> SettingsPageController {
-        let controller = page(CWL("日志")) { [unowned self] in
+    /// 导出诊断日志（日志页与关于页共用，避免用户来回找）。
+    fileprivate func exportDiagnosticLog() {
+        LocalDiagnosticLog.export { [weak self] url in
+            guard let self, let url else { return }
+            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = self.view
+            sheet.popoverPresentationController?.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
+            var presenter: UIViewController = self
+            while let next = presenter.presentedViewController { presenter = next }
+            presenter.present(sheet, animated: true)
+        }
+    }
+
+    fileprivate func logPage() -> SettingsPageController {        let controller = page(CWL("日志")) { [unowned self] in
             [
                 SettingsSection(footer: CWL("版本 {1}（{2}）· 最近 5000 条，不含 Wi-Fi 密码和 MFi 私钥。停止 CarPlay 时会自动存档到「文件」App → 我的 iPhone → CarWithin。", [Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-", Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"]), [.view(logView)]),
                 SettingsSection([.action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
                     self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
                 }, .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
-                    LocalDiagnosticLog.export { [weak self] url in
-                        guard let self, let url else { return }
-                        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-                        sheet.popoverPresentationController?.sourceView = self.view
-                        sheet.popoverPresentationController?.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
-                        var presenter: UIViewController = self
-                        while let next = presenter.presentedViewController { presenter = next }
-                        presenter.present(sheet, animated: true)
-                    }
+                    self.exportDiagnosticLog()
                 }])
             ]
         }
@@ -4350,7 +4379,8 @@ extension ReceiverViewController {
                 SettingsSection(CWL("本分支"), [
                     .page(CWL("改版记录"), icon: ("clock.arrow.circlepath", .systemPurple)) { [unowned self] in self.changelogPage() },
                     .action(CWL("最近一次协议抓包"), icon: ("doc.text.magnifyingglass", .systemTeal)) { [unowned self] in self.openLatestProtocolTrace() },
-                    .action(CWL("保存当前抓包"), icon: ("square.and.arrow.down", .systemBlue)) { [unowned self] in self.saveCurrentTrace() }
+                    .action(CWL("保存当前抓包"), icon: ("square.and.arrow.down", .systemBlue)) { [unowned self] in self.saveCurrentTrace() },
+                    .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in self.exportDiagnosticLog() }
                 ]),
                 SettingsSection(footer: "Copyright © 2026 xmz28", self.aboutLinks() + [.info(CWL("极核适配"), CWL("飞扬大大 · 大肥鱼（AI 助手）"))])
             ]
@@ -4361,6 +4391,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.20（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("极核进后台后仅靠静音音频保活，个别机型/系统仍会被挂起，停止推帧后仪表关连接（发送 H.264：…（32）EPIPE）；AE6 没有 2025 款，标题写成「极核 AE6（2025）」不准确")),
+                    (CWL("修改"), CWL("新增「后台保活方式」：音频（省电，默认）/ 画中画（更稳，后台保留 2 FPS 本地预览并用画中画保住 App）；静音音频看门狗 2s→1s；「极核 AE6」标题去掉年份后缀；AE2 档也纳入源画布自动匹配；「导出诊断日志」也放进「关于」页"))
+                ]),
                 changelogSection(CWL("1.3.19（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("AE6 Pro 放歌时 Opus 48000 音频解码报 -50（导航播报没声、音频被打断）；AE6 会发 0x10350 导致会话被当成「未支持」断掉；没有 AE6 车型档；Wi-Fi 预设勾「无密码」时 CarPlay 连不上却没有提示；长时间投屏后 App 被系统按 jetsam 杀掉（JetsamEvent 实证 App 4.07 GB + videocodecd 3.65 GB）")),
                     (CWL("修改"), CWL("Opus 改可变帧长（mFramesPerPacket=0），连续解码失败只停该路音频不影响画面；0x10350/0x103b0/0x103a0 等改为记日志+空 ack；新增「极核 AE6（2025）」车型档 + 识别（CFDL29-FB71）；Wi-Fi 预设标记无密码时启动前提示；CarPlay 传输组打印原始字节便于诊断；视频编码缓冲改用 CVPixelBufferPool 复用（修内存泄漏）；每 30 秒记录 App 与系统可用内存"))

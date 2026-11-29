@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 
 /// Keeps CarWithin running after the user leaves the app or locks the phone.
 ///
@@ -146,4 +147,59 @@ final class BackgroundKeepAlive {
     }()
 
     deinit { stop() }
+}
+
+/// 后台保活的第三种方式：投屏期间开启低精度持续定位。
+/// iOS 里「持续定位」是最硬的后台模式，配合音频/BLE 几乎不会被系统挂起。
+/// 只用于保活，不记录、不上传位置。
+final class LocationKeepAlive: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private(set) var isRunning = false
+    var onLog: ((String) -> Void)?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = 100
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = false
+    }
+
+    @discardableResult
+    func start() -> Bool {
+        guard !isRunning else { return true }
+        switch manager.authorizationStatus {
+        case .authorizedAlways:
+            break
+        case .authorizedWhenInUse, .notDetermined:
+            manager.requestAlwaysAuthorization()
+            onLog?(CWL("定位保活：需要「始终允许」定位；已发出授权请求"))
+            return false
+        default:
+            onLog?(CWL("定位保活：定位权限未开启，无法使用"))
+            return false
+        }
+        manager.startUpdatingLocation()
+        isRunning = true
+        onLog?(CWL("定位保活已开启（低精度持续定位，不记录不上传位置）"))
+        return true
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        manager.stopUpdatingLocation()
+        isRunning = false
+        onLog?(CWL("定位保活已关闭"))
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        // 仅用于保活，不记录、不上传。
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard isRunning, manager.authorizationStatus == .authorizedAlways else { return }
+        manager.startUpdatingLocation()
+    }
 }

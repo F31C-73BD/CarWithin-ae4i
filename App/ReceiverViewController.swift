@@ -386,6 +386,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
     private let keepAliveSwitch = UISwitch()
+    private let locationKeepAlive = LocationKeepAlive()
+    private let locationKeepAliveSwitch = UISwitch()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title))
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. Append new modes after existing values.
@@ -1247,6 +1249,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UserDefaults.standard.set(keepAliveSwitch.isOn, forKey: "backgroundKeepAlive")
         if !keepAliveSwitch.isOn { keepAlive.stop() }
         else if running, UIApplication.shared.applicationState == .active { keepAlive.start() }
+        reloadVisibleSettings()
+    }
+    @objc private func locationKeepAliveChanged() {
+        UserDefaults.standard.set(locationKeepAliveSwitch.isOn, forKey: "locationKeepAlive")
+        if !locationKeepAliveSwitch.isOn { locationKeepAlive.stop() }
+        else if running { locationKeepAlive.start() }
+        reloadVisibleSettings()
     }
     @objc private func appearanceChanged() {
         UserDefaults.standard.set(appearanceControl.selectedSegmentIndex, forKey: "carPlayAppearance")
@@ -2450,6 +2459,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             guard saveSettings(config) else { return }
             if keepAliveSwitch.isOn { keepAlive.start() }
+        if locationKeepAliveSwitch.isOn { locationKeepAlive.start() }
             prepareOutputGate()
         ProtocolTrace.shared.beginSession("车型：\(outputMode.title) / 本机 \(ReceiverConfiguration.wifiIPv4Address() ?? "-") / 仪表 \(usesAutomaticZeehoAddress ? "自动查找" : (activeZeehoAddressField.text ?? "-")) / Wi-Fi \(WiFiPresetStore.selected()?.ssid ?? "-")")
             view.endEditing(true); running = true; modeControl.isEnabled = false; setEditing(false)
@@ -2487,6 +2497,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // Activate while foregrounded, before the virtual CarPlay route is selected.
             // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
             if keepAliveSwitch.isOn { keepAlive.start() }
+        if locationKeepAliveSwitch.isOn { locationKeepAlive.start() }
             view.endEditing(true)
             prepareOutputGate()
             running = true
@@ -2527,6 +2538,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard saveSettings(config) else { return }
         sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
         if keepAliveSwitch.isOn { keepAlive.start() }
+        if locationKeepAliveSwitch.isOn { locationKeepAlive.start() }
         view.endEditing(true)
         prepareOutputGate()
         running = true; modeControl.isEnabled = false; setEditing(false)
@@ -2643,7 +2655,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-        pictureInPicture.stop(); keepAlive.stop(); skippedLocalVideo = false
+        pictureInPicture.stop(); keepAlive.stop(); locationKeepAlive.stop(); skippedLocalVideo = false
         hideFullscreen(); videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
         videoSurface.reset(); inlineVideoContainer.isHidden = true
@@ -2804,6 +2816,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard running else { return }
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
+        if locationKeepAliveSwitch.isOn { locationKeepAlive.start() }
         if pausesLocalPreviewWhenInactive {
             if backgroundSurvivalMode == .pictureInPicture {
                 // 画中画保活：保留 2 FPS 本地预览，让系统把 App 当「正在播放视频」保住。
@@ -3090,6 +3103,9 @@ extension ReceiverViewController {
         pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
         keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
+        locationKeepAlive.onLog = { [weak self] message in self?.log(message) }
+        locationKeepAliveSwitch.isOn = defaults.object(forKey: "locationKeepAlive") as? Bool ?? false
+        locationKeepAliveSwitch.addTarget(self, action: #selector(locationKeepAliveChanged), for: .valueChanged)
         let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
         let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
         let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
@@ -3514,7 +3530,8 @@ extension ReceiverViewController {
                 icon: ("point.3.connected.trianglepath.dotted", .systemIndigo),
                 detail: { [unowned self] in self.headUnitOutput.selectedTitle },
                 kind: .info))
-            connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
+            connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray), detail: { CWL("车型选择") }) { [unowned self] in self.headUnitPage() })
+            connection.append(.page(CWL("后台保活"), icon: ("bolt.shield.fill", .systemOrange), detail: { [unowned self] in self.backgroundSurvivalDetail() }) { [unowned self] in self.backgroundPage() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
             }
@@ -3544,10 +3561,6 @@ extension ReceiverViewController {
                 ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
-                ]),
-                SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
-                    .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
-                    .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
                 ]),
                 SettingsSection(CWL("支持"), [
                     .externalLink(CWL("关注作者"), icon: ("heart.fill", .systemRed), detail: CWL("抖音")) {
@@ -3919,6 +3932,29 @@ extension ReceiverViewController {
     }
 
     // MARK: 输出方式
+
+    /// 主页「后台保活」行的副标题：列出当前开启的保活方式。
+    private func backgroundSurvivalDetail() -> String {
+        var parts: [String] = []
+        if keepAliveSwitch.isOn { parts.append(CWL("音频")) }
+        if pictureInPictureTiming.selectedSegmentIndex != 0 { parts.append(CWL("画中画")) }
+        if locationKeepAliveSwitch.isOn { parts.append(CWL("定位")) }
+        return parts.isEmpty ? CWL("未开启") : parts.joined(separator: " + ")
+    }
+
+    /// 后台保活：音频 / 画中画 / 定位三种方式，可同时开启。
+    fileprivate func backgroundPage() -> SettingsPageController {
+        page(CWL("后台保活")) { [unowned self] in
+            [
+                SettingsSection(footer: CWL("锁屏前请在 iPhone「设置 › 通用 › CarPlay › CarWithin」里打开「锁定时允许 CarPlay」。三种方式可以同时开启，叠加更稳；后台运行会增加耗电。"), [
+                    .control(CWL("音频（省电）"), icon: ("speaker.wave.2.fill", .systemBlue), keepAliveSwitch),
+                    .control(CWL("画中画（稳定）"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming),
+                    .control(CWL("定位（耗电）"), icon: ("location.fill", .systemRed), locationKeepAliveSwitch)
+                ]),
+                SettingsSection(footer: CWL("「定位」仅在投屏期间开启低精度定位，用于保持 App 在后台运行；不记录、不上传位置，停止投屏后立即关闭。首次开启需在系统里允许「始终」定位。"), [])
+            ]
+        }
+    }
 
     fileprivate func headUnitPage() -> SettingsPageController {
         page(CWL("输出设置")) { [unowned self] in
@@ -4409,6 +4445,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.24（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("后台保活只有「音频」一种，锁屏后容易被系统挂起；入口藏在二级设置里不好找")),
+                    (CWL("修改"), CWL("新增「后台保活」页：音频（省电）/ 画中画（稳定）/ 定位（耗电）三种可同时开启；入口放到主页「连接与输出」下方；「输出设置」加「车型选择」备注；定位仅在投屏期间开启、停止即关，只保活不记录不上传"))
+                ]),
                 changelogSection(CWL("1.3.23（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("全系自适应/一代屏把 1600×770 的仪表（AE3 Pro / CFDL29）当成「不支持尺寸」直接拒绝；声音输出默认值一刀切，老系统新系统都走同一个")),
                     (CWL("修改"), CWL("一代屏尺寸协商放宽到 480–2048 × 272–1080（与 profile 一致，480 仍归 standard，其余原样回显）；声音默认值按 iOS 版本：iOS 17 及以上「由 iPhone 输出」，iOS 16 及以下「随画面传输（Wi-Fi）」；手动选择后一直保留；0x11 媒体配置回应补上 ext 字节（取 0x10 的 body[29]，缺省 0）；后台保活首次失败自动重试一次"))

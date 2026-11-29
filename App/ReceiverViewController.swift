@@ -3959,9 +3959,6 @@ extension ReceiverViewController {
                 SettingsSection(footer: CWL("当前声音路由与耳机选择。"), [
                     .info("当前声音路由", audioRouteDescription),
                     .control("选择耳机或扬声器", icon: ("headphones", .systemOrange), audioRoutePicker)
-                ]),
-                SettingsSection(footer: CWL("「画中画（更稳）」后台保留 2 FPS 本地预览，用画中画保住 App，耗电更高；「音频（省电）」只靠静音音频保活，个别机型后台仍可能被挂起。下次启动 CarPlay 生效。"), [
-                    .control(CWL("后台保活方式"), icon: ("timer", .systemPurple), backgroundSurvivalControl)
                 ])
             ]
         }
@@ -5343,6 +5340,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.33（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("「声音」页底部和主页「后台保活」页都放了一份「后台保活方式」，两处重复")),
+                    (CWL("修改"), CWL("移除「声音」页重复的「后台保活方式」选择；后台保活统一到主页「后台保活」页（音频 / 画中画 / 定位），功能不变"))
+                ]),
                 changelogSection(CWL("1.3.32（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("发现阶段已经验真过 10930，启动阶段又探测一次；仪表打开反向端口后会关掉 10930，第二次探测拿 61，把已经媒体协商成功的会话杀掉。测试里每轮第一个新栈 H.264 最容易被误判失败")),
                     (CWL("修改"), CWL("发现阶段拿到已验真 socket 时跳过二次 10930 探测（新栈和旧栈都改）；新栈稳定性轮测改为 60 FPS / 15 Mbit 目标，用成功轮次的最差实测 FPS 反推推荐档（<30→25、30–43→30、44–48→45、49–56→50、≥57→60），至少 2/3 成功才给高帧率；旧栈仍固定 25 FPS"))

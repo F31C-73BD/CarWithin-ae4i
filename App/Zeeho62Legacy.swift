@@ -122,7 +122,8 @@ enum Zeeho62Legacy {
                             guard let result else {
                                 // Preserve the pending pull request until an encodable frame is available.
                                 var recovered: H264EncodedFrame?
-                                for _ in 0..<20 where active && recovered == nil {
+                                // 与春风一致：最多等 3 秒（60 × 0.05s）以容忍锁屏重建期间的编码恢复与关键帧到达。
+                            for _ in 0..<60 where active && recovered == nil {
                                     Thread.sleep(forTimeInterval: 0.05)
                                     recovered = queue.sync {
                                         guard let image = latest else { return nil }
@@ -171,9 +172,12 @@ enum Zeeho62Legacy {
                 if needsKeyframe { requestKeyframe() }
                 guard accepted else { return }
                 queue.async { [self] in
-                    defer { lock.withLock { queued -= 1 } }
-                    guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
-                    decode(data, keyframe: keyframe)
+                    // 与春风一致：每帧解码包一层 autoreleasepool，避免 CoreVideo/CG 临时对象累积。
+                    autoreleasepool {
+                        defer { lock.withLock { queued -= 1 } }
+                        guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
+                        decode(data, keyframe: keyframe)
+                    }
                 }
             }
 
@@ -418,13 +422,25 @@ enum Zeeho62Legacy {
                 try announcement.connect(localIP: localIP, remoteIP: targetIP, port: ports.announcement)
             }
             defer { announcement.close() }
-            try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
-                "phoneType": "iOS", "packageName": phone.package
-            ])))
-            let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 3) }
-            guard reply.command == 0x70000011,
-                  try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
-                throw TailingError.protocolFailure("仪表未接受 iOS 投屏请求")
+            var probeAttempt = 0
+            while true {
+                probeAttempt += 1
+                try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
+                    "phoneType": "iOS", "packageName": phone.package
+                ])))
+                do {
+                    let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 4) }
+                    guard reply.command == 0x70000011,
+                          try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
+                        throw TailingError.protocolFailure("仪表未接受 iOS 投屏请求")
+                    }
+                    break
+                } catch {
+                    // 与春风一致：探测最多试 4 次（仪表刚打开投屏页时可能还没就绪）。
+                    guard probeAttempt < 4 else { throw error }
+                    log(CWL("投屏探测未成功（第 {1} 次），重试", [String(describing: probeAttempt)]))
+                    Thread.sleep(forTimeInterval: 0.5)
+                }
             }
             let deadline = Date().addingTimeInterval(20)
             condition.lock()
@@ -478,10 +494,20 @@ enum Zeeho62Legacy {
             let socket = try videoSocket()
             let pullStarted = ProcessInfo.processInfo.systemUptime
             let request: TailingProtocol.Auxiliary
-            do {
-                request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: 5) }
-            } catch {
-                throw terminalError(or: TailingError.channel("等待视频拉帧请求", error))
+            var attempt = 0
+            while true {
+                do {
+                    // 与春风一致：首次等 10 秒，之后每次 3 秒。
+                    // 蓝牙放歌会和仪表 Wi-Fi 抢 2.4G，几秒抖动不该让整个投屏消失。
+                    request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: attempt == 0 ? 10 : 3) }
+                    break
+                } catch {
+                    attempt += 1
+                    guard attempt <= 2, (try? checkHealth()) != nil else {
+                        throw terminalError(or: TailingError.channel("等待视频拉帧请求", error))
+                    }
+                    log(CWL("视频拉帧等待超时，会话仍健康，重试（第 {1} 次）", [String(describing: attempt)]))
+                }
             }
             let pullWait = ProcessInfo.processInfo.systemUptime - pullStarted
             guard request.command == 0x72, request.payload.isEmpty else {
@@ -614,7 +640,8 @@ enum Zeeho62Legacy {
                         "phoneOsVersion": phone.systemVersion, "phoneOs": "iOS",
                         "package": phone.package, "versionCode": phone.versionCode, "token": 0,
                         "pubkey": try identity.publicKey().base64EncodedString(),
-                        "encryptedHUID": signature.base64EncodedString(), "bluetoothName": "",
+                        "encryptedHUID": signature.base64EncodedString(), "bluetoothName": "CarWithin",
+                        "appVersionFingerPrint": "carwithin",
                         "supportH264IFrame": isZeeho, "mirrorRequestReconnect": true
                     ]
                     if newFirmware {
@@ -732,6 +759,14 @@ enum Zeeho62Legacy {
                     guard request.payload.count >= 32 else {
                         throw TailingError.protocolFailure("媒体配置载荷不足 32 字节")
                     }
+                    // 诊断：打印原始字节（前 64 字节）并解析仪表上报的 fps / 编码字段。
+                    // 注意：这里的 ≥32 字节是媒体身份回显（签名在 offset 32），不能像春风那样放宽到 4。
+                    let rawHex = request.payload.prefix(64).map { String(format: "%02x", $0) }.joined()
+                    let reportedFPS = request.payload.count >= 8 ? request.payload.uint32LE(4) : 0
+                    let reportedEncoder = request.payload.count >= 12 ? request.payload.uint32LE(8) : 0
+                    log(CWL("媒体配置 长度={1} 上报fps={2} 编码字段={3} 原始字节={4}",
+                            [String(describing: request.payload.count), String(describing: reportedFPS),
+                             String(describing: reportedEncoder), rawHex]))
                     let width = request.payload.uint16LE(0)
                     let height = request.payload.uint16LE(2)
                     let dimensions = try Zeeho62MediaSize.negotiate(width: Int(width), height: Int(height))

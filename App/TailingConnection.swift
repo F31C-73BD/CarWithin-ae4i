@@ -97,13 +97,25 @@ final class TailingConnection: @unchecked Sendable {
             try announcement.connect(localIP: localIP, remoteIP: targetIP, port: ports.announcement)
         }
         defer { announcement.close() }
-        try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
-            "phoneType": "iOS", "packageName": phone.package
-        ])))
-        let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 3) }
-        guard reply.command == 0x70000011,
-              try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
-            throw TailingError.protocolFailure(CWL("仪表未接受 iOS 投屏请求"))
+        var probeAttempt = 0
+        while true {
+            probeAttempt += 1
+            try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
+                "phoneType": "iOS", "packageName": phone.package
+            ])))
+            do {
+                let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 4) }
+                guard reply.command == 0x70000011,
+                      try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
+                    throw TailingError.protocolFailure(CWL("仪表未接受 iOS 投屏请求"))
+                }
+                break
+            } catch {
+                // 与春风一致：探测最多试 4 次（仪表刚打开投屏页时可能还没就绪）。
+                guard probeAttempt < 4 else { throw error }
+                log(CWL("投屏探测未成功（第 {1} 次），重试", [String(describing: probeAttempt)]))
+                Thread.sleep(forTimeInterval: 0.5)
+            }
         }
         let deadline = Date().addingTimeInterval(20)
         condition.lock()
@@ -165,7 +177,7 @@ final class TailingConnection: @unchecked Sendable {
         var attempt = 0
         while true {
             do {
-                request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: attempt == 0 ? 5 : 3) }
+                request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: attempt == 0 ? 10 : 3) }
                 break
             } catch {
                 // 蓝牙放歌会和仪表 Wi-Fi 抢 2.4G，几秒抖动不该让整个投屏消失：
@@ -323,7 +335,8 @@ final class TailingConnection: @unchecked Sendable {
                     "phoneOsVersion": phone.systemVersion, "phoneOs": "iOS",
                     "package": phone.package, "versionCode": phone.versionCode, "token": 0,
                     "pubkey": try identity.publicKey().base64EncodedString(),
-                    "encryptedHUID": signature.base64EncodedString(), "bluetoothName": "",
+                    "encryptedHUID": signature.base64EncodedString(), "bluetoothName": "CarWithin",
+                    "appVersionFingerPrint": "carwithin",
                     "supportH264IFrame": isZeeho, "mirrorRequestReconnect": true
                 ]
                 if newFirmware {
@@ -472,6 +485,14 @@ final class TailingConnection: @unchecked Sendable {
                 guard request.payload.count >= 32 else {
                     throw TailingError.protocolFailure(CWL("媒体配置载荷不足 32 字节"))
                 }
+                // 诊断：打印原始字节（前 64 字节）并解析仪表上报的 fps / 编码字段。
+                // 注意：这里的 ≥32 字节是媒体身份回显（签名在 offset 32），不能像春风那样放宽到 4。
+                let rawHex = request.payload.prefix(64).map { String(format: "%02x", $0) }.joined()
+                let reportedFPS = request.payload.count >= 8 ? request.payload.uint32LE(4) : 0
+                let reportedEncoder = request.payload.count >= 12 ? request.payload.uint32LE(8) : 0
+                log(CWL("媒体配置 长度={1} 上报fps={2} 编码字段={3} 原始字节={4}",
+                        [String(describing: request.payload.count), String(describing: reportedFPS),
+                         String(describing: reportedEncoder), rawHex]))
                 let reported = InstrumentFrameSize(width: Int(request.payload.uint16LE(0)),
                                                    height: Int(request.payload.uint16LE(2)))
                 guard let size = profile.outputSize(for: reported) else {

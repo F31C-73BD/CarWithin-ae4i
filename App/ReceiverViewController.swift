@@ -181,6 +181,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 仪表断开后的自动重连计数（每次成功投屏清零，最多连续 5 次）。
     var autoReconnectAttempts = 0
     var autoReconnectScheduled = false
+    /// 首次断连时间：重连窗口从这里起算（与春风一致，最多撑 3 分钟）。
+    var autoReconnectSince: Date?
     /// 本次会话是否已经因为“分辨率不匹配”自动换过车型（只换一次，避免来回跳）。
     var mismatchFixAttempted = false
     /// 本次会话是否已自动尝试过 JPEG 回退（只试一次）。
@@ -1604,18 +1606,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 官方自带「自动重启」开关时交给它，避免两套重启互相触发。
         guard !autoRestartSwitch.isOn else { return }
         guard running, outputMode.zeehoProfile != nil, !autoReconnectScheduled else { return }
-        guard autoReconnectAttempts < 3 else {
+        // 与春风一致：退避 1.5 / 3 / 5 秒，3 分钟窗口内一直重试；超出窗口才停下。
+        let now = Date()
+        if let since = autoReconnectSince, now.timeIntervalSince(since) >= 180 {
             autoReconnectScheduled = false
-            let text = CWL("已连续 3 次自动重连失败，先停在这里。请检查：手机是否还连着仪表 Wi-Fi、仪表是否已打开投屏；确认后点「启动本机 CarPlay」即可。")
+            let text = CWL("已连续 3 分钟无法连接仪表，先停在这里。请检查：手机是否还连着仪表 Wi-Fi、仪表是否已打开投屏；确认后点「启动本机 CarPlay」即可。")
             log(text)
             updateZeehoStatus(text)
             return
         }
+        if autoReconnectSince == nil { autoReconnectSince = now }
         autoReconnectScheduled = true
         autoReconnectAttempts += 1
         let attempt = autoReconnectAttempts
-        log(CWL("仪表连接中断，1.5 秒后自动重连（第 {1} 次）", [String(attempt)]))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        let delays: [Double] = [1.5, 3.0, 5.0]
+        let delay = delays[min(attempt - 1, delays.count - 1)]
+        log(CWL("仪表连接中断，{1} 秒后自动重连（第 {2} 次）", [String(format: "%.1f", delay), String(attempt)]))
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.autoReconnectScheduled = false
             guard self.running else { return }
@@ -1754,7 +1761,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         outputConnected = false
         // 只有用户手动启动时才清零重连计数；自动重连重启时保留计数，
         // 否则“最多 3 次”永远触发不了，会无限重连。
-        if !restartingAutomatically { autoReconnectAttempts = 0; didTryJPEGFallback = false }
+        if !restartingAutomatically { autoReconnectAttempts = 0; autoReconnectSince = nil; didTryJPEGFallback = false }
         mismatchFixAttempted = false
     }
 
@@ -4391,6 +4398,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.21（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("自动重连最多 3 次、固定 1.5 秒就放弃（蓝牙抢 2.4G 抖 10 秒就回不来）；编码恢复只等 1 秒，锁屏/切后台后一卡就判死；旧栈（一代屏 AE6 / 2f33a6）拉帧超时无重试；投屏探测只试一次；自动查找把「端口能连上」当成仪表")),
+                    (CWL("修改"), CWL("重连改退避 1.5/3/5 秒 + 3 分钟窗口（去掉次数上限）；编码恢复 20→60 次（1→3 秒）两套栈；旧栈拉帧首次 10 秒 + 重试 2 次；探测最多 4 次；每帧解码加 autoreleasepool；0x10 打印原始字节并解析上报 fps/编码字段；身份回显补 appVersionFingerPrint、bluetoothName 填 CarWithin"))
+                ]),
                 changelogSection(CWL("1.3.20（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("极核进后台后仅靠静音音频保活，个别机型/系统仍会被挂起，停止推帧后仪表关连接（发送 H.264：…（32）EPIPE）；AE6 没有 2025 款，标题写成「极核 AE6（2025）」不准确")),
                     (CWL("修改"), CWL("新增「后台保活方式」：音频（省电，默认）/ 画中画（更稳，后台保留 2 FPS 本地预览并用画中画保住 App）；静音音频看门狗 2s→1s；「极核 AE6」标题去掉年份后缀；AE2 档也纳入源画布自动匹配；「导出诊断日志」也放进「关于」页"))

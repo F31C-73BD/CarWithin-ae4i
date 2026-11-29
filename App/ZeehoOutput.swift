@@ -185,7 +185,8 @@ final class ZeehoOutput {
                             guard let result else {
                                 // Preserve the pending pull request until an encodable frame is available.
                                 var recovered: H264EncodedFrame?
-                                for _ in 0..<20 where active && recovered == nil {
+                                // 与春风一致：最多等 3 秒（60 × 0.05s）以容忍锁屏重建期间的编码恢复与关键帧到达。
+                                for _ in 0..<60 where active && recovered == nil {
                                     Thread.sleep(forTimeInterval: 0.05)
                                     recovered = queue.sync {
                                         guard let image = latest else { return nil }
@@ -244,9 +245,12 @@ final class ZeehoOutput {
             if needsKeyframe { requestKeyframe() }
             guard accepted else { return }
             queue.async { [self] in
-                defer { lock.withLock { queued -= 1 } }
-                guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
-                decode(data, keyframe: keyframe)
+                // 与春风一致：每帧解码包一层 autoreleasepool，避免 CoreVideo/CG 临时对象累积。
+                autoreleasepool {
+                    defer { lock.withLock { queued -= 1 } }
+                    guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
+                    decode(data, keyframe: keyframe)
+                }
             }
         }
 

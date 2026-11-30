@@ -283,7 +283,14 @@ final class NativeReceiver {
                 case .ready:
                     guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
-                    let advertiseDiscovery = self.airPlayIdentity != nil
+                    let isIOS16 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 16
+                    // iOS 16 上 _airplay._tcp 和 _tds-carkit._tcp 共用 7000 时，系统可能把控制连接
+                    // 当成浏览器/AirPlay 而不是 CarPlay（上游 issue #11）。浏览器模式用直连 IP 兜底，
+                    // CarPlay 优先：iOS 16 只广告 _airplay。
+                    let advertiseDiscovery = self.airPlayIdentity != nil && !isIOS16
+                    if isIOS16 && self.airPlayIdentity != nil {
+                        self.log(CWL("iOS 16：跳过 _tds-carkit 广告，避免与 _airplay 共用 7000 端口影响 CarPlay"))
+                    }
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         if advertiseDiscovery {

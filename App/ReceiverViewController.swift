@@ -5485,6 +5485,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.37（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("iOS 16.1/16.2 上测试图案正常，但 CarPlay 控制连接不建立；iOS 17+ 正常。iOS 16 会同时看到 _airplay._tcp 和 _tds-carkit._tcp 共用 7000，可能把控制连接当成浏览器/AirPlay")),
+                    (CWL("修改"), CWL("iOS 16 只广告 _airplay._tcp，跳过 _tds-carkit._tcp（浏览器可用直连 IP 兜底）；iOS 17+ 保持原样。用于验证 iOS 16 的 CarPlay 控制连接问题"))
+                ]),
                 changelogSection(CWL("1.3.36（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("屏幕没亮时先投屏，仪表显示应用启动后不接管旧会话；用户手动停止再启动才出画面")),
                     (CWL("修改"), CWL("屏幕启动自动检测：收到仪表入站 0x20590 control:0，或 0x103xx 里明确的 display/screen/ready 字段时，只自动重建一次投屏；没有这些事件时正常流程完全不变，不加延时/定时重启"))

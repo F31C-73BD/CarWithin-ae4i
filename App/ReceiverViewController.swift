@@ -1851,15 +1851,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let current = zeehoAdaptiveSourceSize ?? outputMode.zeehoProfile?.preferredSize
         guard target != current else { return }
         zeehoAdaptiveSourceSize = target
-        log(CWL("自适应源画布自动匹配为 {1}，重启一次让画面 1:1", [target.description]))
-        guard running else { return }
-        stop()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, !self.running else { return }
-            self.restartingAutomatically = true
-            self.toggleReceiver()
-            self.restartingAutomatically = false
-        }
+        // iOS 16 的 CarPlay 在启动后 1 秒内被 stop/start 一次就再也回连不上（10:27:25 的日志就是这样）；
+        // 当前输出栈已经按仪表上报尺寸编码，直接缩放即可，不需要为“源画布 1:1”重启整个 CarPlay。
+        log(CWL("自适应源画布记录为 {1}；当前 CarPlay 会话保持不动，下次启动再用新尺寸", [target.description]))
+        // 不调用 stop()/toggleReceiver()：保持 CarPlay 控制连接和 PXC 会话。
     }
 
     private func updateZeehoStats(fps: Double, bitrate: Int) {
@@ -5485,6 +5480,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.38（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("iOS 16 上 CarPlay 启动后约 1 秒，自适应源画布匹配到仪表上报尺寸会 stop 整个 CarPlay 再重启；iOS 16 重启后收不到控制连接，后面一直等首帧。测试投屏不启动 CarPlay，所以正常")),
+                    (CWL("修改"), CWL("自适应源画布只记录尺寸并让当前输出按上报尺寸缩放，不再重启 CarPlay；下次启动才用新源画布。保留 1.3.37 的 iOS 16 Bonjour 修复"))
+                ]),
                 changelogSection(CWL("1.3.37（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("iOS 16.1/16.2 上测试图案正常，但 CarPlay 控制连接不建立；iOS 17+ 正常。iOS 16 会同时看到 _airplay._tcp 和 _tds-carkit._tcp 共用 7000，可能把控制连接当成浏览器/AirPlay")),
                     (CWL("修改"), CWL("iOS 16 只广告 _airplay._tcp，跳过 _tds-carkit._tcp（浏览器可用直连 IP 兜底）；iOS 17+ 保持原样。用于验证 iOS 16 的 CarPlay 控制连接问题"))

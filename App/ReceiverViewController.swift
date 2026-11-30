@@ -3754,6 +3754,7 @@ extension ReceiverViewController {
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray), detail: { CWL("车型选择") }) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("后台保活"), icon: ("bolt.shield.fill", .systemOrange), detail: { [unowned self] in self.backgroundSurvivalDetail() }) { [unowned self] in self.backgroundPage() })
             connection.append(.page(CWL("极核 BLE 唤醒"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
+            connection.append(.page(CWL("屏幕启动诊断"), icon: ("waveform.path.ecg", .systemRed)) { [unowned self] in self.zeehoScreenProbePage() })
             connection.append(.action(CWL("测试投屏"), icon: ("play.rectangle.fill", .systemTeal), detail: { [unowned self] in self.lastTestSummary() }) { [unowned self] in self.startTestCasting() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
@@ -4868,6 +4869,44 @@ extension ReceiverViewController {
         wake.start()
     }
 
+    fileprivate func zeehoScreenProbePage() -> SettingsPageController {
+        page(CWL("屏幕启动诊断")) { [unowned self] in
+            [
+                SettingsSection(footer: CWL("抓“仪表屏幕亮起”时 PXC/BLE 到底发了什么：屏幕关着 → 启动投屏 → 等 15 秒 → 屏幕亮起后点「屏幕已亮」→ 画面出来后点「画面已出」→ 保存抓包。"), [
+                    .action(CWL("开始记录屏幕启动"), icon: ("record.circle", .systemRed)) { [unowned self] in
+                        self.markZeehoScreenEvent(CWL("开始记录"))
+                    },
+                    .action(CWL("标记：屏幕已亮"), icon: ("sun.max.fill", .systemYellow)) { [unowned self] in
+                        self.markZeehoScreenEvent(CWL("屏幕已亮"))
+                    },
+                    .action(CWL("标记：画面已出"), icon: ("checkmark.circle.fill", .systemGreen)) { [unowned self] in
+                        self.markZeehoScreenEvent(CWL("画面已出"))
+                    },
+                    .action(CWL("保存当前抓包"), icon: ("square.and.arrow.down.fill", .systemBlue)) { [unowned self] in
+                        self.saveZeehoScreenTrace()
+                    }
+                ])
+            ]
+        }
+    }
+
+    private func markZeehoScreenEvent(_ name: String) {
+        let marker = CWL("屏幕启动诊断：") + name
+        log(marker)
+        ProtocolTrace.shared.record(direction: "MARK", port: 0, data: Data(marker.utf8))
+        statusLabel.text = marker
+    }
+
+    private func saveZeehoScreenTrace() {
+        guard let url = ProtocolTrace.shared.saveNow(CWL("屏幕启动诊断")) else {
+            alert(CWL("没有可保存的抓包"), CWL("先启动投屏，等屏幕亮起并点标记，再保存。"))
+            return
+        }
+        log(CWL("屏幕启动抓包已保存：") + url.lastPathComponent)
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        (settingsNavigation ?? self).present(activity, animated: true)
+    }
+
     // MARK: 识别辅助
 
     private static func inferredSize(forHUName name: String) -> InstrumentFrameSize? {
@@ -5425,6 +5464,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.35（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("屏幕没亮时先启动 CarPlay，仪表会握手并拉 40 FPS，但屏幕显示应用启动后不接管旧会话；必须手动停止再启动才出画面，App 无法判断屏幕是否已经亮")),
+                    (CWL("修改"), CWL("新增「屏幕启动诊断」：可标记「屏幕已亮」「画面已出」，协议抓包会写入 MARK，并记录 BLE 通知；用于抓仪表显示就绪事件。暂不改变正常投屏流程"))
+                ]),
                 changelogSection(CWL("1.3.34（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("极核仪表必须先用官方 App 打开「投屏导航」才会监听 10930；官方 App 一关/切走，投屏就连不上")),
                     (CWL("修改"), CWL("新增「极核 BLE 唤醒」：内嵌极核网页登录一次，取这台车的 encryptValue/key（存 Keychain）；按 CFMOTO MotoPlay 的 BLE 协议连仪表，0x5A→0x5B 挑战→AES→0x5C→0x5D 解锁 10930；成功后可直接启动投屏，官方 App 不必先开。官方 App 需先退出，BLE 连接保持到投屏结束"))
@@ -6027,6 +6070,7 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         if let error { fail("读取通知失败：\(error.localizedDescription)"); return }
         guard let value = characteristic.value else { return }
+        onLog?("BLE 通知 \(value.count) 字节：" + value.map { String(format: "%02x", $0) }.joined())
         buffer.append(value)
         processFrames()
     }

@@ -322,6 +322,20 @@ final class TailingConnection: @unchecked Sendable {
                  0x10470 where isZeeho, 0x104a0 where isZeeho:
                 // AE6 等新表会发这些通知（如 0x10350 {"code":..,"type":..}）：记日志 + 空 ack，不中断会话。
                 logInput(String(format: "会话控制 0x%08x", request.command), request.payload)
+                if mediaStarted, displayReadyPayload(request.payload) {
+                    try? replyControl(socket, request, payload: Data())
+                    log(CWL("仪表报告显示就绪，准备自动重建投屏"))
+                    throw TailingError.protocolFailure(CWL("仪表显示就绪"))
+                }
+                break
+            case 0x20590 where isZeeho:
+                // 仪表在屏幕/显示应用启动时可能要求重建投屏；只认入站的 control:0，避免和用户手动停止混淆。
+                let control = (try? TailingProtocol.object(request.payload))?["control"] as? NSNumber
+                if control?.intValue == 0, mediaStarted {
+                    try? replyControl(socket, request, payload: Data())
+                    log(CWL("仪表请求重建投屏（屏幕启动），准备自动重启"))
+                    throw TailingError.protocolFailure(CWL("仪表显示就绪"))
+                }
                 break
             case 0x103e0 where isZeeho:
                 // 0x103e1 是收件确认。序列号校验结果使用独立命令。
@@ -451,6 +465,21 @@ final class TailingConnection: @unchecked Sendable {
                                    timeout: TimeInterval) throws {
         let payload = try TailingProtocol.json(["control": start ? 1 : 0])
         try socket.write(TailingProtocol.control(0x20590, identifier: identifier, payload: payload), timeout: timeout)
+    }
+
+    /// 仪表显示就绪候选：只认明确的 screen/display/ready 字段，避免把普通状态当成屏幕启动。
+    private func displayReadyPayload(_ payload: Data) -> Bool {
+        guard let object = try? TailingProtocol.object(payload) else { return false }
+        let keys = ["screen", "display", "screenStatus", "displayStatus",
+                    "screenReady", "displayReady", "ready"]
+        for key in keys {
+            guard let value = object[key] else { continue }
+            if let number = value as? NSNumber, number.boolValue { return true }
+            if let bool = value as? Bool, bool { return true }
+            if let text = value as? String,
+               ["1", "true", "ready", "on", "yes"].contains(text.lowercased()) { return true }
+        }
+        return false
     }
 
     private func startHeartbeat(_ socket: TailingSocket) {

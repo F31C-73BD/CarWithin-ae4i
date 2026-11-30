@@ -93,6 +93,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let portStatus = StatusLabel()
     private let pictureInPictureButton = UIButton(type: .system)
     private var zeehoBleWake: ZeehoBleWake?
+    private var screenReadyRetried = false
     private let zeehoWakeStatus = UILabel()
     private let zeehoWakeAutoStart: UISwitch = {
         let toggle = UISwitch(); toggle.isOn = true; return toggle
@@ -1628,6 +1629,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             return
         }
+        // 仪表屏幕启动完成：只重建一次投屏，不靠定时器，也不改组合。
+        if message.contains(CWL("仪表显示就绪")) {
+            scheduleScreenReadyRestart()
+            return
+        }
         // 全系自适应：协商失败就换下一组，不自动重连也不自动换车型。
         if outputMode == .zeehoAdaptive {
             advanceZeehoAdaptiveCombo()
@@ -1691,6 +1697,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     /// 仪表断开后自动“停止 + 重新启动”，省掉手动两步；连续 5 次失败就收手并给提示。
+    private func scheduleScreenReadyRestart() {
+        guard !screenReadyRetried else { return }
+        screenReadyRetried = true
+        log(CWL("检测到仪表显示就绪，2 秒后自动重建投屏"))
+        stop()
+        statusLabel.text = CWL("仪表屏幕已就绪，正在重建投屏…")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, !self.running else { return }
+            self.restartingAutomatically = true
+            self.toggleReceiver()
+            self.restartingAutomatically = false
+        }
+    }
+
     private func scheduleAutoReconnect() {
         // 官方自带「自动重启」开关时交给它，避免两套重启互相触发。
         guard !autoRestartSwitch.isOn else { return }
@@ -2551,6 +2571,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if !restartingAutomatically {
+            screenReadyRetried = false
             networkRestartCount = 0
             if outputMode == .zeehoAdaptive, zeehoTestGroupIndex == nil {
                 zeehoAdaptiveAttemptIndex = savedZeehoAdaptiveComboIndex() ?? 0
@@ -5464,6 +5485,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.36（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("屏幕没亮时先投屏，仪表显示应用启动后不接管旧会话；用户手动停止再启动才出画面")),
+                    (CWL("修改"), CWL("屏幕启动自动检测：收到仪表入站 0x20590 control:0，或 0x103xx 里明确的 display/screen/ready 字段时，只自动重建一次投屏；没有这些事件时正常流程完全不变，不加延时/定时重启"))
+                ]),
                 changelogSection(CWL("1.3.35（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("屏幕没亮时先启动 CarPlay，仪表会握手并拉 40 FPS，但屏幕显示应用启动后不接管旧会话；必须手动停止再启动才出画面，App 无法判断屏幕是否已经亮")),
                     (CWL("修改"), CWL("新增「屏幕启动诊断」：可标记「屏幕已亮」「画面已出」，协议抓包会写入 MARK，并记录 BLE 通知；用于抓仪表显示就绪事件。暂不改变正常投屏流程"))

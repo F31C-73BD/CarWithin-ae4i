@@ -1,8 +1,12 @@
 name: Build unsigned IPA
 
-# 娌℃湁 Mac 涔熻兘鍑哄寘锛氬湪 GitHub 鐨?macOS 杩愯鍣ㄤ笂缂栬瘧锛屼骇鐗╂槸鏈鍚嶇殑 .ipa锛?# 涓嬭浇鍚庣敤 Sideloadly / AltStore / TrollStore / 鍏ㄨ兘绛?绛夋寜鑷繁鐨勬柟寮忕鍚嶅畨瑁呫€?#
-# 涓婃父鎶?MFi 韬唤鏂囦欢锛坈ertificate.p7b / leaf.cer / private.x963锛夋帓闄ゅ湪浠撳簱鍜屽伐绋嬩箣澶栵紝
-# 鎵€浠ヨ繖閲屼粠鍏紑鐨?v1.0.4 鍙戝竷鍖呴噷鍙栧洖锛屽苟鍦?*鎵撳寘鍓?*濉炶繘 .app 鈥斺€?# 涓嶆斁杩涘幓鏃?App 浼氭彁绀恒€孠eychain 涓湭瀛樺偍 MFi 韬唤銆嶏紝CarPlay 璧蜂笉鏉ャ€?on:
+# 没有 Mac 也能出包：在 GitHub 的 macOS 运行器上编译，产物是未签名的 .ipa，
+# 下载后用 Sideloadly / AltStore / TrollStore / 全能签 等按自己的方式签名安装。
+#
+# 上游把 MFi 身份文件（certificate.p7b / leaf.cer / private.x963）排除在仓库和工程之外，
+# 所以这里从公开的 v1.0.4 发布包里取回，并在**打包前**塞进 .app ——
+# 不放进去时 App 会提示「Keychain 中未存储 MFi 身份」，CarPlay 起不来。
+on:
   workflow_dispatch:
 
 jobs:

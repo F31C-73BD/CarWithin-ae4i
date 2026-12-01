@@ -1873,7 +1873,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self?.selectZeehoModel(value)
             }
         }
-        let directSection = UIMenu(title: "", options: .displayInline, children: direct)
+        let directSection = UIMenu(title: CWL("直接输出"), options: .displayInline, children: direct)
         let zeehoSection = UIMenu(title: "", options: .displayInline, children: modelActions)
         return UIMenu(title: CWL("车型"), children: [directSection, zeehoSection])
     }

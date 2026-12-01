@@ -456,6 +456,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let homeSettingsButton = UIButton(type: .system)
     private let homeUsageCard = UIStackView()
     private let homePreviewCaption = UILabel()
+    private var settingsBarButton: UIBarButtonItem?
     private static let zeehoDisplayModelKey = "zeehoDisplayModelName"
     private var zeehoDisplayModel: String? {
         get { UserDefaults.standard.string(forKey: Self.zeehoDisplayModelKey) }
@@ -682,7 +683,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         title = "CarWithin"
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = .systemGroupedBackground
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
+        settingsBarButton = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
+        navigationItem.rightBarButtonItem = settingsBarButton
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
         locationManager.delegate = self
         heading.font = .systemFont(ofSize: 32, weight: .bold)
@@ -2408,6 +2410,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         portStatus.text = browserPortError ?? (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。"))
         let showsLocalOutput = modeControl.selectedSegmentIndex != 2
         let isZeehoHome = outputMode.zeehoProfile != nil && showsLocalOutput
+        navigationItem.rightBarButtonItem = isZeehoHome ? nil : settingsBarButton
         heroStack.isHidden = isZeehoHome
         homeHeaderRow.isHidden = !isZeehoHome
         homeStartButton.isHidden = !isZeehoHome
@@ -3792,7 +3795,12 @@ extension ReceiverViewController {
         let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
         let migratedOutput = previousOutput.map { $0 == 1 ? HeadUnitOutput.carLife : .browser } ?? legacyOutput
         let restoredOutput: HeadUnitOutput
-        if let saved = savedOutput.flatMap(HeadUnitOutput.init(rawValue:)) {
+        let homeDefaultKey = "didDefaultZeehoHome151"
+        if !defaults.bool(forKey: homeDefaultKey) {
+            restoredOutput = .zeehoAdaptive
+            defaults.set(true, forKey: homeDefaultKey)
+            defaults.set(HeadUnitOutput.zeehoAdaptive.rawValue, forKey: "headUnitOutputV2")
+        } else if let saved = savedOutput.flatMap(HeadUnitOutput.init(rawValue:)) {
             if HeadUnitOutput.menuOrder.contains(saved) { restoredOutput = saved }
             else if saved.zeehoProfile != nil { restoredOutput = .zeehoAdaptive }
             else { restoredOutput = .zeehoAdaptive }
@@ -6122,6 +6130,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.5.1（极核专版）"), [
+                    (CWL("问题"), CWL("升级后仍保留旧的浏览器输出，新首页只在极核模式下出现；极核模式顶部还留着设置齿轮")),
+                    (CWL("修改"), CWL("1.5.1 首次启动自动切到极核模式，新首页直接可见；极核模式隐藏右上齿轮，设置走首页底部按钮"))
+                ]),
                 changelogSection(CWL("1.5.0（极核专版）"), [
                     (CWL("问题"), CWL("车型入口太多，和极核无关的品牌、协议、设置混在一起；首页看不出 Wi-Fi/蓝牙是否就绪；启动投屏缺少明确检查")),
                     (CWL("修改"), CWL("只保留浏览器 / CarLife / AirPlay / 极核四类入口；首页改为车辆（车型或未知 + 分辨率 + 切换）、画质（帧率/码率/编码/H.264/JPEG）、仪表 Wi-Fi、仪表蓝牙四行状态；Wi-Fi 或蓝牙未连接时启动投屏直接提示；重写使用说明并精简设置入口"))

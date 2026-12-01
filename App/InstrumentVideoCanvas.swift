@@ -125,7 +125,7 @@ final class TestPatternCanvas {
 
     /// 生成一帧测试画面（尺寸以仪表上报为准）。可在任意线程调用。
     /// - Parameter label: 第 N 组 · 新栈 H.264；多组遍历时画在第二行，单组测试可不传。
-    func render(width: Int, height: Int, fps: Int, label: String? = nil) -> CVPixelBuffer? {
+    func render(width: Int, height: Int, fps: Int, label: String? = nil, sizeText: String? = nil) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         if let pool = pool(width: width, height: height) {
             CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
@@ -139,12 +139,13 @@ final class TestPatternCanvas {
                                       bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
             return nil
         }
-        draw(in: context, size: CGSize(width: width, height: height), fps: fps, label: label)
+        draw(in: context, size: CGSize(width: width, height: height), fps: fps, label: label, sizeText: sizeText)
         return buffer
     }
 
-    private func draw(in context: CGContext, size: CGSize, fps: Int, label: String?) {
+    private func draw(in context: CGContext, size: CGSize, fps: Int, label: String?, sizeText: String?) {
         let width = size.width, height = size.height
+        let sizeLabel = sizeText ?? "\(Int(width))×\(Int(height))"
         context.setFillColor(CGColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
         let bars: [CGColor] = [
@@ -173,7 +174,7 @@ final class TestPatternCanvas {
                      size: titleSize, bold: true, color: white)
             drawText(label, in: context, centerX: width / 2, y: barHeight + height * 0.18,
                      size: titleSize * 0.9, bold: true, color: accent)
-            drawText("\(Int(width))×\(Int(height)) · 目标 \(fps) FPS", in: context, centerX: width / 2,
+            drawText("\(sizeLabel) · 目标 \(fps) FPS", in: context, centerX: width / 2,
                      y: barHeight + height * 0.30, size: titleSize * 0.8, bold: false, color: grey)
             drawText(Self.clock.string(from: Date()), in: context, centerX: width / 2,
                      y: barHeight + height * 0.42, size: titleSize * 1.15, bold: true, color: white)
@@ -183,7 +184,7 @@ final class TestPatternCanvas {
         }
         drawText("CarWithin 测试画面", in: context, centerX: width / 2, y: barHeight + height * 0.10,
                  size: titleSize, bold: true, color: white)
-        drawText("\(Int(width))×\(Int(height)) · 目标 \(fps) FPS", in: context, centerX: width / 2,
+        drawText("\(sizeLabel) · 目标 \(fps) FPS", in: context, centerX: width / 2,
                  y: barHeight + height * 0.28, size: titleSize * 0.8, bold: false, color: grey)
         drawText(Self.clock.string(from: Date()), in: context, centerX: width / 2,
                  y: barHeight + height * 0.40, size: titleSize * 1.2, bold: true, color: white)

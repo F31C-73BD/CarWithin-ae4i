@@ -151,7 +151,7 @@ enum Zeeho62Legacy {
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
                             try connection.waitForH264Request()
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? 30 : ZeehoOutput.fps))
+                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? 20 : ZeehoOutput.fps))
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active else { return nil }

@@ -36,7 +36,7 @@ enum ZeehoCanvas: Int, CaseIterable, Sendable {
 enum ZeehoBitrate: Int, CaseIterable, Sendable {
     case auto = 0, m12 = 12, m15 = 15, m18 = 18, m24 = 24, m30 = 30
 
-    var title: String { self == .auto ? CWL("自动（随帧率）") : "\(rawValue) Mbit/s" }
+    var title: String { self == .auto ? CWL("自动（推荐）") : "\(rawValue)M" }
     var bitsPerSecond: Int? { self == .auto ? nil : rawValue * 1_000_000 }
 }
 
@@ -44,7 +44,7 @@ enum ZeehoBitrate: Int, CaseIterable, Sendable {
 enum ZeehoEncodeProfile: Int, CaseIterable, Sendable {
     case baseline = 0, main = 1
 
-    var title: String { self == .baseline ? CWL("Baseline（兼容）") : CWL("Main（更清晰）") }
+    var title: String { self == .baseline ? CWL("兼容") : CWL("清晰") }
 }
 
 /// A bounded compressed-frame FIFO. On overflow, discard the dependent GOP and wait for IDR.

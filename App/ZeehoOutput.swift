@@ -217,7 +217,7 @@ final class ZeehoOutput {
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
                             try connection.waitForH264Request()
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? min(30, frameRate.rawValue) : frameRate.rawValue))
+                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? min(20, frameRate.rawValue) : frameRate.rawValue))
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active else { return nil }

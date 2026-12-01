@@ -1445,7 +1445,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         receiver.setNightMode(night)
     }
-    private func videoOutputSettingChanged() {
+    @objc private func videoOutputSettingChanged() {
         guard !running else { return }
         refreshVideoOutputSummary()
         (settingsNavigation?.topViewController as? SettingsPageController)?.refreshDetails()

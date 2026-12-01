@@ -217,7 +217,7 @@ final class ZeehoOutput {
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
                             try connection.waitForH264Request()
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(frameRate.rawValue)
+                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? min(30, frameRate.rawValue) : frameRate.rawValue))
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active else { return nil }
@@ -477,6 +477,11 @@ final class ZeehoOutput {
             } catch {
                 // -12903 = VideoToolbox 会话失效（多在切前后台时出现）：
                 // 立刻丢掉旧会话，下一次编码即重建，并马上向上游请求关键帧，恢复通常 <300ms。
+                if introSource != nil {
+                    introSource?.stopAudio()
+                    introSource = nil
+                    onLog(CWL("开场动画编码失败，提前切 CarPlay"))
+                }
                 let nsError = error as NSError
                 encoder?.invalidate()
                 encoder = nil
@@ -589,7 +594,7 @@ final class ZeehoIntroSource {
     private let reader: AVAssetReader?
     private let output: AVAssetReaderTrackOutput?
     private let url: URL
-    private var audioPlayer: AVPlayer?
+    private var audioPlayer: AVAudioPlayer?
     private var current: CVPixelBuffer?
     private var currentPTS: Double = -1
     private var ended = false
@@ -638,9 +643,9 @@ final class ZeehoIntroSource {
         } catch {
             // 音频路由失败不阻断动画；画面继续。
         }
-        let player = AVPlayer(url: url)
-        player.volume = 1
-        player.play()
+        let player = try? AVAudioPlayer(contentsOf: url)
+        player?.volume = 1
+        player?.play()
         audioPlayer = player
     }
 

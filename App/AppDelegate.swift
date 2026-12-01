@@ -7,6 +7,7 @@ import UserNotifications
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        AutoStartPolicy.migrateIfNeeded()
         AutoStartCoordinator.shared.bootstrapOnLaunch()
         return true
     }
@@ -61,6 +62,90 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 }
 
+/// 自动启动的统一门禁：
+/// - 总开关默认关闭；
+/// - 每次冷启动必须手动启动过一次；
+/// - 手动停止后上锁，直到手动启动或重新打开总开关；
+/// - 连接条件由界面注入 readinessCheck。
+final class AutoStartPolicy: @unchecked Sendable {
+    enum Requirement: String {
+        case wifiAndBluetooth
+        case wifiOnly
+    }
+
+    static let shared = AutoStartPolicy()
+    private static let masterKey = "autoStartMasterEnabled"
+    private static let requirementKey = "autoStartRequirement"
+    private static let migrationKey = "autoStartPolicyMigrated1402"
+
+    private let lock = NSLock()
+    private var manualStartThisRun = false
+    private var blockedUntilManualStart = false
+    private var readinessCheck: (() -> Bool)?
+
+    private init() {}
+
+    var masterEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.masterKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.masterKey)
+            lock.withLock {
+                if newValue { blockedUntilManualStart = false }
+            }
+            VehicleAutoStartManager.shared.setEnabled(newValue)
+        }
+    }
+
+    var requirement: Requirement {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: Self.requirementKey),
+                  let value = Requirement(rawValue: raw) else { return .wifiAndBluetooth }
+            return value
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: Self.requirementKey) }
+    }
+
+    func setReadinessCheck(_ check: (() -> Bool)?) {
+        lock.withLock { readinessCheck = check }
+    }
+
+    var canAutoStart: Bool {
+        let (enabled, manual, blocked, check) = lock.withLock {
+            (masterEnabled, manualStartThisRun, blockedUntilManualStart, readinessCheck)
+        }
+        guard enabled, manual, !blocked else { return false }
+        return check?() ?? false
+    }
+
+    func noteManualStart() {
+        lock.withLock {
+            manualStartThisRun = true
+            blockedUntilManualStart = false
+        }
+    }
+
+    func noteManualStop() {
+        lock.withLock { blockedUntilManualStart = true }
+    }
+
+    /// 自动启动只尝试一次；失败也不循环，等用户手动启动或重开总开关。
+    func noteAutoStartAttempt() {
+        lock.withLock { blockedUntilManualStart = true }
+    }
+
+    /// 1.4.02 升级：旧自动启动开关全部归零，避免升级后继续偷偷拉 CarPlay。
+    static func migrateIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: migrationKey) else { return }
+        defaults.set(false, forKey: "autoStart")
+        defaults.set(false, forKey: "experimentalInstrumentAutoStart")
+        defaults.set(false, forKey: "vehicleAutoStartEnabled")
+        defaults.set(false, forKey: "zeehoWakeAutoStart")
+        defaults.set(false, forKey: masterKey)
+        defaults.set(true, forKey: migrationKey)
+    }
+}
+
 /// 车机蓝牙自动唤醒：绑定 BLE 外设后挂一个待连接请求，iOS 会在车机开机时
 /// 把 App 拉起来；经典蓝牙只暴露音频时，用音频路由变化兜底。
 final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchecked Sendable {
@@ -80,6 +165,7 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
         var enabled = false
         var bluetoothState: CBManagerState = .unknown
         var isScanning = false
+        var showWeak = false
         var boundBLEUUID: UUID?
         var boundBLEName: String?
         var bleConnected = false
@@ -176,6 +262,17 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
             self.manualScan = false
             self.central?.stopScan()
             self.lock.withLock { self.state.isScanning = false }
+            self.emit()
+        }
+    }
+
+    func setShowWeak(_ show: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                self.state.showWeak = show
+                if !show { self.state.discovered.removeAll { $0.rssi < -75 } }
+            }
             self.emit()
         }
     }
@@ -403,6 +500,12 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
         let name = (peripheral.name?.isEmpty == false ? peripheral.name : advName) ?? ""
         guard !name.isEmpty else { return }
         let rssi = RSSI.intValue == 127 ? -99 : RSSI.intValue
+        let showWeak = lock.withLock { state.showWeak }
+        if !showWeak && rssi < -75 {
+            lock.withLock { state.discovered.removeAll { $0.id == peripheral.identifier } }
+            emit()
+            return
+        }
         lock.withLock {
             if let index = state.discovered.firstIndex(where: { $0.id == peripheral.identifier }) {
                 state.discovered[index] = DiscoveredDevice(id: peripheral.identifier, name: name, rssi: rssi)
@@ -475,6 +578,7 @@ final class AutoStartCoordinator: @unchecked Sendable {
         VehicleAutoStartManager.shared.onTrigger = { [weak self] reason in
             self?.requestStart(reason: reason)
         }
+        VehicleAutoStartManager.shared.setEnabled(AutoStartPolicy.shared.masterEnabled)
         VehicleAutoStartManager.shared.bootstrap()
     }
 
@@ -492,6 +596,7 @@ final class AutoStartCoordinator: @unchecked Sendable {
     }
 
     func recordManualStop() {
+        AutoStartPolicy.shared.noteManualStop()
         lock.withLock {
             lastManualStop = ProcessInfo.processInfo.systemUptime
             pendingStart = nil
@@ -499,6 +604,10 @@ final class AutoStartCoordinator: @unchecked Sendable {
     }
 
     func requestStart(reason: String, bypassCooldown: Bool = false) {
+        if !bypassCooldown, !AutoStartPolicy.shared.canAutoStart {
+            print("自动启动被门禁拦截：\(reason)")
+            return
+        }
         enum Outcome { case dispatch((String) -> Void), pending, suppressed }
         let now = ProcessInfo.processInfo.systemUptime
         let outcome: Outcome = lock.withLock {
@@ -514,6 +623,7 @@ final class AutoStartCoordinator: @unchecked Sendable {
         }
         switch outcome {
         case .dispatch(let handler):
+            if !bypassCooldown { AutoStartPolicy.shared.noteAutoStartAttempt() }
             DispatchQueue.main.async { handler(reason) }
         case .pending:
             postNotification(title: CWL("已检测到车机蓝牙"), body: CWL("{1} · 轻点打开 CarWithin 启动 CarPlay", [reason]))
@@ -547,21 +657,29 @@ final class AutoStartCoordinator: @unchecked Sendable {
 /// 自动启动绑定页：BLE 扫描/绑定 + 经典蓝牙路由绑定。
 final class VehicleAutoStartSettingsController: UITableViewController {
     private var snapshot = VehicleAutoStartManager.shared.snapshot
+    private let pageTitle: String
 
-    init() { super.init(style: .insetGrouped) }
+    init(title: String = CWL("自动启动")) {
+        pageTitle = title
+        super.init(style: .insetGrouped)
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = CWL("自动启动")
+        title = pageTitle
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             title: CWL("关闭"), style: .plain, target: self, action: #selector(close))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: CWL("扫描 BLE"), style: .plain, target: self, action: #selector(scan))
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(title: CWL("扫描 BLE"), style: .plain, target: self, action: #selector(scan)),
+            UIBarButtonItem(title: CWL("弱信号关"), style: .plain, target: self, action: #selector(toggleWeak))
+        ]
         VehicleAutoStartManager.shared.onSnapshot = { [weak self] snap in
             self?.snapshot = snap
-            self?.navigationItem.rightBarButtonItem?.title = snap.isScanning
+            self?.navigationItem.rightBarButtonItems?.first?.title = snap.isScanning
                 ? CWL("停止扫描") : CWL("扫描 BLE")
+            self?.navigationItem.rightBarButtonItems?.last?.title = snap.showWeak
+                ? CWL("弱信号开") : CWL("弱信号关")
             self?.tableView.reloadData()
         }
         VehicleAutoStartManager.shared.onLog = { [weak self] message in
@@ -579,7 +697,12 @@ final class VehicleAutoStartSettingsController: UITableViewController {
     @objc private func close() { dismiss(animated: true) }
 
     @objc private func toggleChanged(_ sender: UISwitch) {
-        VehicleAutoStartManager.shared.setEnabled(sender.isOn)
+        AutoStartPolicy.shared.masterEnabled = sender.isOn
+        tableView.reloadData()
+    }
+
+    @objc private func requirementChanged(_ sender: UISwitch) {
+        AutoStartPolicy.shared.requirement = sender.isOn ? .wifiAndBluetooth : .wifiOnly
         tableView.reloadData()
     }
 
@@ -591,11 +714,17 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         }
     }
 
+    @objc private func toggleWeak() {
+        let next = !VehicleAutoStartManager.shared.snapshot.showWeak
+        VehicleAutoStartManager.shared.setShowWeak(next)
+        navigationItem.rightBarButtonItems?.last?.title = next ? CWL("弱信号开") : CWL("弱信号关")
+    }
+
     override func numberOfSections(in tableView: UITableView) -> Int { 4 }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 1
+        case 0: return 2
         case 1: return 2 + snapshot.discovered.count
         case 2: return 1 + snapshot.classicDevices.count
         default: return 0
@@ -632,12 +761,22 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         cell.detailTextLabel?.textColor = .secondaryLabel
         switch indexPath.section {
         case 0:
-            cell.textLabel?.text = CWL("启用自动启动")
-            cell.detailTextLabel?.text = snapshot.enabled ? CWL("已开启") : CWL("已关闭")
-            let toggle = UISwitch()
-            toggle.isOn = snapshot.enabled
-            toggle.addTarget(self, action: #selector(toggleChanged(_:)), for: .valueChanged)
-            cell.accessoryView = toggle
+            if indexPath.row == 0 {
+                cell.textLabel?.text = CWL("启用自动启动")
+                cell.detailTextLabel?.text = AutoStartPolicy.shared.masterEnabled ? CWL("已开启") : CWL("已关闭")
+                let toggle = UISwitch()
+                toggle.isOn = AutoStartPolicy.shared.masterEnabled
+                toggle.addTarget(self, action: #selector(toggleChanged(_:)), for: .valueChanged)
+                cell.accessoryView = toggle
+            } else {
+                cell.textLabel?.text = CWL("要求仪表蓝牙也连接")
+                cell.detailTextLabel?.text = AutoStartPolicy.shared.requirement == .wifiAndBluetooth
+                    ? CWL("是 · Wi-Fi + 蓝牙都连才自动") : CWL("否 · 只认仪表 Wi-Fi")
+                let toggle = UISwitch()
+                toggle.isOn = AutoStartPolicy.shared.requirement == .wifiAndBluetooth
+                toggle.addTarget(self, action: #selector(requirementChanged(_:)), for: .valueChanged)
+                cell.accessoryView = toggle
+            }
         case 1:
             if indexPath.row == 0 {
                 cell.textLabel?.text = snapshot.boundBLEName.map { CWL("已绑定：{1}", [$0]) } ?? CWL("未绑定 BLE 车机")
@@ -649,7 +788,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
             } else {
                 let device = snapshot.discovered[indexPath.row - 2]
                 cell.textLabel?.text = device.name
-                cell.detailTextLabel?.text = "\(device.id.uuidString.prefix(8)) · \(device.rssi) dBm"
+                cell.detailTextLabel?.text = "\(device.id.uuidString) · \(device.rssi) dBm"
                 if snapshot.boundBLEUUID == device.id { cell.accessoryType = .checkmark }
             }
         case 2:
@@ -660,7 +799,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
             } else {
                 let device = snapshot.classicDevices[indexPath.row - 1]
                 cell.textLabel?.text = device.name
-                cell.detailTextLabel?.text = device.portType
+                cell.detailTextLabel?.text = "\(device.portType) · \(device.uid)"
                 if snapshot.boundClassicUID == device.uid { cell.accessoryType = .checkmark }
             }
         default:

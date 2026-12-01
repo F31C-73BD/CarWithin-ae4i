@@ -422,19 +422,15 @@ final class TailingConnection: @unchecked Sendable {
             try replyControl(socket, request, payload: payload)
             if request.command == 0x20000 && !reverseStarted {
                 reverseStarted = true
-                condition.lock(); let newFirmware = zeehoNewFirmware; condition.unlock()
-                if newFirmware {
-                    // 安卓版握手：只发开始投屏，不报手机屏幕尺寸/遮罩，避免把新固件表搞懵。
-                    try startZeehoMirror(socket)
-                    log(CWL("极核新固件：只发送开始投屏通知（省略屏幕尺寸/遮罩）"))
-                } else {
-                    try sendControl(socket, command: 0x204c0, identifier: 1, object: ["state": 0, "msg": ""])
-                    try sendControl(socket, command: 0x20020, identifier: 2, object: phone.display(mode: 2))
-                    try sendControl(socket, command: 0x20030, identifier: 3, object: phone.display(mode: 1))
-                    try socket.write(TailingProtocol.control(0x20050, identifier: 4))
-                    try sendControl(socket, command: 0x205a0, identifier: 5, object: ["isMaskVisible": false])
-                    if isZeeho { try startZeehoMirror(socket) }
-                }
+                // 作者参考实现与旧栈一致：先完整握手，再发开始投屏。
+                // AE8 MY25 如果在第一步只发 0x20590，会回 0x80000010 并再也不发 0x10。
+                try sendControl(socket, command: 0x204c0, identifier: 1, object: ["state": 0, "msg": ""])
+                try sendControl(socket, command: 0x20020, identifier: 2, object: phone.display(mode: 2))
+                try sendControl(socket, command: 0x20030, identifier: 3, object: phone.display(mode: 1))
+                try socket.write(TailingProtocol.control(0x20050, identifier: 4))
+                try sendControl(socket, command: 0x205a0, identifier: 5, object: ["isMaskVisible": false])
+                if isZeeho { try startZeehoMirror(socket) }
+                log(CWL("极核新栈：完整握手后发送开始投屏"))
                 startHeartbeat(socket)
             }
         }

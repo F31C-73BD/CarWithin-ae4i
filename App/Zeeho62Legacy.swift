@@ -151,7 +151,7 @@ enum Zeeho62Legacy {
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
                             try connection.waitForH264Request()
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(ZeehoOutput.fps)
+                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? 30 : ZeehoOutput.fps))
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active else { return nil }
@@ -304,6 +304,11 @@ enum Zeeho62Legacy {
                 } catch H264EncoderError.frameDropped {
                     return nil
                 } catch {
+                    if introSource != nil {
+                        introSource?.stopAudio()
+                        introSource = nil
+                        onLog("开场动画编码失败，提前切 CarPlay")
+                    }
                     encoder?.invalidate()
                     encoder = nil
                     lastKeyframe = -.infinity

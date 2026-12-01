@@ -438,7 +438,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let explanation = UILabel()
     private let creditLabel = UILabel()
     private let statusLabel = UILabel()
-    private let startupHint = UILabel()
+    private let overviewCard = UIStackView()
+    private let overviewVehicleValue = UILabel()
+    private let overviewQualityValue = UILabel()
+    private let overviewWiFiValue = UILabel()
+    private let overviewBluetoothValue = UILabel()
+    private var overviewTimer: Timer?
+    private static let zeehoDisplayModelKey = "zeehoDisplayModelName"
+    private var zeehoDisplayModel: String? {
+        get { UserDefaults.standard.string(forKey: Self.zeehoDisplayModelKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.zeehoDisplayModelKey) }
+    }
     private var startupHintTask: DispatchWorkItem?
     private var startupHintGeneration = UUID()
     private let connectionHelp = UILabel()
@@ -462,8 +472,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. Append new modes after existing values.
         case browser, carLife, airPlay, tailing, ninebot, zeeho, ninebotSeven, ninebot43, zeehoSEPlus, zeehoAE2, cfmoto5, cfmoto62, cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550, kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, zeehoAE4i, koveInstrument, zeehoAE4Max25, zeehoAdaptive, zeehoAE5iPro, zeehoAE4Pro, zeehoAE8, zeehoAE6
-        // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeehoAdaptive, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE6, .zeehoAE8, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .koveInstrument, .moriniXCape1200, .kove450Rally, .kove800X, .zeehoAE4Max25]
+        // 极核专版：只保留浏览器 / CarLife / AirPlay / 极核自适应。
+        // 其余 enum 值保留仅用于读取旧设置，不再出现在任何入口。
+        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .zeehoAdaptive]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var title: String {
             switch self {
@@ -474,7 +485,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .ninebot: return CWL("九号 5 寸")
             case .ninebotSeven: return CWL("九号 7 寸")
             case .tailing: return CWL("台铃 4.3 寸")
-            case .zeehoAdaptive: return CWL("极核全系自适应")
+            case .zeehoAdaptive: return CWL("极核（自适应）")
             case .zeehoAE4i: return CWL("极核二代屏（自适应）")
             case .zeehoAE5iPro: return CWL("极核 AE5i Pro（2025）")
             case .zeehoAE4Pro: return CWL("极核 AE4 Pro（2025）")
@@ -767,6 +778,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.imagePadding = 8
         startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
         heroStack.addArrangedSubview(startButton)
+        setupOverviewCard()
+        stack.addArrangedSubview(overviewCard)
 
         let browserIcon = UIImageView(image: UIImage(systemName: "globe"))
         browserIcon.tintColor = .systemGreen; browserIcon.contentMode = .scaleAspectFit
@@ -857,41 +870,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoButtons.spacing = 8
         zeehoButtons.distribution = .fillEqually
         zeehoCard.addArrangedSubview(zeehoButtons)
-        // 媒体格式已挪到「连接设置」页的二选一（H.264 / JPEG），主页不再放开关。
-        stack.addArrangedSubview(zeehoCard)
-
-        configureConnectionCard(cfmotoCard, title: "春风仪表连接", symbol: "scooter", color: .systemBlue,
-            instructions: "让 iPhone 加入春风仪表 Wi-Fi，打开仪表投屏后启动 CarPlay。春风使用独立 PXC 会话（TCP 10920/10921/10922 + 10930 通知），由仪表回连后再逐帧拉画面。", status: cfmotoCardStatus)
-        let cfmotoSettings = UIButton(type: .system)
-        cfmotoSettings.configuration = .tinted()
-        cfmotoSettings.configuration?.title = CWL("连接设置")
-        cfmotoSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
-        cfmotoCard.addArrangedSubview(cfmotoSettings)
-        stack.addArrangedSubview(cfmotoCard)
-        configureConnectionCard(motorcycleCard, title: CWL("摩托车仪表连接"), symbol: "scooter", color: .systemTeal,
-            instructions: CWL("新增车型待实测。加入仪表 Wi-Fi 后启动 CarPlay，连接前查看当前车型的输出设置。"), status: motorcycleCardStatus)
-        let motorcycleSettings = UIButton(type: .system)
-        motorcycleSettings.configuration = .tinted(); motorcycleSettings.configuration?.title = CWL("连接设置")
-        motorcycleSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
-        motorcycleCard.addArrangedSubview(motorcycleSettings); stack.addArrangedSubview(motorcycleCard)
-
-        ninebotCardInstructions = configureConnectionCard(ninebotCard, title: CWL("九号仪表连接"), symbol: "scooter", color: .systemBlue,
-            instructions: ninebotInstructions, status: ninebotCardStatus)
-        let ninebotSettings = UIButton(type: .system)
-        ninebotSettings.configuration = .tinted()
-        ninebotSettings.configuration?.title = CWL("连接设置")
-        ninebotSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
-        ninebotCard.addArrangedSubview(ninebotSettings)
-        stack.addArrangedSubview(ninebotCard)
-        configureConnectionCard(tailingCard, title: CWL("台铃 4.3 寸连接"), symbol: "scooter", color: .systemOrange,
-            instructions: CWL("iPhone 加入仪表的 Wi-Fi，打开仪表投屏，再启动本机 CarPlay。画面在仪表上显示，操作在 iPhone 上完成。"),
-            status: tailingCardStatus)
-        let tailingSettings = UIButton(type: .system)
-        tailingSettings.configuration = .tinted()
-        tailingSettings.configuration?.title = CWL("连接设置")
-        tailingSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
-        tailingCard.addArrangedSubview(tailingSettings)
-        stack.addArrangedSubview(tailingCard)
+        // 极核专版只保留浏览器、CarLife、AirPlay、极核；其他车型卡片不再加入首页。
+        // 这些卡片对象仍保留给旧设置读取状态，但不再有入口。
 
         configureConnectionCard(airPlayCard, title: CWL("AirPlay 连接"), symbol: "airplayvideo", color: .systemBlue,
             instructions: CWL("接收设备与 iPhone 连同一 Wi-Fi。启动 CarPlay 后，可在这里选择设备。"),
@@ -1458,6 +1438,134 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard let host = HTTPSConfiguration.host(address: address) else { return nil }
         return "https://\(host):\(port)"
     }
+    private func setupOverviewCard() {
+        overviewCard.axis = .vertical
+        overviewCard.spacing = 0
+        overviewCard.isLayoutMarginsRelativeArrangement = true
+        overviewCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
+        overviewCard.backgroundColor = .secondarySystemGroupedBackground
+        overviewCard.layer.cornerRadius = 22
+        overviewCard.layer.cornerCurve = .continuous
+
+        let title = UILabel()
+        title.text = CWL("投屏状态")
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.adjustsFontForContentSizeCategory = true
+        overviewCard.addArrangedSubview(title)
+        for (name, value) in [(CWL("车辆"), overviewVehicleValue),
+                              (CWL("画质"), overviewQualityValue),
+                              (CWL("仪表 Wi-Fi"), overviewWiFiValue),
+                              (CWL("仪表蓝牙"), overviewBluetoothValue)] {
+            value.font = .preferredFont(forTextStyle: .subheadline)
+            value.adjustsFontForContentSizeCategory = true
+            value.numberOfLines = 2
+            value.textAlignment = .right
+            value.textColor = .secondaryLabel
+            value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            overviewCard.addArrangedSubview(overviewRow(name: name, value: value))
+        }
+
+        let switchButton = UIButton(type: .system)
+        switchButton.configuration = .tinted()
+        switchButton.configuration?.title = CWL("切换车型")
+        switchButton.configuration?.image = UIImage(systemName: "arrow.triangle.2.circlepath")
+        switchButton.configuration?.imagePadding = 6
+        switchButton.addAction(UIAction { [weak self] _ in self?.presentZeehoVehiclePicker() }, for: .touchUpInside)
+        overviewCard.addArrangedSubview(switchButton)
+
+        let note = UILabel()
+        note.text = CWL("投屏前会检查仪表 Wi-Fi 和仪表蓝牙；任一项未连接都会提示，不会直接启动。")
+        note.font = .preferredFont(forTextStyle: .caption1)
+        note.textColor = .secondaryLabel
+        note.numberOfLines = 0
+        note.adjustsFontForContentSizeCategory = true
+        overviewCard.addArrangedSubview(note)
+        overviewCard.isHidden = true
+
+        overviewTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            self?.refreshOverview()
+        }
+        RunLoop.main.add(overviewTimer!, forMode: .common)
+    }
+
+    private func overviewRow(name: String, value: UILabel) -> UIStackView {
+        let key = UILabel()
+        key.text = name
+        key.font = .preferredFont(forTextStyle: .subheadline)
+        key.textColor = .secondaryLabel
+        key.adjustsFontForContentSizeCategory = true
+        key.setContentHuggingPriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [key, value])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 12
+        row.isLayoutMarginsRelativeArrangement = true
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 9, leading: 0, bottom: 9, trailing: 0)
+        return row
+    }
+
+    private func refreshOverview() {
+        guard Thread.isMainThread else { DispatchQueue.main.async { [weak self] in self?.refreshOverview() }; return }
+        guard outputMode.zeehoProfile != nil else { overviewCard.isHidden = true; return }
+        overviewCard.isHidden = false
+
+        let model = zeehoDisplayModel ?? recognizedZeehoModel ?? CWL("未知车型")
+        let size = meterSizeText ?? outputMode.zeehoProfile?.preferredSize.description ?? CWL("未知分辨率")
+        overviewVehicleValue.text = "\(model) · \(size)"
+
+        let rate = selectedZeehoAE4iFrameRate.title
+        let bitrate = selectedZeehoAE4iBitrate == .auto
+            ? CWL("自动码率")
+            : "\(selectedZeehoAE4iBitrate.rawValue) Mbit/s"
+        let codec = zeehoFormatControl.selectedSegmentIndex == 1 ? "JPEG" : "H.264"
+        let profile = selectedZeehoAE4iEncodeProfile == .main ? "Main" : "Baseline"
+        overviewQualityValue.text = "\(rate) · \(bitrate) · \(codec) · \(profile)"
+
+        let ssid = WiFiPresetStore.selected()?.ssid ?? ssidField.text ?? ""
+        let wifiConnected = ReceiverConfiguration.wifiIPv4Address() != nil
+        overviewWiFiValue.text = ssid.isEmpty
+            ? CWL("未选择预设")
+            : "\(ssid) · \(wifiConnected ? CWL("已连接") : CWL("未连接"))"
+        overviewWiFiValue.textColor = wifiConnected ? .systemGreen : .systemRed
+
+        let snapshot = VehicleAutoStartManager.shared.snapshot
+        let bluetoothName = snapshot.boundBLEName ?? snapshot.boundClassicName
+        let bluetoothConnected = snapshot.bleConnected || snapshot.classicConnected
+        overviewBluetoothValue.text = (bluetoothName ?? CWL("未绑定"))
+            + (bluetoothName == nil ? "" : " · " + (bluetoothConnected ? CWL("已连接") : CWL("未连接")))
+        overviewBluetoothValue.textColor = bluetoothConnected ? .systemGreen : .systemRed
+    }
+
+    private func presentZeehoVehiclePicker() {
+        guard !running else {
+            alert(CWL("正在投屏"), CWL("请先停止投屏，再切换车型。"))
+            return
+        }
+        let choices: [(String, String?)] = [
+            (CWL("自动识别（推荐）"), nil),
+            ("AE4i Pro+ · 2048×968", "AE4i Pro+"),
+            ("AE6 · 1024×484", "AE6"),
+            ("AE8 MY25 · 2048×968", "AE8 MY25"),
+            ("AE5i Pro · 2048×968", "AE5i Pro"),
+            ("AE4 Pro · 2048×968", "AE4 Pro"),
+            ("AE4 MAX · 1024×600", "AE4 MAX"),
+            (CWL("未知车型"), CWL("未知车型"))
+        ]
+        let sheet = UIAlertController(title: CWL("切换车型"), message: CWL("只影响显示名称与推荐尺寸，底层仍使用极核自适应握手。"), preferredStyle: .actionSheet)
+        for (title, value) in choices {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.zeehoDisplayModel = value
+                self?.refreshOverview()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = overviewCard
+            popover.sourceRect = CGRect(x: 1, y: 1, width: 1, height: 1)
+        }
+        present(sheet, animated: true)
+    }
+
     private func configureOutputCard(_ card: UIStackView) {
         card.axis = .vertical
         card.spacing = 10
@@ -2116,7 +2224,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         secureVideoOutputPortField.placeholder = String(defaultSecurePort)
         portStatus.text = browserPortError ?? (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。"))
         let showsLocalOutput = modeControl.selectedSegmentIndex != 2
-        zeehoCard.isHidden = !showsLocalOutput || outputMode.zeehoProfile == nil
+        if outputMode.zeehoProfile != nil {
+            zeehoCard.isHidden = true
+            overviewCard.isHidden = !(showsLocalOutput)
+        } else {
+            zeehoCard.isHidden = true
+            overviewCard.isHidden = true
+        }
+        refreshOverview()
         if !running {
             let address = usesAutomaticZeehoAddress ? "自动查找仪表 IP" : "仪表 IP：\(activeZeehoAddressField.text ?? "192.168.0.1")"
             updateZeehoStatus("等待启动 CarPlay · \(address)")
@@ -2707,6 +2822,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             cancelZeehoComboTest()
             return
         }
+        if outputMode.zeehoProfile != nil {
+            let wifiOK = ReceiverConfiguration.wifiIPv4Address() != nil
+            let snapshot = VehicleAutoStartManager.shared.snapshot
+            let bluetoothOK = snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil
+            let bluetoothConnected = snapshot.bleConnected || snapshot.classicConnected
+            if !wifiOK || !bluetoothOK || !bluetoothConnected {
+                var missing: [String] = []
+                if !wifiOK { missing.append(CWL("仪表 Wi-Fi 未连接")) }
+                if !bluetoothOK { missing.append(CWL("没有绑定仪表蓝牙预设")) }
+                else if !bluetoothConnected { missing.append(CWL("仪表蓝牙未连接")) }
+                alert(CWL("请检查连接状态"), missing.joined(separator: "\n") + "\n\n" + CWL("请在主界面确认 Wi-Fi/蓝牙状态，绑定蓝牙预设后再启动投屏。"))
+                refreshOverview()
+                return
+            }
+        }
         if !performingAutoStart {
             AutoStartPolicy.shared.noteManualStart()
         }
@@ -3103,9 +3233,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         heading.attributedText = headingText
         explanation.text = remote ? CWL("选择一台 iPad，把这台 iPhone 的 CarPlay 投送到它的屏幕。")
+            : local && outputMode.zeehoProfile != nil ? CWL("极核专版：确认仪表 Wi-Fi 和蓝牙预设已连接，再启动投屏。")
             : local ? CWL("无需外接盒子，直接在这台 iPhone 上启动并显示 CarPlay。") : CWL("接收另一台 iPhone 的导航、音乐和触控画面。")
         connectionHelp.text = remote
             ? CWL("让 iPhone 和 iPad 连接同一个 Wi-Fi。")
+            : outputMode.zeehoProfile != nil
+            ? CWL("主界面四行状态先看红/绿：Wi-Fi/蓝牙未连接时不会启动，下面会提示缺哪一项。")
             : local ? CWL("先在系统设置连接 Wi-Fi，再在 CarWithin 选择对应预设。")
             : CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
         refreshNetworkSummary()
@@ -3366,15 +3499,8 @@ extension ReceiverViewController {
     /// settings pages; the rest of this controller reads them directly.
     fileprivate func configureSettingsControls() {
         let brands: [(String, [HeadUnitOutput])] = [
-            (CWL("九号"), [.ninebot43, .ninebot, .ninebotSeven]),
-            (CWL("台铃"), [.tailing]),
-            (CWL("极核"), [.zeehoAdaptive, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE6, .zeehoAE8]),
-            (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR]),
-            (CWL("首驱"), [.shouqu]),
-            (CWL("贝纳利"), [.benelliTRK]), (CWL("无极"), [.vogeDS800X]),
-            (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
-            (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
-            (CWL("摩托莫里尼"), [.moriniXCape1200])
+            (CWL("通用"), [.browser, .carLife, .airPlay]),
+            (CWL("极核"), [.zeehoAdaptive])
         ]
         headUnitOutput.groups = brands.map { ChoiceMenu.Group(title: $0.0, indices: $0.1.map(\.menuIndex)) }
 
@@ -3478,7 +3604,15 @@ extension ReceiverViewController {
         let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
         let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
         let migratedOutput = previousOutput.map { $0 == 1 ? HeadUnitOutput.carLife : .browser } ?? legacyOutput
-        headUnitOutput.selectedSegmentIndex = (savedOutput.flatMap(HeadUnitOutput.init(rawValue:)) ?? migratedOutput).menuIndex
+        let restoredOutput: HeadUnitOutput
+        if let saved = savedOutput.flatMap(HeadUnitOutput.init(rawValue:)) {
+            if HeadUnitOutput.menuOrder.contains(saved) { restoredOutput = saved }
+            else if saved.zeehoProfile != nil { restoredOutput = .zeehoAdaptive }
+            else { restoredOutput = .zeehoAdaptive }
+        } else {
+            restoredOutput = migratedOutput
+        }
+        headUnitOutput.selectedSegmentIndex = restoredOutput.menuIndex
         headUnitOutput.addTarget(self, action: #selector(headUnitOutputChanged), for: .valueChanged)
         for (field, key) in [(zeehoAddressField, "zeehoAddress"), (zeehoSEPlusAddressField, "zeehoSEPlusAddress")] {
             field.text = defaults.string(forKey: key) ?? "192.168.0.1"
@@ -3773,25 +3907,29 @@ extension ReceiverViewController {
     private func usagePage() -> SettingsPageController {
         page(CWL("使用说明")) {
             [
-                SettingsSection(CWL("1. 先连 Wi-Fi"), [
-                    .guide(CWL("让 iPhone 加入 Wi-Fi"), icon: ("wifi", .systemBlue),
-                           CWL("路由器、车机 Wi-Fi 或另一台手机的热点都可以。有网、没网都能投屏。运行 CarWithin 的 iPhone 需要实际加入 Wi-Fi，自己开热点不能代替这一步。")),
-                    .guide(CWL("选择同名预设"), icon: ("list.bullet", .systemBlue),
-                           CWL("回到 CarWithin，在「Wi-Fi 预设」选择刚连的网络。第一次用，在「Wi-Fi 与网络」添加。"))
+                SettingsSection(CWL("1. 连接仪表"), [
+                    .guide(CWL("连仪表 Wi-Fi"), icon: ("wifi", .systemBlue),
+                           CWL("在系统设置加入仪表发出的 Wi-Fi（如 ZEEHO-xxxx / CFMOTO-xxxx），回到 CarWithin 选择同名 Wi-Fi 预设。")),
+                    .guide(CWL("绑定仪表蓝牙"), icon: ("antenna.radiowaves.left.and.right", .systemGreen),
+                           CWL("设置 → 蓝牙预设，扫描并绑定仪表蓝牙。投屏前会同时检查 Wi-Fi 和蓝牙，任一项未连接都会提示。"))
                 ]),
-                SettingsSection(CWL("2. 选一种输出"), [
-                    .guide(CWL("浏览器"), icon: ("globe", .systemTeal),
-                           CWL("车机连同一个 Wi-Fi。在「当前输出」选浏览器，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。")),
-                    .guide(CWL("车机或仪表"), icon: ("car.fill", .systemIndigo),
-                           CWL("使用仪表时先加入仪表 Wi-Fi，再按首页连接卡的顺序操作。CarLife 先打开车机上的 CarLife；AirPlay 在首页选接收设备。"))
+                SettingsSection(CWL("2. 启动投屏"), [
+                    .guide(CWL("确认状态"), icon: ("checkmark.circle", .systemGreen),
+                           CWL("主界面四行状态：车辆、画质、仪表 Wi-Fi、仪表蓝牙。Wi-Fi 和蓝牙都显示已连接后再点「启动本机 CarPlay」。")),
+                    .guide(CWL("开始 / 停止"), icon: ("play.circle.fill", .systemIndigo),
+                           CWL("点启动后画面出现在仪表；点同一个按钮停止。首次使用建议先点「测试投屏」确认尺寸和协议。"))
                 ]),
-                SettingsSection(CWL("3. 常见问题"), [
-                    .guide(CWL("卡在正在连接"), icon: ("arrow.clockwise", .systemOrange),
-                           CWL("核对 iPhone 连的 Wi-Fi 和预设是否同名。仍连不上，关开一次 Wi-Fi，回到 App 重新启动。")),
-                    .guide(CWL("网页打不开或没有画面"), icon: ("exclamationmark.circle", .systemOrange),
-                           CWL("先核对两台设备的 Wi-Fi 和首页地址。能打开但没画面时，先试 HTTP，再把画面设为 H.264、720P、30 帧。")),
-                    .guide(CWL("仪表没有画面"), icon: ("display", .systemPurple),
-                           CWL("确认选对仪表型号、仪表已打开投屏，并在「输出设置」核对仪表 IP。先结束其他投屏。"))
+                SettingsSection(CWL("3. 显示与声音"), [
+                    .guide(CWL("画面"), icon: ("display", .systemPurple),
+                           CWL("车辆行会显示车型（或未知车型）和仪表上报分辨率；点「切换车型」只改显示/推荐尺寸，底层仍走极核自适应握手。")),
+                    .guide(CWL("声音"), icon: ("speaker.wave.2.fill", .systemBlue),
+                           CWL("声音从 iPhone 播放；如果连接了蓝牙耳机，会走当前音频路由。仪表视频通道没有音频。"))
+                ]),
+                SettingsSection(CWL("4. 常见问题"), [
+                    .guide(CWL("提示 Wi-Fi/蓝牙未连接"), icon: ("exclamationmark.triangle", .systemOrange),
+                           CWL("先看主界面哪一行是红色：未连接 Wi-Fi 就去系统设置连仪表热点；未绑定蓝牙就去「蓝牙预设」绑定。")),
+                    .guide(CWL("仪表没有画面"), icon: ("display.trianglebadge.exclamationmark", .systemOrange),
+                           CWL("确认仪表已打开投屏页、10930 可连接；长时间失败请到「关于」导出一键诊断包。"))
                 ])
             ]
         }
@@ -3919,11 +4057,6 @@ extension ReceiverViewController {
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray), detail: { CWL("车型选择") }) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("后台保活"), icon: ("bolt.shield.fill", .systemOrange), detail: { [unowned self] in self.backgroundSurvivalDetail() }) { [unowned self] in self.backgroundPage() })
             connection.append(.page(CWL("极核 BLE 唤醒"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
-            connection.append(.action(CWL("自动启动"), icon: ("antenna.radiowaves.left.and.right", .systemGreen),
-                detail: { VehicleAutoStartManager.shared.snapshot.enabled ? CWL("已开启") : CWL("未开启") }) { [unowned self] in
-                let controller = UINavigationController(rootViewController: VehicleAutoStartSettingsController())
-                (self.settingsNavigation ?? self).present(controller, animated: true)
-            })
             connection.append(.page(CWL("把件按键"), icon: ("dpad.fill", .systemPurple), detail: { CWL("上下/确认/返回/*") }) { ZeehoKeySettingsController() })
             connection.append(.page(CWL("屏幕启动诊断"), icon: ("waveform.path.ecg", .systemRed)) { [unowned self] in self.zeehoScreenProbePage() })
             connection.append(.action(CWL("测试投屏"), icon: ("play.rectangle.fill", .systemTeal), detail: { [unowned self] in self.lastTestSummary() }) { [unowned self] in self.startTestCasting() })
@@ -5242,7 +5375,7 @@ extension ReceiverViewController {
     fileprivate func headUnitPage() -> SettingsPageController {
         page(CWL("输出设置")) { [unowned self] in
             let intro: [SettingsSection] = self.outputMode.zeehoProfile == nil ? [] : [self.openingAnimationSection()]
-            return [self.modelChoiceSection()] + self.headUnitSections() + intro
+            return self.headUnitSections() + intro
         }
     }
 
@@ -5795,7 +5928,7 @@ extension ReceiverViewController {
     fileprivate func aboutPage() -> SettingsPageController {
         page(CWL("关于")) { [unowned self] in
             [
-                SettingsSection(footer: CWL("在作者基础上，新增极核全系自适应/测试投屏（识别尺寸/车型、3 轮稳定测试、一键应用）、BLE 唤醒（实验）、把件按键控制、车机蓝牙自启动、屏幕启动诊断/抓包、启动动画与三步说明图；优化断线自动重连、后台保活、投屏新/旧栈与尺寸/帧率/码率匹配，并修复 iOS 16 CarPlay 兼容和登录页直连。"), [
+                SettingsSection(footer: CWL("极核专版：只保留浏览器 / CarLife / AirPlay / 极核四类输出。新增极核自适应、原生手机号登录、BLE 唤醒、把件按键、蓝牙预设与自启动门禁、开场动画优化、PXC 完整握手；其他品牌车型入口已从界面移除。"), [
                     .view(self.aboutIdentityCard())
                 ]),
                 SettingsSection(CWL("本分支"), [
@@ -5813,6 +5946,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.5.0（极核专版）"), [
+                    (CWL("问题"), CWL("车型入口太多，和极核无关的品牌、协议、设置混在一起；首页看不出 Wi-Fi/蓝牙是否就绪；启动投屏缺少明确检查")),
+                    (CWL("修改"), CWL("只保留浏览器 / CarLife / AirPlay / 极核四类入口；首页改为车辆（车型或未知 + 分辨率 + 切换）、画质（帧率/码率/编码/H.264/JPEG）、仪表 Wi-Fi、仪表蓝牙四行状态；Wi-Fi 或蓝牙未连接时启动投屏直接提示；重写使用说明并精简设置入口"))
+                ]),
                 changelogSection(CWL("1.4.02（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("自动启动只看本机有没有 Wi-Fi IP，会每 30～48 秒反复拉起 CarPlay；手动停止后仍会被 Wi-Fi 抖动或重开 App 重置；开场动画与 CarPlay 同时解码/编码导致 -12905、画面冻住；登录页依赖的 index.html 已没有 #phoneInput，卡在「正在载入登录页面」；BLE 扫描不按信号过滤，列表太杂；AE8 MY25 新栈只发 0x20590 会回 0x80000010")),
                     (CWL("修改"), CWL("自动启动加总开关、手动启动门禁、手动停止上锁；Wi-Fi 用 SSID/PXC 探测验真，并要求选中的蓝牙预设已连接；新增「蓝牙预设」入口、完整 UUID/UID 和 RSSI 过滤；开场音频改 AVAudioPlayer、动画限 30 FPS，编码失败立即切 CarPlay；登录改为原生手机号/验证码，直接调 tapi.zeehoev.com，不再依赖 vehicle-info.html；极核新栈统一完整握手后再发开始投屏；一键导出诊断继续保留"))

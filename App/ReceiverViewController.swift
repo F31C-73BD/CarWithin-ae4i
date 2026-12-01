@@ -8,6 +8,7 @@ import Network
 import NetworkExtension
 import CoreLocation
 import CoreBluetooth
+import CoreImage
 import WebKit
 import CommonCrypto
 import PhotosUI
@@ -464,6 +465,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let homeSettingsButton = UIButton(type: .system)
     private let homeUsageCard = UIStackView()
     private let homePreviewCaption = UILabel()
+    private let testPatternPreview = UIImageView()
+    private let testPatternCanvas = TestPatternCanvas()
+    private lazy var testPatternContext = CIContext(options: nil)
+    private var testPatternTimer: Timer?
     private var settingsBarButton: UIBarButtonItem?
     private static let zeehoDisplayModelKey = "zeehoDisplayModelName"
     private var zeehoDisplayModel: String? {
@@ -1015,6 +1020,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             pictureInPictureButton.heightAnchor.constraint(equalToConstant: 40)
         ])
         videoActions.isHidden = true
+        testPatternPreview.contentMode = .scaleAspectFit
+        testPatternPreview.backgroundColor = .black
+        testPatternPreview.isUserInteractionEnabled = false
+        testPatternPreview.isHidden = true
+        testPatternPreview.translatesAutoresizingMaskIntoConstraints = false
+        inlineVideoContainer.addSubview(testPatternPreview)
+        NSLayoutConstraint.activate([
+            testPatternPreview.topAnchor.constraint(equalTo: inlineVideoContainer.topAnchor),
+            testPatternPreview.leadingAnchor.constraint(equalTo: inlineVideoContainer.leadingAnchor),
+            testPatternPreview.trailingAnchor.constraint(equalTo: inlineVideoContainer.trailingAnchor),
+            testPatternPreview.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor)
+        ])
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
@@ -1710,7 +1727,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func presentFailureSelfCheck() {
-        let text = CWL("先确认手机已连仪表 Wi-Fi 和蓝牙，再点「测试投屏」看看能不能出画面。\n能出画面：按测试结果应用，再点「启动投屏」，不用开官方 App。\n出不了画面，按 3 步操作：\n1 打开极核官方 App，进仪表「投屏导航」\n2 把官方 App 从后台划掉（不是只回桌面）\n3 回到 CarWithin，再点「测试投屏」或「启动本机 CarPlay」\n不做第 1 步，仪表不会开放连接端口，会报「连接被拒绝」。\n长时间自适应投屏不成功，可在「关于」内保存并发送一键诊断包给改版作者。")
+        let text = CWL("先确认手机已连仪表 Wi-Fi 和蓝牙，再点「测试投屏」看看能不能出画面。\n能出画面：按测试结果应用，再点「启动投屏」，不用开官方 App。\n出不了画面，按 4 步操作：\n1 打开极核官方 App，进仪表「投屏导航」\n2 把官方 App 从后台划掉（不是只回桌面）\n3 关闭其他非车机蓝牙连接，关闭电池里面的读取保护板\n4 回到 CarWithin，再点「测试投屏」或「启动本机 CarPlay」\n不做第 1 步，仪表不会开放连接端口，会报「连接被拒绝」。\n长时间自适应投屏不成功，可在「关于」内保存并发送一键诊断包给改版作者。")
         let controller = UIViewController()
         controller.view.backgroundColor = .systemBackground
         controller.preferredContentSize = CGSize(width: 0, height: 500)
@@ -2525,9 +2542,62 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func refreshInlinePreview() {
         let ready = !awaitingOutputConnection || outputConnected
         let home = showsUnifiedHome
+        let testing = zeehoTestRunning || testingCasting
         inlineVideoContainer.isHidden = home ? false : !(displayedVideo && ready)
-        homePreviewPlaceholder.isHidden = displayedVideo && ready
+        homePreviewPlaceholder.isHidden = displayedVideo || testing
+        testPatternPreview.isHidden = !testing
         if displayedVideo { videoActions.isHidden = !ready } else { videoActions.isHidden = true }
+    }
+
+    private func startTestPatternPreview() {
+        testPatternTimer?.invalidate()
+        refreshTestPatternPreview()
+        testPatternTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.refreshTestPatternPreview()
+        }
+        RunLoop.main.add(testPatternTimer!, forMode: .common)
+    }
+
+    private func stopTestPatternPreview() {
+        testPatternTimer?.invalidate()
+        testPatternTimer = nil
+        testPatternPreview.isHidden = true
+    }
+
+    private func refreshTestPatternPreview() {
+        guard zeehoTestRunning || testingCasting else {
+            stopTestPatternPreview()
+            return
+        }
+        let fallback = outputMode.zeehoProfile?.preferredSize ?? InstrumentFrameSize(width: 1024, height: 484)
+        let full = zeehoTestLockedSize
+            ?? meterSizeText.flatMap { text in
+                let parts = text.split(separator: "×")
+                guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else { return nil }
+                return InstrumentFrameSize(width: w, height: h)
+            }
+            ?? fallback
+        let width = min(full.width, 1024)
+        let height = max(2, Int(Double(full.height) * Double(width) / Double(max(1, full.width))) & ~1)
+        let label: String
+        if let index = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(index) {
+            let combo = ZeehoAdaptiveCombo.allCases[index]
+            label = zeehoTestPhase == .identifying
+                ? CWL("识别 · {1}", [combo.title])
+                : CWL("第 {1}/{2} 轮 · 第 {3}/{4} 组 · {5}", [
+                    String(zeehoTestRound + 1), String(Self.zeehoTestRounds),
+                    String(index + 1), String(ZeehoAdaptiveCombo.allCases.count), combo.title
+                ])
+        } else {
+            label = CWL("识别中")
+        }
+        guard let buffer = testPatternCanvas.render(width: width, height: height,
+                                                   fps: selectedZeehoAE4iFrameRate.rawValue,
+                                                   label: label) else { return }
+        let image = CIImage(cvPixelBuffer: buffer)
+        guard let cg = testPatternContext.createCGImage(image, from: image.extent) else { return }
+        testPatternPreview.image = UIImage(cgImage: cg)
+        testPatternPreview.isHidden = false
     }
 
     // MARK: 日志导出与自动存档
@@ -4909,6 +4979,7 @@ extension ReceiverViewController {
         meterSizeText = nil
         log(CWL("测试投屏：先识别仪表并锁定尺寸/车型，识别成功后再做 3 轮稳定性测试"))
         refreshHomeHeaderAndButtons()
+        startTestPatternPreview()
         scheduleZeehoTestGlobalTimeout()
         startZeehoIdentificationAttempt()
     }
@@ -5244,6 +5315,7 @@ extension ReceiverViewController {
         zeehoTestGroupIndex = nil
         testPatternMode = false
         testingCasting = false
+        stopTestPatternPreview()
         cancelZeehoTestTimers()
         clearZeehoTestLock()
         log(CWL("测试投屏已取消"))
@@ -5259,6 +5331,7 @@ extension ReceiverViewController {
         zeehoTestGroupIndex = nil
         testPatternMode = false
         testingCasting = false
+        stopTestPatternPreview()
         cancelZeehoTestTimers()
         clearZeehoTestLock()
         if running || waitingForNetwork { stop() }
@@ -5278,6 +5351,7 @@ extension ReceiverViewController {
         zeehoTestGroupIndex = nil
         testPatternMode = false
         testingCasting = false
+        stopTestPatternPreview()
         cancelZeehoTestTimers()
         if running || waitingForNetwork { stop() }
         let recommendation = zeehoTestRecommendation()

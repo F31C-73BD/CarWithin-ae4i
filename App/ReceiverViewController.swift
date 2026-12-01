@@ -148,8 +148,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var restartingAutomatically = false
     private var pendingRestartReason: String?
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
-    /// CarPlay keys under the inline video.
-    private let controlBar = UIStackView()
     private let secureBrowserURLLabel = UILabel()
     private let secureBrowserCopyButton = UIButton(type: .system)
     private let secureBrowserRow = UIStackView()
@@ -461,6 +459,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let overviewWiFiKeyLabel = UILabel()
     private let overviewBluetoothKeyLabel = UILabel()
     private let homePreviewPlaceholder = UILabel()
+    private let vehicleSwitchButton = UIButton(type: .system)
     private let homeAboutButton = UIButton(type: .system)
     private let homeSettingsButton = UIButton(type: .system)
     private let homeUsageCard = UIStackView()
@@ -470,6 +469,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var zeehoDisplayModel: String? {
         get { UserDefaults.standard.string(forKey: Self.zeehoDisplayModelKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.zeehoDisplayModelKey) }
+    }
+
+    private var knownZeehoPreset: InstrumentFrameSize? {
+        switch zeehoDisplayModel {
+        case "AE4i Pro+": return InstrumentFrameSize(width: 2048, height: 968)
+        case "AE6": return InstrumentFrameSize(width: 1024, height: 484)
+        case "AE8 MY25": return InstrumentFrameSize(width: 1280, height: 675)
+        case "AE5i Pro", "AE4 Pro": return InstrumentFrameSize(width: 1024, height: 488)
+        case "AE4 MAX": return InstrumentFrameSize(width: 1024, height: 600)
+        default: return nil
+        }
     }
     private var startupHintTask: DispatchWorkItem?
     private var startupHintGeneration = UUID()
@@ -820,8 +830,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NSLayoutConstraint.activate([
             overviewCard.topAnchor.constraint(equalTo: overviewContainer.topAnchor),
             overviewCard.bottomAnchor.constraint(equalTo: overviewContainer.bottomAnchor),
-            overviewCard.leadingAnchor.constraint(equalTo: overviewContainer.leadingAnchor, constant: 12),
-            overviewCard.trailingAnchor.constraint(equalTo: overviewContainer.trailingAnchor, constant: -12)
+            overviewCard.leadingAnchor.constraint(equalTo: overviewContainer.leadingAnchor),
+            overviewCard.trailingAnchor.constraint(equalTo: overviewContainer.trailingAnchor)
         ])
         stack.addArrangedSubview(overviewContainer)
         stack.addArrangedSubview(homeStartRow)
@@ -978,25 +988,33 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homePreviewCaption.adjustsFontForContentSizeCategory = true
         homePreviewCaption.isHidden = true
         stack.insertArrangedSubview(homePreviewCaption, at: 2)
+        fullscreenButton.configuration = .filled()
+        fullscreenButton.setTitle(nil, for: .normal)
+        fullscreenButton.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
+        fullscreenButton.configuration?.cornerStyle = .capsule
+        fullscreenButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        fullscreenButton.addTarget(self, action: #selector(showFullscreen), for: .touchUpInside)
+        pictureInPictureButton.configuration = .filled()
+        pictureInPictureButton.setTitle(nil, for: .normal)
+        pictureInPictureButton.setImage(UIImage(systemName: "pip.enter"), for: .normal)
+        pictureInPictureButton.configuration?.cornerStyle = .capsule
+        pictureInPictureButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        pictureInPictureButton.addTarget(self, action: #selector(startPictureInPicture), for: .touchUpInside)
         videoActions.addArrangedSubview(fullscreenButton)
         videoActions.addArrangedSubview(pictureInPictureButton)
-        videoActions.axis = .horizontal; videoActions.distribution = .fillEqually; videoActions.spacing = 10
-        fullscreenButton.configuration = .borderedProminent()
-        fullscreenButton.setTitle(CWL("全屏显示"), for: .normal)
-        fullscreenButton.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
-        fullscreenButton.addTarget(self, action: #selector(showFullscreen), for: .touchUpInside)
-        pictureInPictureButton.configuration = .bordered()
-        pictureInPictureButton.setTitle(CWL("画中画"), for: .normal)
-        pictureInPictureButton.setImage(UIImage(systemName: "pip.enter"), for: .normal)
-        pictureInPictureButton.addTarget(self, action: #selector(startPictureInPicture), for: .touchUpInside)
+        videoActions.axis = .horizontal
+        videoActions.spacing = 8
+        videoActions.translatesAutoresizingMaskIntoConstraints = false
+        inlineVideoContainer.addSubview(videoActions)
+        NSLayoutConstraint.activate([
+            videoActions.topAnchor.constraint(equalTo: inlineVideoContainer.topAnchor, constant: 10),
+            videoActions.trailingAnchor.constraint(equalTo: inlineVideoContainer.trailingAnchor, constant: -10),
+            fullscreenButton.widthAnchor.constraint(equalToConstant: 40),
+            fullscreenButton.heightAnchor.constraint(equalToConstant: 40),
+            pictureInPictureButton.widthAnchor.constraint(equalToConstant: 40),
+            pictureInPictureButton.heightAnchor.constraint(equalToConstant: 40)
+        ])
         videoActions.isHidden = true
-        fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
-        videoActions.tag = 8801
-        stack.addArrangedSubview(videoActions)
-        Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
-        controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
-        controlBar.isHidden = true
-        stack.addArrangedSubview(controlBar)
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
@@ -1039,7 +1057,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.clearStartupHint()
                     self.networkStartupTask?.cancel()
                     self.networkStartupTask = nil
-                    self.videoActions.isHidden = false; self.controlBar.isHidden = false
+                    self.videoActions.isHidden = false
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.refreshInlinePreview()
                     self.log(CWL("视频已送入本机显示层"))
@@ -1427,22 +1445,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         receiver.setNightMode(night)
     }
-    private func makeControlButton(_ control: CarPlayControl) -> UIButton {
-        var configuration = UIButton.Configuration.tinted()
-        configuration.image = UIImage(systemName: control.symbol)
-        configuration.cornerStyle = .capsule
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
-        let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            self?.receiver.press(control)
-        })
-        button.accessibilityLabel = control.title
-        button.showsLargeContentViewer = true; button.largeContentTitle = control.title
-        return button
-    }
-    /// The keys worth a button on a touch screen; knob up/down/select stay on keyboards.
-    private static let barControls: [CarPlayControl] = [.home, .back, .siri, .previous, .playPause, .next, .hookSwitch]
-    @objc private func videoOutputSettingChanged() {
+    private func videoOutputSettingChanged() {
         guard !running else { return }
         refreshVideoOutputSummary()
         (settingsNavigation?.topViewController as? SettingsPageController)?.refreshDetails()
@@ -1513,17 +1516,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         overviewCard.layer.cornerRadius = 22
         overviewCard.layer.cornerCurve = .continuous
 
-        let vehicleButton = UIButton(type: .system)
-        vehicleButton.configuration = .plain()
-        vehicleButton.configuration?.title = CWL("切换 ›")
-        vehicleButton.configuration?.baseForegroundColor = .secondaryLabel
-        vehicleButton.configuration?.contentInsets = .zero
-        vehicleButton.addAction(UIAction { [weak self] _ in self?.presentOutputModePicker() }, for: .touchUpInside)
-        overviewCard.addArrangedSubview(overviewRow(name: CWL("车辆"), value: overviewVehicleValue, accessory: vehicleButton))
+        vehicleSwitchButton.configuration = .plain()
+        vehicleSwitchButton.configuration?.title = CWL("切换 ›")
+        vehicleSwitchButton.configuration?.baseForegroundColor = .secondaryLabel
+        vehicleSwitchButton.configuration?.contentInsets = .zero
+        vehicleSwitchButton.showsMenuAsPrimaryAction = true
+        vehicleSwitchButton.menu = makeVehicleMenu()
+        overviewVehicleValue.font = .preferredFont(forTextStyle: .subheadline)
+        overviewVehicleValue.adjustsFontForContentSizeCategory = true
+        overviewVehicleValue.numberOfLines = 1
+        overviewVehicleValue.adjustsFontSizeToFitWidth = true
+        overviewVehicleValue.minimumScaleFactor = 0.72
+        overviewVehicleValue.textAlignment = .right
+        overviewVehicleValue.textColor = .label
+        overviewVehicleValue.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        overviewCard.addArrangedSubview(overviewRow(name: CWL("车辆"), value: overviewVehicleValue, accessory: vehicleSwitchButton))
 
         overviewQualityValue.font = .preferredFont(forTextStyle: .subheadline)
         overviewQualityValue.adjustsFontForContentSizeCategory = true
-        overviewQualityValue.numberOfLines = 2
+        overviewQualityValue.numberOfLines = 1
+        overviewQualityValue.adjustsFontSizeToFitWidth = true
+        overviewQualityValue.minimumScaleFactor = 0.72
         overviewQualityValue.textAlignment = .right
         overviewQualityValue.textColor = .secondaryLabel
         overviewQualityValue.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1537,7 +1550,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             keyLabel.setContentHuggingPriority(.required, for: .horizontal)
             value.font = .preferredFont(forTextStyle: .subheadline)
             value.adjustsFontForContentSizeCategory = true
-            value.numberOfLines = 2
+            value.numberOfLines = 1
+            value.adjustsFontSizeToFitWidth = true
+            value.minimumScaleFactor = 0.72
+            value.lineBreakMode = .byTruncatingMiddle
             value.textAlignment = .right
             value.textColor = .secondaryLabel
             value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1573,7 +1589,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         row.alignment = .center
         row.spacing = 12
         row.isLayoutMarginsRelativeArrangement = true
-        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0)
         if let accessory {
             row.addArrangedSubview(accessory)
             accessory.setContentHuggingPriority(.required, for: .horizontal)
@@ -1737,10 +1753,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func refreshHomeHeaderAndButtons() {
         guard homeTitleLabel.superview != nil else { return }
+        let testing = zeehoTestRunning || testingCasting
+        if testing {
+            homeStatusLabel.text = CWL("测试中")
+            homeStatusLabel.textColor = .systemOrange
+            homeStartButton.configuration?.title = CWL("测试中")
+            homeStartButton.isEnabled = false
+            homeTestButton.isEnabled = false
+            return
+        }
         let runningState = running
         let waiting = waitingForNetwork
         homeStatusLabel.text = runningState ? CWL("投屏中") : waiting ? CWL("连接中") : CWL("未启动")
         homeStatusLabel.textColor = runningState ? .systemGreen : waiting ? .systemOrange : .secondaryLabel
+        homeStartButton.isEnabled = true
         homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
         homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
         homeTestButton.isEnabled = outputMode.zeehoProfile != nil && !runningState
@@ -1760,17 +1786,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let isZeeho = outputMode.zeehoProfile != nil
 
         if isZeeho {
-            let model = zeehoDisplayModel ?? recognizedZeehoModel ?? CWL("未知车型")
+            let stored = zeehoDisplayModel
+            let storedIsUnknown = stored == CWL("未知车型") || stored == CWL("未知型号")
+            let model = (stored != nil && !storedIsUnknown) ? stored! : (recognizedZeehoModel ?? CWL("未知车型"))
             overviewVehicleValue.text = meterSizeText.map { "\(model) · \($0)" } ?? "\(model) · " + CWL("分辨率未获取")
             let targetFPS = selectedZeehoAE4iFrameRate.rawValue
             let fpsText = currentZeehoFPS.map {
-                String(format: CWL("实时 %.1f / 选择 %d FPS"), $0, targetFPS)
-            } ?? CWL("实时 — / 选择 {1} FPS", [String(targetFPS)])
+                String(format: "%.1f/%d FPS", $0, targetFPS)
+            } ?? "—/\(targetFPS) FPS"
             let bitrate = selectedZeehoAE4iBitrate == .auto
-                ? CWL("自动码率")
-                : "\(selectedZeehoAE4iBitrate.rawValue) Mbit/s"
+                ? CWL("自动")
+                : "\(selectedZeehoAE4iBitrate.rawValue)M"
             let codec = zeehoFormatControl.selectedSegmentIndex == 1 ? "JPEG" : "H.264"
-            let profile = selectedZeehoAE4iEncodeProfile == .main ? "Main" : "Baseline"
+            let profile = selectedZeehoAE4iEncodeProfile.title
             overviewQualityValue.text = "\(fpsText) · \(bitrate) · \(codec) · \(profile)"
             overviewWiFiKeyLabel.text = CWL("仪表WiFi")
             overviewBluetoothKeyLabel.text = CWL("仪表蓝牙")
@@ -1822,6 +1850,50 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             overviewAutoStartButton.configuration?.baseForegroundColor = .secondaryLabel
         }
         refreshHomeHeaderAndButtons()
+    }
+
+    private func makeVehicleMenu() -> UIMenu {
+        let direct = [HeadUnitOutput.browser, .carLife, .airPlay].map { mode in
+            UIAction(title: mode.title, state: outputMode == mode ? .on : .off) { [weak self] _ in
+                self?.choose(mode)
+            }
+        }
+        let models: [(String, String?)] = [
+            (CWL("极核（自适应）"), nil),
+            ("极核 AE4i Pro+", "AE4i Pro+"),
+            ("极核 AE6", "AE6"),
+            ("极核 AE8 MY25", "AE8 MY25"),
+            ("极核 AE5i Pro", "AE5i Pro"),
+            ("极核 AE4 Pro", "AE4 Pro"),
+            ("极核 AE4 MAX", "AE4 MAX")
+        ]
+        let modelActions = models.map { item -> UIAction in
+            let title = item.0, value = item.1
+            return UIAction(title: title, state: outputMode.zeehoProfile != nil && zeehoDisplayModel == value ? .on : .off) { [weak self] _ in
+                self?.selectZeehoModel(value)
+            }
+        }
+        let directSection = UIMenu(title: "", options: .displayInline, children: direct)
+        let zeehoSection = UIMenu(title: "", options: .displayInline, children: modelActions)
+        return UIMenu(title: CWL("车型"), children: [directSection, zeehoSection])
+    }
+
+    private func selectZeehoModel(_ name: String?) {
+        guard !running else {
+            alert(CWL("正在投屏"), CWL("请先停止投屏，再切换车型。"))
+            return
+        }
+        zeehoDisplayModel = name
+        zeehoAdaptiveSourceSize = knownZeehoPreset
+        zeehoAdaptiveAttemptIndex = 0
+        zeehoAdaptiveAutoMatched = knownZeehoPreset != nil
+        if let index = HeadUnitOutput.menuOrder.firstIndex(of: .zeehoAdaptive), outputMode != .zeehoAdaptive {
+            headUnitOutput.selectedSegmentIndex = index
+            headUnitOutputChanged()
+        }
+        saveHeadUnitOutput()
+        vehicleSwitchButton.menu = makeVehicleMenu()
+        refreshOverview()
     }
 
     private func presentOutputModePicker() {
@@ -2035,6 +2107,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard let index = HeadUnitOutput.menuOrder.firstIndex(of: mode) else { return }
         headUnitOutput.selectedSegmentIndex = index
         headUnitOutputChanged()
+        vehicleSwitchButton.menu = makeVehicleMenu()
         // 留在当前「输出设置」页，不跳回主菜单。
     }
 
@@ -2315,28 +2388,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// 按 HUName + 上报尺寸识别车型（只显示，不自动切）。
     private var recognizedZeehoModel: String? {
-        if let name = meterName {
-            if name.hasPrefix("CFDL29-F200") { return CWL("极核二代屏（AE4i Pro+）") }
-            if name.hasPrefix("CFDL29-FE4V") { return CWL("极核 AE3 Pro") }
-            if name.hasPrefix("CFDL29-FB71") { return CWL("极核 AE6") }
-            // ZEEHO-xxxxxx 系列按上报尺寸识别（同尺寸的 AE4 Pro / AE5i Pro 合并显示）。
-            if name.range(of: "^ZEEHO-[A-Fa-f0-9]{6}$", options: .regularExpression) != nil {
-                switch meterSizeText {
-                case "1024×488": return CWL("极核 AE4 Pro / AE5i Pro（2025）")
-                case "1024×600": return CWL("极核 AE4 MAX（2025）")
-                case "1280×675": return CWL("极核 AE8 MY25")
-                default: break
-                }
+        guard let name = meterName else { return nil }
+        if name.hasPrefix("CFDL29-F200") { return CWL("极核 AE4i Pro+") }
+        if name.hasPrefix("CFDL29-FE4V") { return CWL("极核 AE3 Pro") }
+        if name.hasPrefix("CFDL29-FB71") { return CWL("极核 AE6") }
+        // 分辨率不能单独决定车型：只有 HUName 命中已知规则时才按尺寸归类。
+        if name.range(of: "^ZEEHO-[A-Fa-f0-9]{6}$", options: .regularExpression) != nil {
+            switch meterSizeText {
+            case "1024×488": return CWL("极核 AE4 Pro / AE5i Pro（2025）")
+            case "1024×600": return CWL("极核 AE4 MAX（2025）")
+            case "1280×675": return CWL("极核 AE8 MY25")
+            default: break
             }
         }
-        switch meterSizeText {
-        case "2048×968": return CWL("极核二代屏（AE4i Pro+）")
-        case "1600×770": return CWL("极核 AE3 Pro")
-        case "1024×600": return CWL("极核 AE4 MAX（2025）")
-        case "1024×480", "1024×484", "1024×488": return CWL("极核 AE2 / AE6 类")
-        // 有尺寸但没收录：明确写「未知型号」，不要再猜，方便用户反馈 HUName + 尺寸。
-        default: return meterSizeText == nil ? nil : CWL("未知型号")
-        }
+        return nil
     }
 
     // MARK: 预览门控：外部输出连上仪表后才显示画面
@@ -2363,7 +2428,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.log(CWL("已自动保存失败抓包：") + reason)
             _ = ProtocolTrace.shared.saveOnFailure(reason)
             _ = self.saveLogFile()
-            if self.outputMode == .zeehoAdaptive {
+            if self.outputMode == .zeehoAdaptive, self.knownZeehoPreset != nil {
+                self.stop()
+                let alert = UIAlertController(title: CWL("车型启动失败"), message: CWL("已知车型没有出首帧，可改用自适应重试。"), preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+                alert.addAction(UIAlertAction(title: CWL("改用自适应"), style: .default) { [weak self] _ in
+                    self?.selectZeehoModel(nil)
+                    self?.toggleReceiver()
+                })
+                self.present(alert, animated: true)
+            } else if self.outputMode == .zeehoAdaptive {
                 self.advanceZeehoAdaptiveCombo()
             } else {
                 self.retryWithJPEGIfPossible()
@@ -2377,7 +2451,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 全部失败则停住并提示，保留最后一份抓包。
     private func advanceZeehoAdaptiveCombo() {
         // 测试投屏由多组遍历统一推进（失败回调 / 每组计时器），不走这里。
-        guard outputMode == .zeehoAdaptive, !zeehoAdaptiveAdvancing,
+        guard outputMode == .zeehoAdaptive, knownZeehoPreset == nil, !zeehoAdaptiveAdvancing,
               !testingCasting, !zeehoTestRunning, zeehoTestGroupIndex == nil else { return }
         let combos = ZeehoAdaptiveCombo.allCases
         let nextIndex = zeehoAdaptiveAttemptIndex + 1
@@ -2467,7 +2541,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let home = showsUnifiedHome
         inlineVideoContainer.isHidden = home ? false : !(displayedVideo && ready)
         homePreviewPlaceholder.isHidden = displayedVideo && ready
-        if displayedVideo { videoActions.isHidden = !ready }
+        if displayedVideo { videoActions.isHidden = !ready } else { videoActions.isHidden = true }
     }
 
     // MARK: 日志导出与自动存档
@@ -2636,9 +2710,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.zeehoVideoMode = selectedZeehoVideoMode
                 config.zeehoEncodeProfile = selectedZeehoAE4iEncodeProfile
             } else if outputMode == .zeehoAdaptive {
-                // 全系自适应：按当前组合在旧栈/新栈之间切换 profile，并按组合设置 JPEG 握手。
-                let combo = ZeehoAdaptiveCombo.allCases.indices.contains(zeehoAdaptiveAttemptIndex)
-                    ? ZeehoAdaptiveCombo.allCases[zeehoAdaptiveAttemptIndex] : ZeehoAdaptiveCombo.newH264
+                // 已知车型直接走新栈 H.264，不再轮询自适应组合；仅自适应模式才试多组。
+                let known = knownZeehoPreset != nil
+                let combo: ZeehoAdaptiveCombo = known ? .newH264
+                    : (ZeehoAdaptiveCombo.allCases.indices.contains(zeehoAdaptiveAttemptIndex)
+                        ? ZeehoAdaptiveCombo.allCases[zeehoAdaptiveAttemptIndex] : .newH264)
                 config.zeehoProfile = combo.profile
                 // 只改本次会话，不写用户设置（见 BD）。
                 ReceiverConfiguration.zeehoJPEGSessionOverride = combo.jpeg
@@ -3447,7 +3523,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
         pictureInPicture.stop(); keepAlive.stop(); locationKeepAlive.stop(); skippedLocalVideo = false
-        hideFullscreen(); videoActions.isHidden = true; controlBar.isHidden = true
+        hideFullscreen(); videoActions.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
         currentZeehoFPS = nil
         currentZeehoBitrateBps = nil
@@ -3850,6 +3926,12 @@ extension ReceiverViewController {
             // 1.3.14：全系/二代自适应默认 25 FPS（之后仍可手动改；一代屏旧栈本身固定 25）。
             defaults.removeObject(forKey: "zeehoAE4iFrameRate")
             defaults.set(true, forKey: "didApplyAdaptiveFrameRate25")
+        }
+        if !defaults.bool(forKey: "didApplyAutoBitrate153") {
+            // 1.5.3：极核码率统一推荐自动，清掉旧的 18M 等选择一次；之后仍可手动改。
+            defaults.removeObject(forKey: "zeehoAE4iBitrate")
+            defaults.removeObject(forKey: "zeehoSEPlusBitrate")
+            defaults.set(true, forKey: "didApplyAutoBitrate153")
         }
         if !defaults.bool(forKey: "didApplyLeftHandDefaultV2") {
             defaults.set(false, forKey: "rightHandDrive"); defaults.set(true, forKey: "didApplyLeftHandDefaultV2")
@@ -4840,6 +4922,7 @@ extension ReceiverViewController {
         meterName = nil
         meterSizeText = nil
         log(CWL("测试投屏：先识别仪表并锁定尺寸/车型，识别成功后再做 3 轮稳定性测试"))
+        refreshHomeHeaderAndButtons()
         scheduleZeehoTestGlobalTimeout()
         startZeehoIdentificationAttempt()
     }
@@ -5676,13 +5759,10 @@ extension ReceiverViewController {
     fileprivate func backgroundPage() -> SettingsPageController {
         page(CWL("后台保活")) { [unowned self] in
             [
-                SettingsSection(footer: CWL("锁屏前请在 iPhone「设置 › 通用 › CarPlay › CarWithin」里打开「锁定时允许 CarPlay」。三种方式可以同时开启，叠加更稳；后台运行会增加耗电。"), [
+                SettingsSection(footer: CWL("锁屏前请在 iPhone「设置 › 通用 › CarPlay › CarWithin」里打开「锁定时允许 CarPlay」。三种方式可以同时开启，叠加更稳；后台运行会增加耗电。自动启动在「蓝牙预设」页设置。"), [
                     .control(CWL("音频（省电）"), icon: ("speaker.wave.2.fill", .systemBlue), keepAliveSwitch),
                     .control(CWL("画中画（稳定）"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming),
                     .control(CWL("定位（耗电）"), icon: ("location.fill", .systemRed), locationKeepAliveSwitch)
-                ]),
-                SettingsSection(footer: CWL("自动启动前必须确认当前 Wi-Fi 是仪表 Wi-Fi（SSID 或 PXC 探测）；如果要求蓝牙，还要选中「蓝牙预设」并已连接。首次打开 App 或手动停止后，需要手动启动一次；不会每 30 秒反复拉起。"), [
-                    .control(CWL("自动启动 CarPlay"), icon: ("bolt.fill", .systemYellow), autoStartSwitch)
                 ])
             ]
         }

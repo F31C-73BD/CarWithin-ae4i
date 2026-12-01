@@ -1598,9 +1598,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         selfCheck.configuration?.baseForegroundColor = .systemBlue
         selfCheck.configuration?.contentInsets = .zero
         selfCheck.addAction(UIAction { [weak self] _ in self?.presentFailureSelfCheck() }, for: .touchUpInside)
-        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck])
+        let testCasting = UIButton(type: .system)
+        testCasting.configuration = .plain()
+        testCasting.configuration?.title = CWL("测试投屏")
+        testCasting.configuration?.baseForegroundColor = .systemTeal
+        testCasting.configuration?.contentInsets = .zero
+        testCasting.addAction(UIAction { [weak self] _ in self?.startTestCasting() }, for: .touchUpInside)
+        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, testCasting, selfCheck])
         usageHeader.axis = .horizontal
         usageHeader.alignment = .center
+        usageHeader.distribution = .equalSpacing
         homeUsageCard.addArrangedSubview(usageHeader)
 
         let steps = [

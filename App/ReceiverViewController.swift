@@ -471,21 +471,33 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var testPatternTimer: Timer?
     private var settingsBarButton: UIBarButtonItem?
     private static let zeehoDisplayModelKey = "zeehoDisplayModelName"
+    private enum ZeehoStartMode: String { case auto, adaptive, model }
+    private static let zeehoStartModeKey = "zeehoStartMode"
+    private var zeehoStartMode: ZeehoStartMode {
+        get { ZeehoStartMode(rawValue: UserDefaults.standard.string(forKey: Self.zeehoStartModeKey) ?? "") ?? .auto }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: Self.zeehoStartModeKey) }
+    }
     private var zeehoDisplayModel: String? {
         get { UserDefaults.standard.string(forKey: Self.zeehoDisplayModelKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.zeehoDisplayModelKey) }
     }
 
-    private var knownZeehoPreset: InstrumentFrameSize? {
-        switch zeehoDisplayModel {
-        case "AE4i Pro+": return InstrumentFrameSize(width: 2048, height: 968)
-        case "AE6": return InstrumentFrameSize(width: 1024, height: 484)
-        case "AE8 MY25": return InstrumentFrameSize(width: 1280, height: 675)
-        case "AE5i Pro", "AE4 Pro": return InstrumentFrameSize(width: 1024, height: 488)
-        case "AE4 MAX": return InstrumentFrameSize(width: 1024, height: 600)
-        default: return nil
-        }
+    private static func fixedSize(forModel name: String) -> InstrumentFrameSize? {
+        if name.contains("AE4i") { return InstrumentFrameSize(width: 2048, height: 968) }
+        if name.contains("AE6") { return InstrumentFrameSize(width: 1024, height: 484) }
+        if name.contains("AE8") { return InstrumentFrameSize(width: 1280, height: 675) }
+        if name.contains("AE5i") || name.contains("AE4 Pro") { return InstrumentFrameSize(width: 1024, height: 488) }
+        if name.contains("AE4 MAX") { return InstrumentFrameSize(width: 1024, height: 600) }
+        return nil
     }
+
+    private var effectiveZeehoPreset: InstrumentFrameSize? {
+        if zeehoStartMode == .adaptive { return nil }
+        if let name = zeehoDisplayModel, let size = Self.fixedSize(forModel: name) { return size }
+        if let name = recognizedZeehoModel, let size = Self.fixedSize(forModel: name) { return size }
+        return nil
+    }
+
     private var startupHintTask: DispatchWorkItem?
     private var startupHintGeneration = UUID()
     private let connectionHelp = UILabel()
@@ -974,7 +986,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         restoreInlineVideoSurface()
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
                                                                     multiplier: displayAspectHeight)
-        videoHeight.priority = .defaultLow
+        videoHeight.priority = .required
         videoHeight.isActive = true
         stack.insertArrangedSubview(inlineVideoContainer, at: 1)
         homePreviewPlaceholder.text = CWL("等待启动投屏")
@@ -1024,6 +1036,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         testPatternPreview.backgroundColor = .black
         testPatternPreview.isUserInteractionEnabled = false
         testPatternPreview.isHidden = true
+        testPatternPreview.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        testPatternPreview.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         testPatternPreview.translatesAutoresizingMaskIntoConstraints = false
         inlineVideoContainer.addSubview(testPatternPreview)
         NSLayoutConstraint.activate([
@@ -1426,7 +1440,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoHeight.isActive = false
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
                                                            multiplier: CGFloat(height) / CGFloat(width))
-        videoHeight.priority = .defaultLow
+        videoHeight.priority = .required
         videoHeight.isActive = true
     }
     @objc private func keepAliveChanged() {
@@ -1658,7 +1672,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeTestButton.configuration?.title = CWL("测试投屏")
         homeTestButton.configuration?.baseForegroundColor = .systemTeal
         homeTestButton.configuration?.cornerStyle = .large
-        homeTestButton.addTarget(self, action: #selector(startTestCasting), for: .touchUpInside)
+        homeTestButton.addTarget(self, action: #selector(testButtonTapped), for: .touchUpInside)
         homeStartRow.axis = .horizontal
         homeStartRow.spacing = 10
         homeStartRow.distribution = .fillEqually
@@ -1774,9 +1788,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if testing {
             homeStatusLabel.text = CWL("测试中")
             homeStatusLabel.textColor = .systemOrange
-            homeStartButton.configuration?.title = CWL("测试中")
+            homeStartButton.configuration?.title = CWL("启动投屏")
             homeStartButton.isEnabled = false
-            homeTestButton.isEnabled = false
+            homeTestButton.configuration?.title = CWL("停止测试")
+            homeTestButton.isEnabled = true
             return
         }
         let runningState = running
@@ -1786,6 +1801,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeStartButton.isEnabled = true
         homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
         homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
+        homeTestButton.configuration?.title = CWL("测试投屏")
         homeTestButton.isEnabled = outputMode.zeehoProfile != nil && !runningState
     }
 
@@ -1804,9 +1820,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
         if isZeeho {
             let stored = zeehoDisplayModel
-            let storedIsUnknown = stored == CWL("未知车型") || stored == CWL("未知型号")
-            let model = (stored != nil && !storedIsUnknown) ? stored! : (recognizedZeehoModel ?? CWL("未知车型"))
-            overviewVehicleValue.text = meterSizeText.map { "\(model) · \($0)" } ?? "\(model) · " + CWL("分辨率未获取")
+            let model = (stored != nil && !(stored == CWL("未知车型") || stored == CWL("未知型号"))) ? stored! : (recognizedZeehoModel ?? CWL("未知车型"))
+            let fixed = effectiveZeehoPreset?.description
+            let actual = meterSizeText
+            let shownSize = actual ?? fixed
+            if let actual, let fixed, actual != fixed {
+                overviewVehicleValue.text = "\(model) · \(actual) · ⚠️"
+            } else {
+                overviewVehicleValue.text = shownSize.map { "\(model) · \($0)" } ?? "\(model) · " + CWL("分辨率未获取")
+            }
             let targetFPS = selectedZeehoAE4iFrameRate.rawValue
             let fpsText = currentZeehoFPS.map {
                 String(format: "%.1f/%d FPS", $0, targetFPS)
@@ -1875,8 +1897,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self?.choose(mode)
             }
         }
-        let models: [(String, String?)] = [
-            (CWL("极核（自适应）"), nil),
+        let auto = UIAction(title: CWL("极核自动识别"), state: outputMode.zeehoProfile != nil && zeehoStartMode == .auto ? .on : .off) { [weak self] _ in
+            self?.selectZeehoMode(.auto, model: nil)
+        }
+        let adaptive = UIAction(title: CWL("极核（兼容自适应，较慢）"), state: outputMode.zeehoProfile != nil && zeehoStartMode == .adaptive ? .on : .off) { [weak self] _ in
+            self?.selectZeehoMode(.adaptive, model: nil)
+        }
+        let models: [(String, String)] = [
             ("极核 AE4i Pro+", "AE4i Pro+"),
             ("极核 AE6", "AE6"),
             ("极核 AE8 MY25", "AE8 MY25"),
@@ -1886,24 +1913,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ]
         let modelActions = models.map { item -> UIAction in
             let title = item.0, value = item.1
-            return UIAction(title: title, state: outputMode.zeehoProfile != nil && zeehoDisplayModel == value ? .on : .off) { [weak self] _ in
-                self?.selectZeehoModel(value)
+            return UIAction(title: title, state: outputMode.zeehoProfile != nil && zeehoStartMode == .model && zeehoDisplayModel == value ? .on : .off) { [weak self] _ in
+                self?.selectZeehoMode(.model, model: value)
             }
         }
         let directSection = UIMenu(title: CWL("直接输出"), options: .displayInline, children: direct)
-        let zeehoSection = UIMenu(title: "", options: .displayInline, children: modelActions)
+        let zeehoSection = UIMenu(title: "", options: .displayInline, children: [auto, adaptive] + modelActions)
         return UIMenu(title: CWL("车型"), children: [directSection, zeehoSection])
     }
 
-    private func selectZeehoModel(_ name: String?) {
+    private func selectZeehoMode(_ mode: ZeehoStartMode, model: String?) {
         guard !running else {
             alert(CWL("正在投屏"), CWL("请先停止投屏，再切换车型。"))
             return
         }
-        zeehoDisplayModel = name
-        zeehoAdaptiveSourceSize = knownZeehoPreset
+        zeehoStartMode = mode
+        zeehoDisplayModel = mode == .model ? model : nil
+        zeehoAdaptiveSourceSize = effectiveZeehoPreset
         zeehoAdaptiveAttemptIndex = 0
-        zeehoAdaptiveAutoMatched = knownZeehoPreset != nil
+        zeehoAdaptiveAutoMatched = effectiveZeehoPreset != nil && mode != .adaptive
         if let index = HeadUnitOutput.menuOrder.firstIndex(of: .zeehoAdaptive), outputMode != .zeehoAdaptive {
             headUnitOutput.selectedSegmentIndex = index
             headUnitOutputChanged()
@@ -1911,6 +1939,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         saveHeadUnitOutput()
         vehicleSwitchButton.menu = makeVehicleMenu()
         refreshOverview()
+    }
+
+    private func selectZeehoModel(_ name: String?) {
+        if let name {
+            selectZeehoMode(.model, model: name)
+        } else {
+            selectZeehoMode(.auto, model: nil)
+        }
     }
 
     private func presentOutputModePicker() {
@@ -2431,17 +2467,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.log(CWL("已自动保存失败抓包：") + reason)
             _ = ProtocolTrace.shared.saveOnFailure(reason)
             _ = self.saveLogFile()
-            if self.outputMode == .zeehoAdaptive, self.knownZeehoPreset != nil {
+            if self.outputMode == .zeehoAdaptive, self.zeehoStartMode == .adaptive {
+                self.advanceZeehoAdaptiveCombo()
+            } else if self.outputMode == .zeehoAdaptive {
                 self.stop()
-                let alert = UIAlertController(title: CWL("车型启动失败"), message: CWL("已知车型没有出首帧，可改用自适应重试。"), preferredStyle: .alert)
+                let alert = UIAlertController(title: CWL("车型启动失败"), message: CWL("没有出首帧，可改用兼容自适应重试。"), preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-                alert.addAction(UIAlertAction(title: CWL("改用自适应"), style: .default) { [weak self] _ in
-                    self?.selectZeehoModel(nil)
+                alert.addAction(UIAlertAction(title: CWL("改用兼容自适应"), style: .default) { [weak self] _ in
+                    self?.selectZeehoMode(.adaptive, model: nil)
                     self?.toggleReceiver()
                 })
                 self.present(alert, animated: true)
-            } else if self.outputMode == .zeehoAdaptive {
-                self.advanceZeehoAdaptiveCombo()
             } else {
                 self.retryWithJPEGIfPossible()
             }
@@ -2454,7 +2490,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 全部失败则停住并提示，保留最后一份抓包。
     private func advanceZeehoAdaptiveCombo() {
         // 测试投屏由多组遍历统一推进（失败回调 / 每组计时器），不走这里。
-        guard outputMode == .zeehoAdaptive, knownZeehoPreset == nil, !zeehoAdaptiveAdvancing,
+        guard outputMode == .zeehoAdaptive, zeehoStartMode == .adaptive, !zeehoAdaptiveAdvancing,
               !testingCasting, !zeehoTestRunning, zeehoTestGroupIndex == nil else { return }
         let combos = ZeehoAdaptiveCombo.allCases
         let nextIndex = zeehoAdaptiveAttemptIndex + 1
@@ -2577,11 +2613,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return InstrumentFrameSize(width: w, height: h)
             }
             ?? fallback
-        let width = min(full.width, 1024)
+        let width = 1024
         let height = max(2, Int(Double(full.height) * Double(width) / Double(max(1, full.width))) & ~1)
         let label: String
+        var testFPS = 30
         if let index = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(index) {
             let combo = ZeehoAdaptiveCombo.allCases[index]
+            testFPS = combo == .newH264 ? 30 : combo.usesLegacyStack ? 25 : 60
             label = zeehoTestPhase == .identifying
                 ? CWL("识别 · {1}", [combo.title])
                 : CWL("第 {1}/{2} 轮 · 第 {3}/{4} 组 · {5}", [
@@ -2592,8 +2630,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             label = CWL("识别中")
         }
         guard let buffer = testPatternCanvas.render(width: width, height: height,
-                                                   fps: selectedZeehoAE4iFrameRate.rawValue,
-                                                   label: label) else { return }
+                                                   fps: testFPS,
+                                                   label: label,
+                                                   sizeText: full.description) else { return }
         let image = CIImage(cvPixelBuffer: buffer)
         guard let cg = testPatternContext.createCGImage(image, from: image.extent) else { return }
         testPatternPreview.image = UIImage(cgImage: cg)
@@ -2753,10 +2792,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let combo = ZeehoAdaptiveCombo.allCases[testIndex]
                 config.zeehoProfile = combo.profile
                 ReceiverConfiguration.zeehoJPEGSessionOverride = combo.jpeg
-                // 稳定性轮测的新栈组统一按 60 FPS 目标、15 Mbit 跑，避免 60 档自动码率（24M）把 Wi-Fi 压垮，
-                // 用实测 FPS 反推推荐档；旧栈固定 25/2.5M，忽略这两个值。
+                // 测试投屏：新栈 H.264 按 30 FPS / 15M，避免 60 FPS 在 AE4i 上直接失败；
+                // 新栈 JPEG 仍按 60 FPS / 15M；旧栈固定 25 FPS。
                 if zeehoTestPhase == .rounds, !combo.usesLegacyStack {
-                    config.zeehoFrameRate = .fps60
+                    config.zeehoFrameRate = combo == .newH264 ? .fps30 : .fps60
                     config.zeehoBitrate = .m15
                 } else {
                     config.zeehoFrameRate = selectedZeehoFrameRate
@@ -2767,7 +2806,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.zeehoEncodeProfile = selectedZeehoAE4iEncodeProfile
             } else if outputMode == .zeehoAdaptive {
                 // 已知车型直接走新栈 H.264，不再轮询自适应组合；仅自适应模式才试多组。
-                let known = knownZeehoPreset != nil
+                let known = zeehoStartMode != .adaptive && effectiveZeehoPreset != nil
                 let combo: ZeehoAdaptiveCombo = known ? .newH264
                     : (ZeehoAdaptiveCombo.allCases.indices.contains(zeehoAdaptiveAttemptIndex)
                         ? ZeehoAdaptiveCombo.allCases[zeehoAdaptiveAttemptIndex] : .newH264)
@@ -4927,6 +4966,14 @@ extension ReceiverViewController {
 
     // MARK: 测试投屏 · 先识别锁定，再做稳定性轮测
 
+    @objc private func testButtonTapped() {
+        if zeehoTestRunning || testingCasting {
+            cancelZeehoComboTest()
+        } else {
+            startTestCasting()
+        }
+    }
+
     /// 测试投屏：先识别仪表并锁定尺寸/车型，再做 3 轮 × 3 组稳定性轮测。
     @objc private func startTestCasting() {
         guard !running else {
@@ -5322,6 +5369,7 @@ extension ReceiverViewController {
         if running || waitingForNetwork { stop() }
         statusLabel.text = CWL("测试已取消，点「测试投屏」可再试")
         updateZeehoStatus(statusLabel.text ?? "")
+        refreshHomeHeaderAndButtons()
     }
 
     private func abortZeehoComboTest(_ message: String) {
@@ -5819,7 +5867,7 @@ extension ReceiverViewController {
     fileprivate func headUnitPage() -> SettingsPageController {
         page(CWL("输出设置")) { [unowned self] in
             let intro: [SettingsSection] = self.outputMode.zeehoProfile == nil ? [] : [self.openingAnimationSection()]
-            return self.headUnitSections() + intro
+            return intro + self.headUnitSections()
         }
     }
 
@@ -7547,9 +7595,10 @@ private enum ZeehoNativeLoginAPI {
                 }
                 let data = json["data"] as? [String: Any] ?? [:]
                 let tokenInfo = data["tokenInfo"] as? [String: Any] ?? [:]
-                let token = (tokenInfo["access_token"] ?? tokenInfo["accessToken"] ?? data["token"]).flatMap { $0 as? String } ?? ""
+                let token = firstToken(in: json) ?? ""
                 guard !token.isEmpty else {
-                    completion(.failure(fail("登录响应里没有 access token"))); return
+                    let fields = (data.keys.sorted() + tokenInfo.keys.sorted()).joined(separator: ",")
+                    completion(.failure(fail("登录成功但响应没有 token；字段：\(fields.isEmpty ? "空" : fields)"))); return
                 }
                 let userInfo = data["userInfo"] as? [String: Any] ?? [:]
                 let userId = String(describing: userInfo["id"] ?? data["userId"] ?? tokenInfo["userId"] ?? "")
@@ -7628,6 +7677,22 @@ private enum ZeehoNativeLoginAPI {
               let keyText = firstString(in: detail, keys: ["key"]),
               let key = decodeTextBytes(keyText, expected: 32) else { return nil }
         return Material(token: token, key: key, hmiAddress: hmi)
+    }
+
+    private static func firstToken(in value: Any) -> String? {
+        if let dict = value as? [String: Any] {
+            for key in ["access_token", "accessToken", "token"] {
+                if let token = dict[key] as? String, !token.isEmpty { return token }
+            }
+            for nested in dict.values {
+                if let token = firstToken(in: nested) { return token }
+            }
+        } else if let array = value as? [Any] {
+            for nested in array {
+                if let token = firstToken(in: nested) { return token }
+            }
+        }
+        return nil
     }
 
     private static func firstString(in value: Any, keys: [String]) -> String? {

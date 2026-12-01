@@ -428,6 +428,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let startButton = UIButton(type: .system)
     private let heading = UILabel()
     private let explanation = UILabel()
+    private let creditLabel = UILabel()
     private let statusLabel = UILabel()
     private let startupHint = UILabel()
     private var startupHintTask: DispatchWorkItem?
@@ -665,6 +666,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
 
         explanation.font = .preferredFont(forTextStyle: .body); explanation.textColor = .secondaryLabel; explanation.numberOfLines = 0
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let creditLine = "CarWithin \(appVersion)（天涯过客）"
+        let basedLine = CWL("基于作者 V1.0.6 修改优化")
+        let creditStyle = NSMutableParagraphStyle()
+        creditStyle.alignment = .center
+        creditStyle.lineSpacing = 2
+        let creditText = NSMutableAttributedString(string: creditLine + "\n" + basedLine)
+        let creditRange = NSRange(location: 0, length: creditText.length)
+        let basedRange = NSRange(location: (creditLine as NSString).length + 1, length: (basedLine as NSString).length)
+        creditText.addAttributes([
+            .font: UIFont.preferredFont(forTextStyle: .subheadline),
+            .foregroundColor: UIColor.secondaryLabel,
+            .paragraphStyle: creditStyle
+        ], range: creditRange)
+        creditText.addAttributes([
+            .font: UIFont.preferredFont(forTextStyle: .caption1),
+            .foregroundColor: UIColor.tertiaryLabel
+        ], range: basedRange)
+        creditLabel.attributedText = creditText
+        creditLabel.numberOfLines = 0
+        creditLabel.textAlignment = .center
+        creditLabel.adjustsFontForContentSizeCategory = true
         [heading, explanation, statusLabel, connectionHelp, networkSummary].forEach { $0.adjustsFontForContentSizeCategory = true; $0.lineBreakMode = .byWordWrapping }
         statusLabel.font = .preferredFont(forTextStyle: .headline); statusLabel.numberOfLines = 0
         statusLabel.textColor = .systemBlue
@@ -716,7 +739,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHint.isHidden = true
         // 顶部「本机 CarPlay + 版本」标题行已隐藏（版本号在「关于」页）。
         titleStack.isHidden = true
-        let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
+        let heroStack = UIStackView(arrangedSubviews: [titleStack, creditLabel, explanation, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
         heroStack.axis = .vertical; heroStack.spacing = 14
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
@@ -5444,7 +5467,9 @@ extension ReceiverViewController {
     fileprivate func aboutPage() -> SettingsPageController {
         page(CWL("关于")) { [unowned self] in
             [
-                SettingsSection([.view(self.aboutIdentityCard())]),
+                SettingsSection(footer: CWL("在作者基础上，新增极核全系自适应/测试投屏（识别尺寸/车型、3 轮稳定测试、一键应用）、BLE 唤醒（实验）、屏幕启动诊断/抓包、启动动画与三步说明图；优化断线自动重连、投屏新/旧栈与尺寸/帧率/码率匹配，并修复 iOS 16 CarPlay 兼容和登录页直连。"), [
+                    .view(self.aboutIdentityCard())
+                ]),
                 SettingsSection(CWL("本分支"), [
                     .page(CWL("改版记录"), icon: ("clock.arrow.circlepath", .systemPurple)) { [unowned self] in self.changelogPage() },
                     .action(CWL("最近一次协议抓包"), icon: ("doc.text.magnifyingglass", .systemTeal)) { [unowned self] in self.openLatestProtocolTrace() },
@@ -5677,10 +5702,19 @@ extension ReceiverViewController {
         name.adjustsFontForContentSizeCategory = true
         name.accessibilityTraits.insert(.header)
         let version = UILabel()
-        version.text = CWL("版本 {1}（{2}）", [String(describing: info["CFBundleShortVersionString"] as? String ?? "-"), String(describing: info["CFBundleVersion"] as? String ?? "-")])
+        version.text = CWL("版本 {1}（{2}）· 天涯过客", [String(describing: info["CFBundleShortVersionString"] as? String ?? "-"), String(describing: info["CFBundleVersion"] as? String ?? "-")])
         version.font = .preferredFont(forTextStyle: .subheadline)
         version.textColor = .secondaryLabel
+        version.textAlignment = .center
+        version.numberOfLines = 0
         version.adjustsFontForContentSizeCategory = true
+        let based = UILabel()
+        based.text = CWL("基于作者 V1.0.6 修改优化")
+        based.font = .preferredFont(forTextStyle: .caption1)
+        based.textColor = .tertiaryLabel
+        based.textAlignment = .center
+        based.numberOfLines = 0
+        based.adjustsFontForContentSizeCategory = true
         let introduction = UILabel()
         introduction.text = CWL("在 iPhone 上启动 CarPlay，通过浏览器或兼容的 CarLife 车机查看和操控。")
         introduction.font = .preferredFont(forTextStyle: .subheadline)
@@ -5689,11 +5723,12 @@ extension ReceiverViewController {
         introduction.textAlignment = .center
         introduction.numberOfLines = 0
 
-        let card = UIStackView(arrangedSubviews: [icon, name, version, introduction])
+        let card = UIStackView(arrangedSubviews: [icon, name, version, based, introduction])
         card.axis = .vertical
         card.alignment = .center
         card.spacing = 4
         card.setCustomSpacing(12, after: icon)
+        card.setCustomSpacing(12, after: based)
         card.setCustomSpacing(12, after: version)
         card.isLayoutMarginsRelativeArrangement = true
         card.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 8, bottom: 16, trailing: 8)

@@ -3,6 +3,7 @@ import Darwin
 import SwiftUI
 import Combine
 import AVKit
+import AVFoundation
 import Network
 import NetworkExtension
 import CoreLocation
@@ -451,7 +452,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let homeTitleLabel = UILabel()
     private let homeStatusLabel = UILabel()
     private let homeActionRow = UIStackView()
+    private let homeStartRow = UIStackView()
     private let homeStartButton = UIButton(type: .system)
+    private let homeTestButton = UIButton(type: .system)
+    private let overviewContainer = UIView()
+    private let overviewWiFiKeyLabel = UILabel()
+    private let overviewBluetoothKeyLabel = UILabel()
+    private let homePreviewPlaceholder = UILabel()
     private let homeAboutButton = UIButton(type: .system)
     private let homeSettingsButton = UIButton(type: .system)
     private let homeUsageCard = UIStackView()
@@ -637,6 +644,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lines: [String] = []
     private var launchedTransportTest = false
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(true, animated: false)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: false)
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
@@ -795,8 +812,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         setupOverviewCard()
         setupHomeChrome()
         stack.insertArrangedSubview(homeHeaderRow, at: 0)
-        stack.addArrangedSubview(overviewCard)
-        stack.addArrangedSubview(homeStartButton)
+        overviewContainer.translatesAutoresizingMaskIntoConstraints = false
+        overviewContainer.addSubview(overviewCard)
+        overviewCard.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            overviewCard.topAnchor.constraint(equalTo: overviewContainer.topAnchor),
+            overviewCard.bottomAnchor.constraint(equalTo: overviewContainer.bottomAnchor),
+            overviewCard.leadingAnchor.constraint(equalTo: overviewContainer.leadingAnchor, constant: 12),
+            overviewCard.trailingAnchor.constraint(equalTo: overviewContainer.trailingAnchor, constant: -12)
+        ])
+        stack.addArrangedSubview(overviewContainer)
+        stack.addArrangedSubview(homeStartRow)
         stack.addArrangedSubview(homeActionRow)
         stack.addArrangedSubview(homeUsageCard)
 
@@ -923,6 +949,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(airPlayCard)
 
         inlineVideoContainer.isHidden = true
+        inlineVideoContainer.backgroundColor = .black
         inlineVideoContainer.clipsToBounds = true
         inlineVideoContainer.layer.cornerRadius = 20
         inlineVideoContainer.layer.cornerCurve = .continuous
@@ -933,6 +960,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoHeight.priority = .defaultLow
         videoHeight.isActive = true
         stack.insertArrangedSubview(inlineVideoContainer, at: 1)
+        homePreviewPlaceholder.text = CWL("等待启动投屏")
+        homePreviewPlaceholder.textColor = .secondaryLabel
+        homePreviewPlaceholder.font = .preferredFont(forTextStyle: .headline)
+        homePreviewPlaceholder.adjustsFontForContentSizeCategory = true
+        homePreviewPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        inlineVideoContainer.addSubview(homePreviewPlaceholder)
+        NSLayoutConstraint.activate([
+            homePreviewPlaceholder.centerXAnchor.constraint(equalTo: inlineVideoContainer.centerXAnchor),
+            homePreviewPlaceholder.centerYAnchor.constraint(equalTo: inlineVideoContainer.centerYAnchor)
+        ])
         homePreviewCaption.text = CWL("控制画面 · 可直接触控手机")
         homePreviewCaption.font = .preferredFont(forTextStyle: .footnote)
         homePreviewCaption.textColor = .secondaryLabel
@@ -972,7 +1009,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
             stack.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
             preferredWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -48),
@@ -1479,19 +1516,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         vehicleButton.configuration?.title = CWL("切换 ›")
         vehicleButton.configuration?.baseForegroundColor = .secondaryLabel
         vehicleButton.configuration?.contentInsets = .zero
-        vehicleButton.addAction(UIAction { [weak self] _ in self?.presentZeehoVehiclePicker() }, for: .touchUpInside)
+        vehicleButton.addAction(UIAction { [weak self] _ in self?.presentOutputModePicker() }, for: .touchUpInside)
         overviewCard.addArrangedSubview(overviewRow(name: CWL("车辆"), value: overviewVehicleValue, accessory: vehicleButton))
 
-        for (name, value) in [(CWL("画质"), overviewQualityValue),
-                              (CWL("仪表WiFi"), overviewWiFiValue),
-                              (CWL("仪表蓝牙"), overviewBluetoothValue)] {
+        overviewQualityValue.font = .preferredFont(forTextStyle: .subheadline)
+        overviewQualityValue.adjustsFontForContentSizeCategory = true
+        overviewQualityValue.numberOfLines = 2
+        overviewQualityValue.textAlignment = .right
+        overviewQualityValue.textColor = .secondaryLabel
+        overviewQualityValue.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        overviewCard.addArrangedSubview(overviewRow(name: CWL("画质"), value: overviewQualityValue))
+
+        for (keyLabel, value) in [(overviewWiFiKeyLabel, overviewWiFiValue),
+                                  (overviewBluetoothKeyLabel, overviewBluetoothValue)] {
+            keyLabel.font = .preferredFont(forTextStyle: .subheadline)
+            keyLabel.textColor = .secondaryLabel
+            keyLabel.adjustsFontForContentSizeCategory = true
+            keyLabel.setContentHuggingPriority(.required, for: .horizontal)
             value.font = .preferredFont(forTextStyle: .subheadline)
             value.adjustsFontForContentSizeCategory = true
             value.numberOfLines = 2
             value.textAlignment = .right
             value.textColor = .secondaryLabel
             value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            overviewCard.addArrangedSubview(overviewRow(name: name, value: value))
+            overviewCard.addArrangedSubview(overviewRow(nameLabel: keyLabel, value: value))
         }
 
         overviewAutoStartButton.configuration = .plain()
@@ -1500,7 +1548,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         overviewAutoStartButton.addAction(UIAction { [weak self] _ in self?.presentAutoStartSettings() }, for: .touchUpInside)
         overviewCard.addArrangedSubview(overviewRow(name: CWL("自动启动"), value: UILabel(), accessory: overviewAutoStartButton))
 
-        overviewCard.isHidden = true
+        overviewCard.isHidden = false
         overviewTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.refreshOverview()
         }
@@ -1514,12 +1562,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         key.textColor = .secondaryLabel
         key.adjustsFontForContentSizeCategory = true
         key.setContentHuggingPriority(.required, for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [key, value])
+        return overviewRow(nameLabel: key, value: value, accessory: accessory)
+    }
+
+    private func overviewRow(nameLabel: UILabel, value: UILabel, accessory: UIView? = nil) -> UIStackView {
+        let row = UIStackView(arrangedSubviews: [nameLabel, value])
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 12
         row.isLayoutMarginsRelativeArrangement = true
-        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 0, bottom: 10, trailing: 0)
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
         if let accessory {
             row.addArrangedSubview(accessory)
             accessory.setContentHuggingPriority(.required, for: .horizontal)
@@ -1560,12 +1612,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeHeaderRow.addArrangedSubview(homeStatusLabel)
 
         homeStartButton.configuration = .filled()
-        homeStartButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+        homeStartButton.setTitle(CWL("启动投屏"), for: .normal)
         homeStartButton.addTarget(self, action: #selector(toggleReceiver), for: .touchUpInside)
         homeStartButton.configuration?.cornerStyle = .large
         homeStartButton.configuration?.image = UIImage(systemName: "play.fill")
         homeStartButton.configuration?.imagePadding = 8
-        homeStartButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
+        homeStartButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 18, bottom: 16, trailing: 18)
+
+        homeTestButton.configuration = .tinted()
+        homeTestButton.configuration?.title = CWL("测试投屏")
+        homeTestButton.configuration?.baseForegroundColor = .systemTeal
+        homeTestButton.configuration?.cornerStyle = .large
+        homeTestButton.addTarget(self, action: #selector(startTestCasting), for: .touchUpInside)
+        homeStartRow.axis = .horizontal
+        homeStartRow.spacing = 10
+        homeStartRow.distribution = .fillEqually
+        homeStartRow.addArrangedSubview(homeStartButton)
+        homeStartRow.addArrangedSubview(homeTestButton)
 
         for (button, title, action) in [
             (homeAboutButton, CWL("关于"), #selector(showAboutFromHome)),
@@ -1595,27 +1658,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         usageTitle.font = .preferredFont(forTextStyle: .headline)
         usageTitle.adjustsFontForContentSizeCategory = true
         let selfCheck = UIButton(type: .system)
-        selfCheck.configuration = .plain()
+        selfCheck.configuration = .bordered()
         selfCheck.configuration?.title = CWL("失败自查")
-        selfCheck.configuration?.baseForegroundColor = .systemBlue
-        selfCheck.configuration?.contentInsets = .zero
+        selfCheck.configuration?.baseForegroundColor = .systemOrange
+        selfCheck.configuration?.cornerStyle = .capsule
+        selfCheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
         selfCheck.addAction(UIAction { [weak self] _ in self?.presentFailureSelfCheck() }, for: .touchUpInside)
-        let testCasting = UIButton(type: .system)
-        testCasting.configuration = .plain()
-        testCasting.configuration?.title = CWL("测试投屏")
-        testCasting.configuration?.baseForegroundColor = .systemTeal
-        testCasting.configuration?.contentInsets = .zero
-        testCasting.addAction(UIAction { [weak self] _ in self?.startTestCasting() }, for: .touchUpInside)
-        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, testCasting, selfCheck])
+        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck])
         usageHeader.axis = .horizontal
         usageHeader.alignment = .center
-        usageHeader.distribution = .equalSpacing
         homeUsageCard.addArrangedSubview(usageHeader)
 
         let steps = [
             CWL("1. 手机连接仪表 Wi-Fi（如 ZEEHO-xxxx），在「Wi-Fi 预设」里选中同名网络。"),
             CWL("2. 在「蓝牙预设」里扫描并绑定仪表蓝牙。"),
-            CWL("3. 首页「仪表WiFi」「仪表蓝牙」都显示已连接后，点「启动本机 CarPlay」。"),
+            CWL("3. 首页「仪表WiFi」「仪表蓝牙」都显示已连接后，点「启动投屏」。"),
             CWL("4. 画面在仪表显示；声音从 iPhone 或当前蓝牙音频输出播放，仪表视频通道没有声音。"),
             CWL("5. 要停止时点「停止投屏」；Wi-Fi/蓝牙未连接时不会启动，失败可在「关于」导出一键诊断。")
         ]
@@ -1631,7 +1688,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeHeaderRow.isHidden = true
         homeActionRow.isHidden = true
         homeUsageCard.isHidden = true
-        homeStartButton.isHidden = true
+        homeStartRow.isHidden = true
     }
 
     private func presentFailureSelfCheck() {
@@ -1682,43 +1739,113 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let waiting = waitingForNetwork
         homeStatusLabel.text = runningState ? CWL("投屏中") : waiting ? CWL("连接中") : CWL("未启动")
         homeStatusLabel.textColor = runningState ? .systemGreen : waiting ? .systemOrange : .secondaryLabel
-        homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动本机 CarPlay")
+        homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
         homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
+        homeTestButton.isEnabled = outputMode.zeehoProfile != nil && !runningState
+    }
+
+    private var showsUnifiedHome: Bool {
+        modeControl.selectedSegmentIndex != 2
     }
 
     private func refreshOverview() {
         guard Thread.isMainThread else { DispatchQueue.main.async { [weak self] in self?.refreshOverview() }; return }
-        guard outputMode.zeehoProfile != nil else { overviewCard.isHidden = true; return }
-        overviewCard.isHidden = false
+        guard showsUnifiedHome else { overviewContainer.isHidden = true; return }
+        overviewContainer.isHidden = false
 
-        let model = zeehoDisplayModel ?? recognizedZeehoModel ?? CWL("未知车型")
-        let size = meterSizeText ?? outputMode.zeehoProfile?.preferredSize.description ?? CWL("未知分辨率")
-        overviewVehicleValue.text = "\(model) · \(size)"
+        let localIP = ReceiverConfiguration.wifiIPv4Address()
+        let wifiConnected = localIP != nil
+        let isZeeho = outputMode.zeehoProfile != nil
 
-        let rate = selectedZeehoAE4iFrameRate.title
-        let bitrate = selectedZeehoAE4iBitrate == .auto
-            ? CWL("自动码率")
-            : "\(selectedZeehoAE4iBitrate.rawValue) Mbit/s"
-        let codec = zeehoFormatControl.selectedSegmentIndex == 1 ? "JPEG" : "H.264"
-        let profile = selectedZeehoAE4iEncodeProfile == .main ? "Main" : "Baseline"
-        overviewQualityValue.text = "\(rate) · \(bitrate) · \(codec) · \(profile)"
-
-        let ssid = WiFiPresetStore.selected()?.ssid ?? ssidField.text ?? ""
-        let wifiConnected = ReceiverConfiguration.wifiIPv4Address() != nil
-        overviewWiFiValue.text = ssid.isEmpty
-            ? CWL("未选择预设")
-            : "\(ssid) · \(wifiConnected ? CWL("已连接") : CWL("未连接"))"
-        overviewWiFiValue.textColor = wifiConnected ? .systemGreen : .systemRed
-
-        let snapshot = VehicleAutoStartManager.shared.snapshot
-        let bluetoothName = snapshot.boundBLEName ?? snapshot.boundClassicName
-        let bluetoothConnected = snapshot.bleConnected || snapshot.classicConnected
-        overviewBluetoothValue.text = (bluetoothName ?? CWL("未绑定"))
-            + (bluetoothName == nil ? "" : " · " + (bluetoothConnected ? CWL("已连接") : CWL("未连接")))
-        overviewBluetoothValue.textColor = bluetoothConnected ? .systemGreen : .systemRed
-        overviewAutoStartButton.configuration?.title = AutoStartPolicy.shared.masterEnabled ? CWL("打开") : CWL("关闭")
-        overviewAutoStartButton.configuration?.baseForegroundColor = AutoStartPolicy.shared.masterEnabled ? .systemGreen : .secondaryLabel
+        if isZeeho {
+            let model = zeehoDisplayModel ?? recognizedZeehoModel ?? CWL("未知车型")
+            let size = meterSizeText ?? outputMode.zeehoProfile?.preferredSize.description ?? CWL("未知分辨率")
+            overviewVehicleValue.text = "\(model) · \(size)"
+            let rate = selectedZeehoAE4iFrameRate.title
+            let bitrate = selectedZeehoAE4iBitrate == .auto
+                ? CWL("自动码率")
+                : "\(selectedZeehoAE4iBitrate.rawValue) Mbit/s"
+            let codec = zeehoFormatControl.selectedSegmentIndex == 1 ? "JPEG" : "H.264"
+            let profile = selectedZeehoAE4iEncodeProfile == .main ? "Main" : "Baseline"
+            overviewQualityValue.text = "\(rate) · \(bitrate) · \(codec) · \(profile)"
+            overviewWiFiKeyLabel.text = CWL("仪表WiFi")
+            overviewBluetoothKeyLabel.text = CWL("仪表蓝牙")
+            let ssid = WiFiPresetStore.selected()?.ssid ?? ssidField.text ?? ""
+            overviewWiFiValue.text = ssid.isEmpty
+                ? CWL("未选择预设")
+                : "\(ssid) · \(wifiConnected ? CWL("已连接") : CWL("未连接"))"
+            overviewWiFiValue.textColor = wifiConnected ? .systemGreen : .systemRed
+            let snapshot = VehicleAutoStartManager.shared.snapshot
+            let bluetoothName = snapshot.boundBLEName ?? snapshot.boundClassicName
+            let bluetoothConnected = snapshot.bleConnected || snapshot.classicConnected
+            overviewBluetoothValue.text = (bluetoothName ?? CWL("未绑定"))
+                + (bluetoothName == nil ? "" : " · " + (bluetoothConnected ? CWL("已连接") : CWL("未连接")))
+            overviewBluetoothValue.textColor = bluetoothConnected ? .systemGreen : .systemRed
+            overviewAutoStartButton.isEnabled = true
+            overviewAutoStartButton.configuration?.title = AutoStartPolicy.shared.masterEnabled ? CWL("打开") : CWL("关闭")
+            overviewAutoStartButton.configuration?.baseForegroundColor = AutoStartPolicy.shared.masterEnabled ? .systemGreen : .secondaryLabel
+        } else {
+            let quality = [resolutionControl.selectedTitle, frameRateControl.selectedTitle, codecControl.selectedTitle]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+            overviewQualityValue.text = quality.isEmpty ? "—" : quality
+            overviewWiFiKeyLabel.text = CWL("WiFi")
+            overviewBluetoothKeyLabel.text = CWL("蓝牙")
+            overviewWiFiValue.text = localIP.map { "\($0) · " + CWL("已连接") } ?? CWL("未连接")
+            overviewWiFiValue.textColor = wifiConnected ? .systemGreen : .systemRed
+            switch outputMode {
+            case .browser:
+                overviewVehicleValue.text = (browserURL ?? CWL("浏览器")) + " · " + CWL("局域网")
+                overviewBluetoothValue.text = "—"
+                overviewBluetoothValue.textColor = .secondaryLabel
+            case .carLife:
+                let address = carLifeAddressField.text?.isEmpty == false ? carLifeAddressField.text! : CWL("未设置地址")
+                overviewVehicleValue.text = "CarLife · \(address)"
+                overviewBluetoothValue.text = "—"
+                overviewBluetoothValue.textColor = .secondaryLabel
+            case .airPlay:
+                let device = UserDefaults.standard.string(forKey: Self.lastAirPlayDeviceKey) ?? CWL("未选择设备")
+                overviewVehicleValue.text = "AirPlay · \(device)"
+                let routes = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portName)
+                overviewBluetoothValue.text = routes.isEmpty ? "—" : routes.joined(separator: " / ")
+                overviewBluetoothValue.textColor = routes.isEmpty ? .secondaryLabel : .systemGreen
+            default:
+                overviewVehicleValue.text = outputMode.title
+                overviewBluetoothValue.text = "—"
+                overviewBluetoothValue.textColor = .secondaryLabel
+            }
+            overviewAutoStartButton.isEnabled = false
+            overviewAutoStartButton.configuration?.title = "—"
+            overviewAutoStartButton.configuration?.baseForegroundColor = .secondaryLabel
+        }
         refreshHomeHeaderAndButtons()
+    }
+
+    private func presentOutputModePicker() {
+        guard !running else {
+            alert(CWL("正在投屏"), CWL("请先停止投屏，再切换车型。"))
+            return
+        }
+        let sheet = UIAlertController(title: CWL("车型"), message: CWL("选择输出方式"), preferredStyle: .actionSheet)
+        for mode in [HeadUnitOutput.browser, .carLife, .airPlay, .zeehoAdaptive] {
+            sheet.addAction(UIAlertAction(title: mode.title, style: .default) { [weak self] _ in
+                guard let self, let index = HeadUnitOutput.menuOrder.firstIndex(of: mode) else { return }
+                self.headUnitOutput.selectedSegmentIndex = index
+                self.headUnitOutputChanged()
+                self.saveHeadUnitOutput()
+                self.refreshOverview()
+            })
+        }
+        if outputMode.zeehoProfile != nil {
+            sheet.addAction(UIAlertAction(title: CWL("极核车型…"), style: .default) { [weak self] _ in
+                self?.presentZeehoVehiclePicker()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = overviewContainer
+            popover.sourceRect = CGRect(x: 1, y: 1, width: 1, height: 1)
+        }
+        present(sheet, animated: true)
     }
 
     private func presentZeehoVehiclePicker() {
@@ -2337,7 +2464,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func refreshInlinePreview() {
         let ready = !awaitingOutputConnection || outputConnected
-        inlineVideoContainer.isHidden = !(displayedVideo && ready)
+        let home = showsUnifiedHome
+        inlineVideoContainer.isHidden = home ? false : !(displayedVideo && ready)
+        homePreviewPlaceholder.isHidden = displayedVideo && ready
         if displayedVideo { videoActions.isHidden = !ready }
     }
 
@@ -2409,15 +2538,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         secureVideoOutputPortField.placeholder = String(defaultSecurePort)
         portStatus.text = browserPortError ?? (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。"))
         let showsLocalOutput = modeControl.selectedSegmentIndex != 2
-        let isZeehoHome = outputMode.zeehoProfile != nil && showsLocalOutput
-        navigationItem.rightBarButtonItem = isZeehoHome ? nil : settingsBarButton
-        heroStack.isHidden = isZeehoHome
-        homeHeaderRow.isHidden = !isZeehoHome
-        homeStartButton.isHidden = !isZeehoHome
-        homeActionRow.isHidden = !isZeehoHome
-        homeUsageCard.isHidden = !isZeehoHome
-        overviewCard.isHidden = !isZeehoHome
-        homePreviewCaption.isHidden = !(isZeehoHome && displayedVideo)
+        let isHome = showsLocalOutput
+        title = isHome ? "" : "CarWithin"
+        navigationItem.title = title
+        navigationItem.rightBarButtonItem = isHome ? nil : settingsBarButton
+        heroStack.isHidden = isHome
+        homeHeaderRow.isHidden = !isHome
+        homeStartRow.isHidden = !isHome
+        homeActionRow.isHidden = !isHome
+        homeUsageCard.isHidden = !isHome
+        overviewContainer.isHidden = !isHome
+        homePreviewCaption.isHidden = !isHome
+        inlineVideoContainer.isHidden = !isHome && !displayedVideo
+        homePreviewPlaceholder.isHidden = displayedVideo
         zeehoCard.isHidden = true
         refreshOverview()
         if !running {
@@ -2425,19 +2558,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             updateZeehoStatus("等待启动 CarPlay · \(address)")
         }
         ninebotCardInstructions?.text = ninebotInstructions
-        ninebotCard.isHidden = !showsLocalOutput || outputMode.ninebotMode == nil
+        ninebotCard.isHidden = isHome || !showsLocalOutput || outputMode.ninebotMode == nil
         if !running { updateNinebotStatus("等待启动 CarPlay · 仪表 IP：\(activeNinebotAddressField.text ?? "")") }
-        motorcycleCard.isHidden = !showsLocalOutput || outputMode.motorcycleProfile == nil
-        cfmotoCard.isHidden = !showsLocalOutput || !outputMode.cfmoto
+        motorcycleCard.isHidden = isHome || !showsLocalOutput || outputMode.motorcycleProfile == nil
+        cfmotoCard.isHidden = isHome || !showsLocalOutput || !outputMode.cfmoto
         if !running {
             updateCfmotoStatus("等待启动 CarPlay · 仪表 IP：\(cfmotoAddressField.text?.isEmpty == false ? cfmotoAddressField.text! : "自动取网关")")
         }
-        tailingCard.isHidden = !showsLocalOutput || outputMode != .tailing
+        tailingCard.isHidden = isHome || !showsLocalOutput || outputMode != .tailing
         if !running { updateTailingStatus(CWL("等待启动 CarPlay · 仪表 IP：{1}", [String(describing: tailingAddressField.text ?? "192.168.1.1")])) }
-        carLifeCard.isHidden = !showsLocalOutput || outputMode != .carLife
-        airPlayCard.isHidden = !showsLocalOutput || outputMode != .airPlay
-        browserCard.isHidden = outputMode != .browser || !videoOutputSwitch.isOn
-        guard outputMode == .browser, videoOutputSwitch.isOn else { return }
+        carLifeCard.isHidden = isHome || !showsLocalOutput || outputMode != .carLife
+        airPlayCard.isHidden = isHome || !showsLocalOutput || outputMode != .airPlay
+        browserCard.isHidden = isHome || outputMode != .browser || !videoOutputSwitch.isOn
+        guard !isHome, outputMode == .browser, videoOutputSwitch.isOn else { return }
         refreshBrowserAddressLabels()
         secureBrowserDisclosure.configuration?.image = UIImage(systemName: httpsExpanded ? "chevron.up" : "chevron.down")
         secureBrowserDisclosure.accessibilityValue = httpsExpanded ? CWL("已展开") : CWL("已折叠")
@@ -3318,7 +3451,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         displayedVideo = false; didRequestImmediatePiP = false
         homePreviewCaption.isHidden = true
         refreshHomeHeaderAndButtons()
-        videoSurface.reset(); inlineVideoContainer.isHidden = true
+        videoSurface.reset(); inlineVideoContainer.isHidden = !showsUnifiedHome
+        homePreviewPlaceholder.isHidden = false
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
         modeControl.isEnabled = true
@@ -5559,7 +5693,7 @@ extension ReceiverViewController {
     fileprivate func headUnitPage() -> SettingsPageController {
         page(CWL("输出设置")) { [unowned self] in
             let intro: [SettingsSection] = self.outputMode.zeehoProfile == nil ? [] : [self.openingAnimationSection()]
-            return self.headUnitSections() + intro
+            return [self.modelChoiceSection()] + self.headUnitSections() + intro
         }
     }
 
@@ -6130,6 +6264,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.5.2（极核专版）"), [
+                    (CWL("问题"), CWL("浏览器/CarLife/AirPlay 仍使用旧主界面；导航栏重复 CarWithin；启动按钮占满整行；预览要出画面才显示；失败自查是普通文字按钮")),
+                    (CWL("修改"), CWL("四种输出统一新首页；删除首页导航栏，标题上移到安全区顶部；启动按钮收窄为「启动投屏」+「测试投屏」双按钮；状态卡左右收窄；失败自查改胶囊；预览启动前显示等待占位；输出设置恢复车型菜单（浏览器/CarLife/AirPlay/极核）"))
+                ]),
                 changelogSection(CWL("1.5.1（极核专版）"), [
                     (CWL("问题"), CWL("升级后仍保留旧的浏览器输出，新首页只在极核模式下出现；极核模式顶部还留着设置齿轮")),
                     (CWL("修改"), CWL("1.5.1 首次启动自动切到极核模式，新首页直接可见；极核模式隐藏右上齿轮，设置走首页底部按钮"))

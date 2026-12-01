@@ -2208,15 +2208,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return bytes > 0 ? bytes / 1_048_576 : -1
     }
 
-    /// 分辨率 → 车型。
+    /// 不再用分辨率反推车型；车型只认 HUName/HUID 或用户手动选择。
     private static func model(for sizeText: String) -> HeadUnitOutput? {
-        switch sizeText {
-        case "2048×968": return .zeehoAE4i
-        case "1024×600": return .zeehoAE4Max25
-        case "1024×484": return .zeehoAE4i
-        case "1024×480", "1024×488": return .zeehoAE2
-        default: return nil
-        }
+        nil
     }
 
     /// 仪表断开后自动“停止 + 重新启动”，省掉手动两步；连续 5 次失败就收手并给提示。
@@ -2392,15 +2386,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if name.hasPrefix("CFDL29-F200") { return CWL("极核 AE4i Pro+") }
         if name.hasPrefix("CFDL29-FE4V") { return CWL("极核 AE3 Pro") }
         if name.hasPrefix("CFDL29-FB71") { return CWL("极核 AE6") }
-        // 分辨率不能单独决定车型：只有 HUName 命中已知规则时才按尺寸归类。
-        if name.range(of: "^ZEEHO-[A-Fa-f0-9]{6}$", options: .regularExpression) != nil {
-            switch meterSizeText {
-            case "1024×488": return CWL("极核 AE4 Pro / AE5i Pro（2025）")
-            case "1024×600": return CWL("极核 AE4 MAX（2025）")
-            case "1280×675": return CWL("极核 AE8 MY25")
-            default: break
-            }
-        }
+        // 分辨率不参与车型识别；未收录的 HUName 统一按未知型号处理。
         return nil
     }
 
@@ -5017,7 +5003,7 @@ extension ReceiverViewController {
         zeehoTestGroupTimeout?.cancel(); zeehoTestGroupTimeout = nil
         zeehoTestLockedSize = size
         zeehoTestLockedHUName = huName ?? meterName
-        zeehoTestLockedModel = recognizedZeehoModel ?? Self.modelTitle(for: size)
+        zeehoTestLockedModel = recognizedZeehoModel ?? CWL("未知型号")
         zeehoTestLockedNativeNewStack = Self.nativeNewStack(huName: zeehoTestLockedHUName, size: size)
         zeehoAdaptiveSourceSize = size
         zeehoAdaptiveAutoMatched = true
@@ -5733,18 +5719,6 @@ extension ReceiverViewController {
         if size.width == 1600 || (size.width == 1024 && size.height == 484) { return false }
         return true
     }
-
-    private static func modelTitle(for size: InstrumentFrameSize) -> String {
-        switch "\(size.width)x\(size.height)" {
-        case "2048x968": return CWL("极核二代屏（AE4i Pro+）")
-        case "1600x770": return CWL("极核 AE3 Pro")
-        case "1024x600": return CWL("极核 AE4 MAX（2025）")
-        case "1024x484": return CWL("极核 AE6")
-        case "1024x480", "1024x488": return CWL("极核 AE2 / AE6 类")
-        default: return CWL("未知型号")
-        }
-    }
-
 
     /// 主页「后台保活」行的副标题：列出当前开启的保活方式。
     private func backgroundSurvivalDetail() -> String {

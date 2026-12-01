@@ -32,6 +32,8 @@ struct ReceiverConfiguration {
     var zeehoFrameRate: ZeehoFrameRate = .fps25
     /// 测试投屏：不依赖 CarPlay 画面，用生成的测试画面走完整协议，用来确认尺寸与车型。
     var zeehoTestPattern = false
+    /// 正常投屏：先推仪表端开场动画 + 说明图，CarPlay 就绪后在同一 PXC 会话切过去。
+    var zeehoIntro = false
     /// 测试投屏画面上显示的组名（第 N 组 · 新栈 H.264）；正常投屏为 nil。
     var zeehoTestLabel: String?
 

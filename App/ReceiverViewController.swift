@@ -93,7 +93,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let portStatus = StatusLabel()
     private let pictureInPictureButton = UIButton(type: .system)
     private var zeehoBleWake: ZeehoBleWake?
-    private var screenReadyRetried = false
     private let zeehoWakeStatus = UILabel()
     private let zeehoWakeAutoStart: UISwitch = {
         let toggle = UISwitch(); toggle.isOn = true; return toggle
@@ -804,7 +803,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(carLifeCard)
 
         configureConnectionCard(zeehoCard, title: "极核仪表连接", symbol: "scooter", color: .systemBlue,
-            instructions: CWL("① 先用极核官方 APP 打开仪表「投屏导航」；② 把极核官方 APP 划掉（关闭）；③ 回到 CarWithin 点“启动本机 CarPlay”。不做第 ① 步时，仪表不会开放连接端口，CarWithin 会报「连接被拒绝」——那不是 App 坏了。"), status: zeehoCardStatus,
+            instructions: CWL("先确认手机已连仪表 Wi-Fi，再点「测试投屏」看看能不能出画面。\n\n能出画面：按测试结果应用，再点「启动本机 CarPlay」，不用开官方 App。\n\n出不了画面，按 3 步操作：\n① 打开极核官方 App，进仪表「投屏导航」\n② 把官方 App 从后台划掉（不是只回桌面）\n③ 回到 CarWithin，再点「测试投屏」或「启动本机 CarPlay」\n\n不做第 ① 步，仪表不会开放连接端口（10930），会报「连接被拒绝」。"), status: zeehoCardStatus,
             onTitle: { [weak self] label in
                 self?.zeehoCardTitleLabel = label
                 self?.updateConnectionCardTitle()
@@ -1629,11 +1628,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             return
         }
-        // 仪表屏幕启动完成：只重建一次投屏，不靠定时器，也不改组合。
-        if message.contains(CWL("仪表显示就绪")) {
-            scheduleScreenReadyRestart()
-            return
-        }
         // 全系自适应：协商失败就换下一组，不自动重连也不自动换车型。
         if outputMode == .zeehoAdaptive {
             advanceZeehoAdaptiveCombo()
@@ -1697,20 +1691,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     /// 仪表断开后自动“停止 + 重新启动”，省掉手动两步；连续 5 次失败就收手并给提示。
-    private func scheduleScreenReadyRestart() {
-        guard !screenReadyRetried else { return }
-        screenReadyRetried = true
-        log(CWL("检测到仪表显示就绪，2 秒后自动重建投屏"))
-        stop()
-        statusLabel.text = CWL("仪表屏幕已就绪，正在重建投屏…")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, !self.running else { return }
-            self.restartingAutomatically = true
-            self.toggleReceiver()
-            self.restartingAutomatically = false
-        }
-    }
-
     private func scheduleAutoReconnect() {
         // 官方自带「自动重启」开关时交给它，避免两套重启互相触发。
         guard !autoRestartSwitch.isOn else { return }
@@ -2566,7 +2546,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if !restartingAutomatically {
-            screenReadyRetried = false
             networkRestartCount = 0
             if outputMode == .zeehoAdaptive, zeehoTestGroupIndex == nil {
                 zeehoAdaptiveAttemptIndex = savedZeehoAdaptiveComboIndex() ?? 0
@@ -2652,6 +2631,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
             configureDisplay(&config)
             config.zeehoTestPattern = testPatternMode
+            config.zeehoIntro = !testPatternMode && !testingCasting && config.zeehoProfile != .zeeho62
             if testPatternMode, let index = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(index) {
                 let combo = ZeehoAdaptiveCombo.allCases[index]
                 if zeehoTestPhase == .identifying {
@@ -5480,6 +5460,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.3.39（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("1.3.36 的屏幕启动候选检测在真实抓包里没有对应事件，属于无效尝试；登录页用 srcdoc iframe 会卡在「正在载入登录页面」；启动投屏到 CarPlay 就绪之间仪表是黑的")),
+                    (CWL("修改"), CWL("移除 1.3.36 的 0x20590/0x103xx 候选检测；登录页改为直接加载官方 dashboard，hook fetch/XHR 抓 encryptValue/key/hmiAddress；仪表端新增启动开场动画（dsh-video-skin boot.mp4）→ 三步说明图 → CarPlay 首帧就绪后同一 PXC 会话切换；主页卡片改为先测试投屏、失败再按三步，三步分段并删掉「不是 App 坏了」"))
+                ]),
                 changelogSection(CWL("1.3.38（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("iOS 16 上 CarPlay 启动后约 1 秒，自适应源画布匹配到仪表上报尺寸会 stop 整个 CarPlay 再重启；iOS 16 重启后收不到控制连接，后面一直等首帧。测试投屏不启动 CarPlay，所以正常")),
                     (CWL("修改"), CWL("自适应源画布只记录尺寸并让当前输出按上报尺寸缩放，不再重启 CarPlay；下次启动才用新源画布。保留 1.3.37 的 iOS 16 Bonjour 修复"))
@@ -5490,7 +5474,7 @@ extension ReceiverViewController {
                 ]),
                 changelogSection(CWL("1.3.36（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("屏幕没亮时先投屏，仪表显示应用启动后不接管旧会话；用户手动停止再启动才出画面")),
-                    (CWL("修改"), CWL("屏幕启动自动检测：收到仪表入站 0x20590 control:0，或 0x103xx 里明确的 display/screen/ready 字段时，只自动重建一次投屏；没有这些事件时正常流程完全不变，不加延时/定时重启"))
+                    (CWL("修改"), CWL("试过一版屏幕启动候选检测（0x20590 / 0x103xx display 字段），真实抓包里没有该事件；1.3.39 已移除，不再保留无效逻辑"))
                 ]),
                 changelogSection(CWL("1.3.35（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("屏幕没亮时先启动 CarPlay，仪表会握手并拉 40 FPS，但屏幕显示应用启动后不接管旧会话；必须手动停止再启动才出画面，App 无法判断屏幕是否已经亮")),
@@ -6250,8 +6234,8 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     }
 }
 
-/// 极核网页登录：复用 zeeho-3d-models 的 vehicle-info.html，登录后 hook buildVehicleInfo 取 encryptValue/key。
-final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate {
+/// 极核网页登录：直接加载官方 dashboard，hook fetch/XHR 抓 encryptValue/key/hmiAddress。
+final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     var onFinished: (() -> Void)?
     private var webView: WKWebView!
     private let statusLabel = UILabel()
@@ -6266,51 +6250,38 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
 
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "zeeho")
-        let script = """
+        let hook = """
         (function(){
-          let sent = false;
-          const b64url = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return s; };
-          const fromB64 = s => Uint8Array.from(atob(b64url(s)), c => c.charCodeAt(0));
-          const readText = (p, i) => { const n = p[i++]; const s = new TextDecoder().decode(p.slice(i, i + n)); return [s, i + n]; };
-          const readVarint = (p, i) => { let v = 0, shift = 0, b; do { b = p[i++]; v |= (b & 127) << shift; shift += 7; } while (b & 128); return [v, i]; };
-          async function decode(code) {
-            const raw = fromB64(code.slice(4));
-            const flags = raw[0];
-            let payload = raw.slice(1, raw.length - 4);
-            if (flags & 1) {
-              const stream = new Blob([payload]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-              payload = new Uint8Array(await new Response(stream).arrayBuffer());
+          const send = text => {
+            if (typeof text !== 'string' || text.length > 2000000) return;
+            if (text.indexOf('encryptValue') < 0) return;
+            try { window.webkit.messageHandlers.zeeho.postMessage({ raw: text }); } catch (e) {}
+          };
+          const originalFetch = window.fetch;
+          window.fetch = async function() {
+            const response = await originalFetch.apply(this, arguments);
+            try { response.clone().text().then(send); } catch (e) {}
+            return response;
+          };
+          const originalOpen = XMLHttpRequest.prototype.open;
+          const originalSend = XMLHttpRequest.prototype.send;
+          XMLHttpRequest.prototype.open = function() {
+            this.__cwTracked = true;
+            return originalOpen.apply(this, arguments);
+          };
+          XMLHttpRequest.prototype.send = function() {
+            if (this.__cwTracked) {
+              this.addEventListener('load', () => { try { send(this.responseText); } catch (e) {} });
             }
-            let i = 0; i++;
-            let version; [version, i] = readVarint(payload, i);
-            let model; [model, i] = readText(payload, i);
-            const bt = payload.slice(i, i + 6); i += 6;
-            const hmi = payload.slice(i, i + 6); i += 6;
-            const token = payload.slice(i, i + 64); i += 64;
-            const key = payload.slice(i, i + 32); i += 32;
-            const iv = payload.slice(i, i + 16); i += 16;
-            const b64 = arr => btoa(String.fromCharCode.apply(null, arr));
-            return { token: b64(token), key: b64(key),
-                     hmiAddress: Array.from(hmi).map(x => x.toString(16).padStart(2, '0')).join(':') };
-          }
-          const timer = setInterval(async () => {
-            if (sent) return;
-            const el = document.getElementById('masked-preview');
-            const code = ((el && el.textContent) || '').trim();
-            if (!code.startsWith('ZH1:')) return;
-            try {
-              const material = await decode(code);
-              if (material && material.token && material.key) {
-                sent = true; clearInterval(timer);
-                window.webkit.messageHandlers.zeeho.postMessage(material);
-              }
-            } catch (e) {}
-          }, 500);
+            return originalSend.apply(this, arguments);
+          };
         })();
         """
-        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(source: hook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1"
         webView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(webView)
 
@@ -6318,7 +6289,7 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
-        statusLabel.text = CWL("登录后会自动取这台车的唤醒密钥；只保存本机。")
+        statusLabel.text = CWL("登录后点进车辆页，等车辆信息加载；密钥只保存在本机。")
         view.addSubview(statusLabel)
 
         NSLayoutConstraint.activate([
@@ -6330,7 +6301,7 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        if let url = URL(string: "https://lswlc33.github.io/zeeho-3d-models/vehicle-info.html") {
+        if let url = URL(string: "https://lswlc33.github.io/zeeho-3d-models/index.html") {
             webView.load(URLRequest(url: url))
         }
     }
@@ -6341,18 +6312,69 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
 
     @objc private func close() { dismiss(animated: true) }
 
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url { webView.load(URLRequest(url: url)) }
+        return nil
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "zeeho", !didSave, let body = message.body as? [String: Any] else { return }
-        let material = (body["material"] as? [String: Any]) ?? body
-        guard let tokenText = material["token"] as? String,
-              let keyText = material["key"] as? String,
-              let token = decode(tokenText, expected: 64),
-              let key = decode(keyText, expected: 32) else {
-            statusLabel.text = CWL("取到的密钥格式不对，请重试。")
+        guard message.name == "zeeho", !didSave else { return }
+        if let body = message.body as? [String: Any], let raw = body["raw"] as? String {
+            consumeRaw(raw)
             return
         }
+        if let body = message.body as? [String: Any] {
+            let material = (body["material"] as? [String: Any]) ?? body
+            consume(dictionary: material)
+        }
+    }
+
+    private func consumeRaw(_ raw: String) {
+        var collected: [String: Any] = [:]
+        if let data = raw.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) {
+            collect(json, into: &collected)
+        }
+        for key in ["encryptValue", "key", "iv", "hmiBluetoothAddress", "hmiAddress"] {
+            if collected[key] == nil, let value = regexValue(raw, key: key) {
+                collected[key] = value
+            }
+        }
+        consume(dictionary: collected)
+    }
+
+    private func collect(_ node: Any, into values: inout [String: Any]) {
+        if let dictionary = node as? [String: Any] {
+            for (key, value) in dictionary {
+                if values[key] == nil,
+                   ["encryptValue", "key", "iv", "hmiBluetoothAddress", "hmiAddress"].contains(key) {
+                    values[key] = value
+                }
+                collect(value, into: &values)
+            }
+        } else if let array = node as? [Any] {
+            for value in array { collect(value, into: &values) }
+        }
+    }
+
+    private func regexValue(_ text: String, key: String) -> String? {
+        let pattern = "\"\(key)\"\\s*:\\s*\"([^\"]+)\""
+        guard let expression = try? NSRegularExpression(pattern: pattern),
+              let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range])
+    }
+
+    private func consume(dictionary: [String: Any]) {
+        guard !didSave,
+              let tokenText = dictionary["encryptValue"] as? String,
+              let keyText = dictionary["key"] as? String,
+              let token = decode(tokenText, expected: 64),
+              let key = decode(keyText, expected: 32) else { return }
         didSave = true
-        ZeehoWakeStore.save(token: token, key: key, hmiAddress: material["hmiAddress"] as? String)
+        let hmi = (dictionary["hmiBluetoothAddress"] as? String) ?? (dictionary["hmiAddress"] as? String)
+        ZeehoWakeStore.save(token: token, key: key, hmiAddress: hmi)
         statusLabel.text = CWL("已保存唤醒密钥。")
         onFinished?()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
@@ -6365,6 +6387,8 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
         if let data = Data(base64Encoded: clean), data.count == expected { return data }
         if clean.count == expected * 2,
            let data = ZeehoBleWake.hexData(clean), data.count == expected { return data }
+        let utf8 = Data(clean.utf8)
+        if utf8.count == expected { return utf8 }
         return nil
     }
 

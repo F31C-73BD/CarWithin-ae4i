@@ -1,6 +1,8 @@
 import CoreImage
 import Foundation
 import VideoToolbox
+import AVFoundation
+import UIKit
 
 /// Keeps encoding and the instrument's TCP frame requests off the CarPlay receive queue.
 final class ZeehoOutput {
@@ -21,7 +23,7 @@ final class ZeehoOutput {
                frameRate: ZeehoFrameRate = .fps25,
                bitrateOverride: Int? = nil, encodeProfile: ZeehoEncodeProfile = .baseline,
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
-               testPattern: Bool = false, testLabel: String? = nil,
+               testPattern: Bool = false, testLabel: String? = nil, intro: Bool = false,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, onStats: ((Double, Int) -> Void)? = nil,
                onFrameSent: (() -> Void)? = nil,
@@ -39,7 +41,7 @@ final class ZeehoOutput {
                            sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
-                           testPattern: testPattern, testLabel: testLabel,
+                           testPattern: testPattern, testLabel: testLabel, intro: intro,
                            onState: onState, onLog: onLog, onStats: onStats,
                            onFrameSent: onFrameSent,
                            requestKeyframe: requestKeyframe)
@@ -87,6 +89,10 @@ final class ZeehoOutput {
         /// 测试投屏：不依赖 CarPlay，直接用生成的测试画面推流。
         private let testPattern: Bool
         private let testLabel: String?
+        /// 启动开场动画/说明图：先推 boot.mp4 和说明画布，CarPlay 就绪后在同一会话切过去。
+        private let intro: Bool
+        private var introSource: ZeehoIntroSource?
+        private var introStartedAt = ProcessInfo.processInfo.systemUptime
         private let testCanvas = TestPatternCanvas()
         private let onStats: ((Double, Int) -> Void)?
         private let onFrameSent: (() -> Void)?
@@ -124,7 +130,7 @@ final class ZeehoOutput {
              videoMode: ZeehoVideoMode, sourceSize: InstrumentFrameSize, bitrate: Int,
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
              phone: TailingPhoneInfo, testPattern: Bool = false,
-             testLabel: String? = nil,
+             testLabel: String? = nil, intro: Bool = false,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              onStats: ((Double, Int) -> Void)?, onFrameSent: (() -> Void)?,
              requestKeyframe: @escaping () -> Void) {
@@ -139,7 +145,8 @@ final class ZeehoOutput {
             self.onFrameSent = onFrameSent
             self.testPattern = testPattern
             self.testLabel = testLabel
-            self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay && !testPattern
+            self.intro = intro
+            self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay && !testPattern && !intro
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                 profile: profile, phone: phone, log: onLog)
             self.onState = onState
@@ -170,7 +177,13 @@ final class ZeehoOutput {
                 do {
                     let size = try connection.start()
                     guard active else { return }
-                    report("仪表已连接 · \(size)，等待 CarPlay 画面…")
+                    if intro && !testPattern {
+                        introStartedAt = ProcessInfo.processInfo.systemUptime
+                        queue.sync { introSource = ZeehoIntroSource(size: size) }
+                        report("仪表已连接 · \(size)，播放开场动画…")
+                    } else {
+                        report("仪表已连接 · \(size)，等待 CarPlay 画面…")
+                    }
                     if isRelaying, sourceSize != size {
                         lock.withLock { usesRelay = false }
                         onLog("直传尺寸 \(sourceSize) 与仪表 \(size) 不同，本次改用兼容转码")
@@ -186,7 +199,15 @@ final class ZeehoOutput {
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         while active {
                             try connection.checkHealth()
-                            let ready = testPattern || queue.sync { latest != nil }
+                            let elapsed = ProcessInfo.processInfo.systemUptime - introStartedAt
+                            let state = queue.sync { () -> (Bool, Bool) in
+                                let carPlayReady = latest != nil
+                                let introActive = introSource.map {
+                                    !$0.canUseCarPlay(hasCarPlay: carPlayReady, elapsed: elapsed)
+                                } ?? false
+                                return (carPlayReady, introActive)
+                            }
+                            let ready = testPattern || state.0 || state.1
                             if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
@@ -199,6 +220,10 @@ final class ZeehoOutput {
                                     guard let frame = testCanvas.render(width: size.width, height: size.height,
                                                                         fps: frameRate.rawValue,
                                                                         label: testLabel) else { return nil }
+                                    return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                }
+                                if state.1, let introSource,
+                                   let frame = introSource.frame(elapsed: elapsed) {
                                     return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                                 }
                                 guard let image = latest else { return nil }
@@ -546,5 +571,137 @@ final class ZeehoOutput {
             latest = nil
             relayCondition.lock(); relayBuffer.reset(); relayCondition.broadcast(); relayCondition.unlock()
         }
+    }
+}
+
+/// 仪表端开场动画（dsh-video-skin boot.mp4）+ 说明画布。
+/// 只在 PXC 连接建立后播放；动画 8 秒，然后停说明图，CarPlay 首帧就绪后再切走。
+final class ZeehoIntroSource {
+    private let size: InstrumentFrameSize
+    private let duration: Double
+    private let reader: AVAssetReader?
+    private let output: AVAssetReaderTrackOutput?
+    private var current: CVPixelBuffer?
+    private var currentPTS: Double = -1
+    private var ended = false
+    private let instruction: CVPixelBuffer?
+
+    init?(size: InstrumentFrameSize) {
+        guard let data = NSDataAsset(name: "ZeehoBoot")?.data else { return nil }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("carwithin-zeeho-boot-\(UUID().uuidString).mp4")
+        do { try data.write(to: url) } catch { return nil }
+        let asset = AVAsset(url: url)
+        guard let track = asset.tracks(withMediaType: .video).first else { return nil }
+        let reader = try? AVAssetReader(asset: asset)
+        let settings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        output.alwaysCopiesSampleData = false
+        guard let reader, reader.canAdd(output) else { return nil }
+        do { try reader.add(output) } catch { return nil }
+        reader.startReading()
+        self.size = size
+        self.duration = CMTimeGetSeconds(asset.duration)
+        self.reader = reader
+        self.output = output
+        self.instruction = Self.makeInstruction(size: size)
+    }
+
+    deinit { reader?.cancelReading() }
+
+    /// 动画 + 至少 2 秒说明图之后，且 CarPlay 已有帧，才允许切走。
+    func canUseCarPlay(hasCarPlay: Bool, elapsed: Double) -> Bool {
+        hasCarPlay && elapsed >= duration + 2.0
+    }
+
+    func frame(elapsed: Double) -> CVPixelBuffer? {
+        guard elapsed < duration else { return instruction }
+        advance(to: elapsed)
+        return current ?? instruction
+    }
+
+    private func advance(to elapsed: Double) {
+        guard !ended, let reader, reader.status == .reading, let output else { return }
+        while currentPTS < elapsed {
+            guard let sample = output.copyNextSampleBuffer() else {
+                ended = true
+                return
+            }
+            let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
+            if let buffer = CMSampleBufferGetImageBuffer(sample) {
+                current = unsafeBitCast(buffer, to: CVPixelBuffer.self)
+                currentPTS = pts
+            }
+            if pts >= elapsed { return }
+        }
+    }
+
+    private static func makeInstruction(size: InstrumentFrameSize) -> CVPixelBuffer? {
+        let width = CGFloat(size.width), height = CGFloat(size.height)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
+        let image = renderer.image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor(red: 0.035, green: 0.055, blue: 0.10, alpha: 1).cgColor)
+            cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            let titleSize = max(22, height * 0.085)
+            let bodySize = max(15, height * 0.047)
+            let smallSize = max(12, height * 0.032)
+            let title: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: titleSize, weight: .bold),
+                .foregroundColor: UIColor.white
+            ]
+            let body: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: bodySize, weight: .medium),
+                .foregroundColor: UIColor(white: 0.92, alpha: 1)
+            ]
+            let small: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: smallSize),
+                .foregroundColor: UIColor(white: 0.62, alpha: 1)
+            ]
+            let left = width * 0.07
+            var y = height * 0.12
+            ("CarPlay 正在启动" as NSString).draw(at: CGPoint(x: left, y: y), withAttributes: title)
+            y += titleSize * 1.8
+            ("如果一直停在这里：" as NSString).draw(at: CGPoint(x: left, y: y), withAttributes: body)
+            y += bodySize * 1.8
+            let steps = [
+                "① 官方 App 打开仪表「投屏导航」",
+                "② 把官方 App 从后台划掉",
+                "③ 回 CarWithin，重新启动投屏"
+            ]
+            for step in steps {
+                (step as NSString).draw(at: CGPoint(x: left, y: y), withAttributes: body)
+                y += bodySize * 1.75
+            }
+            y += bodySize * 0.4
+            ("仪表没打开过「投屏导航」时，不会开放连接端口。" as NSString)
+                .draw(at: CGPoint(x: left, y: y), withAttributes: small)
+        }
+        guard let cgImage = image.cgImage else { return nil }
+        return pixelBuffer(from: cgImage, width: size.width, height: size.height)
+    }
+
+    private static func pixelBuffer(from image: CGImage, width: Int, height: Int) -> CVPixelBuffer? {
+        let attributes: [String: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
+        ]
+        var buffer: CVPixelBuffer?
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                                  attributes as CFDictionary, &buffer) == kCVReturnSuccess,
+              let buffer else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer),
+                                      width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                          | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return buffer
     }
 }

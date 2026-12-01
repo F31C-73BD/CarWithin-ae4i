@@ -378,6 +378,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var instrumentAutoStartProbing = false
     private var instrumentAutoStartSuppressed: String?
     private var instrumentAutoStartGeneration = UUID()
+    private var pendingAutoStartReason: String?
+    private var autoStartBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     /// 春风 5 寸 / 6.2 寸共用地址与端口，只有画面规格不同。
     private var cfmotoProfile: CfmotoProfile? {
@@ -1137,6 +1139,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
+        AutoStartCoordinator.shared.attach(
+            onStart: { [weak self] reason in self?.handleAutoStart(reason: reason) },
+            onStop: { [weak self] reason in self?.handleAutoStop(reason: reason) })
         loadWiFiPassword()
         modeChanged()
         #if targetEnvironment(macCatalyst)
@@ -2551,6 +2556,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log(CWL("请通过 Documents/IdentityImport 导入 certificate.p7b、leaf.cer 和 private.x963。错误：{1}", [String(describing: error.localizedDescription)]))
             if importing { saveIdentityImportResult("failure: \(error.localizedDescription)") }
         }
+        if identity != nil, let reason = pendingAutoStartReason {
+            pendingAutoStartReason = nil
+            handleAutoStart(reason: reason)
+        }
     }
     private func saveIdentityImportResult(_ result: String) {
         guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
@@ -2561,8 +2570,64 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log(CWL("无法保存身份导入结果：{1}", [String(describing: error.localizedDescription)]))
         }
     }
+
+    private func handleAutoStart(reason: String) {
+        guard !running, !waitingForNetwork, !stoppingGracefully else {
+            log(CWL("自动启动（{1}）：已在运行或正在连接，忽略", [reason]))
+            return
+        }
+        guard identity != nil else {
+            pendingAutoStartReason = reason
+            log(CWL("自动启动（{1}）：等待 MFi 身份", [reason]))
+            return
+        }
+        // BLE 自动启动时如果已配好唤醒密钥，先解锁 10930，否则 CarPlay 会因端口没开而失败。
+        if reason.localizedCaseInsensitiveContains("BLE"),
+           ZeehoWakeStore.load() != nil, zeehoWakeAutoStart.isOn {
+            log(CWL("自动启动（{1}）：先 BLE 解锁 10930", [reason]))
+            beginAutoStartBackgroundTask()
+            startZeehoBleWake()
+            return
+        }
+        log(CWL("自动启动 CarPlay：{1}", [reason]))
+        beginAutoStartBackgroundTask()
+        toggleReceiver()
+    }
+
+    private func handleAutoStop(reason: String) {
+        AutoStartCoordinator.shared.recordManualStop()
+        guard running || waitingForNetwork else {
+            log(CWL("自动停止（{1}）：当前没有会话", [reason]))
+            return
+        }
+        log(CWL("自动停止 CarPlay：{1}", [reason]))
+        stop()
+    }
+
+    private func beginAutoStartBackgroundTask() {
+        guard autoStartBackgroundTask == .invalid else { return }
+        autoStartBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "CarWithin.AutoStart") { [weak self] in
+            self?.endAutoStartBackgroundTask()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            self?.endAutoStartBackgroundTask()
+        }
+    }
+
+    private func endAutoStartBackgroundTask() {
+        guard autoStartBackgroundTask != .invalid else { return }
+        let task = autoStartBackgroundTask
+        autoStartBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
     @objc private func toggleReceiver() {
-        if running || waitingForNetwork { autoStartSuppressed = true; stop(); return }
+        if running || waitingForNetwork {
+            AutoStartCoordinator.shared.recordManualStop()
+            autoStartSuppressed = true
+            stop()
+            return
+        }
         // 组合测试的组间空档里用户点了启动：这是想停下测试，不是要起一个正常会话。
         if zeehoTestRunning, zeehoTestGroupIndex == nil {
             cancelZeehoComboTest()
@@ -2654,7 +2719,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
             configureDisplay(&config)
             config.zeehoTestPattern = testPatternMode
-            config.zeehoIntro = !testPatternMode && !testingCasting && config.zeehoProfile != .zeeho62
+            config.zeehoIntro = !testPatternMode && !testingCasting
+                && (OpeningAnimationSettings.everyStart || !OpeningAnimationSettings.hasStartedThisLaunch)
             if testPatternMode, let index = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(index) {
                 let combo = ZeehoAdaptiveCombo.allCases[index]
                 if zeehoTestPhase == .identifying {
@@ -3773,6 +3839,12 @@ extension ReceiverViewController {
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray), detail: { CWL("车型选择") }) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("后台保活"), icon: ("bolt.shield.fill", .systemOrange), detail: { [unowned self] in self.backgroundSurvivalDetail() }) { [unowned self] in self.backgroundPage() })
             connection.append(.page(CWL("极核 BLE 唤醒"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
+            connection.append(.action(CWL("自动启动"), icon: ("antenna.radiowaves.left.and.right", .systemGreen),
+                detail: { VehicleAutoStartManager.shared.snapshot.enabled ? CWL("已开启") : CWL("未开启") }) { [unowned self] in
+                let controller = UINavigationController(rootViewController: VehicleAutoStartSettingsController())
+                (self.settingsNavigation ?? self).present(controller, animated: true)
+            })
+            connection.append(.page(CWL("把件按键"), icon: ("dpad.fill", .systemPurple), detail: { CWL("上下/确认/返回/*") }) { ZeehoKeySettingsController() })
             connection.append(.page(CWL("屏幕启动诊断"), icon: ("waveform.path.ecg", .systemRed)) { [unowned self] in self.zeehoScreenProbePage() })
             connection.append(.action(CWL("测试投屏"), icon: ("play.rectangle.fill", .systemTeal), detail: { [unowned self] in self.lastTestSummary() }) { [unowned self] in self.startTestCasting() })
             if outputMode == .browser {
@@ -4985,8 +5057,19 @@ extension ReceiverViewController {
 
     fileprivate func headUnitPage() -> SettingsPageController {
         page(CWL("输出设置")) { [unowned self] in
-            [self.modelChoiceSection()] + self.headUnitSections()
+            let intro: [SettingsSection] = self.outputMode.zeehoProfile == nil ? [] : [self.openingAnimationSection()]
+            return [self.modelChoiceSection()] + self.headUnitSections() + intro
         }
+    }
+
+    /// 开场动画放在「输出设置」里，不再单开一级菜单。
+    private func openingAnimationSection() -> SettingsSection {
+        SettingsSection([
+            .page(CWL("开场动画"), icon: ("film.fill", .systemPink),
+                  detail: { OpeningAnimationSettings.everyStart ? CWL("开启（每次都播）") : CWL("关闭（仅 App 首次）") }) {
+                OpeningAnimationSettingsController()
+            }
+        ])
     }
 
     /// 输出设置页原有内容，按当前车型给出分区。
@@ -5467,7 +5550,7 @@ extension ReceiverViewController {
     fileprivate func aboutPage() -> SettingsPageController {
         page(CWL("关于")) { [unowned self] in
             [
-                SettingsSection(footer: CWL("在作者基础上，新增极核全系自适应/测试投屏（识别尺寸/车型、3 轮稳定测试、一键应用）、BLE 唤醒（实验）、屏幕启动诊断/抓包、启动动画与三步说明图；优化断线自动重连、投屏新/旧栈与尺寸/帧率/码率匹配，并修复 iOS 16 CarPlay 兼容和登录页直连。"), [
+                SettingsSection(footer: CWL("在作者基础上，新增极核全系自适应/测试投屏（识别尺寸/车型、3 轮稳定测试、一键应用）、BLE 唤醒（实验）、把件按键控制、车机蓝牙自启动、屏幕启动诊断/抓包、启动动画与三步说明图；优化断线自动重连、后台保活、投屏新/旧栈与尺寸/帧率/码率匹配，并修复 iOS 16 CarPlay 兼容和登录页直连。"), [
                     .view(self.aboutIdentityCard())
                 ]),
                 SettingsSection(CWL("本分支"), [
@@ -5485,6 +5568,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.4.01（基于作者 v1.0.6）"), [
+                    (CWL("问题"), CWL("极核把件 0x10350 只记录不生效；后台保活的音频恢复在主线程且缺中断桥；自动启动只有前台 PXC 探测，车机蓝牙连上不会后台拉起")),
+                    (CWL("修改"), CWL("新增把件按键解析与手势状态机（上下长按连发、SET/BACK、* 短按/双击/长按、系统键回声抑制），走现有 HID 注入；开场动画补到旧栈并播放 boot.mp4 的 AAC 声音，新增「开启（每次启动投屏都播）/关闭（每次重开 App 首次投屏播一次）」菜单；登录页改回 vehicle-info.html，提供 Safari 登录 + 粘贴 ZH1 兜底；后台保活改为串行队列 + 1 秒看门狗 + 中断前后台桥 + 路由/媒体重置恢复；新增车机 BLE 状态恢复、经典蓝牙音频路由兜底、15 秒冷却/手动停止 20 秒抑制和 carwithin://start|stop"))
+                ]),
                 changelogSection(CWL("1.3.39（基于作者 v1.0.6）"), [
                     (CWL("问题"), CWL("1.3.36 的屏幕启动候选检测在真实抓包里没有对应事件，属于无效尝试；登录页用 srcdoc iframe 会卡在「正在载入登录页面」；启动投屏到 CarPlay 就绪之间仪表是黑的")),
                     (CWL("修改"), CWL("移除 1.3.36 的 0x20590/0x103xx 候选检测；登录页改为直接加载官方 dashboard，hook fetch/XHR 抓 encryptValue/key/hmiAddress；仪表端新增启动开场动画（dsh-video-skin boot.mp4）→ 三步说明图 → CarPlay 首帧就绪后同一 PXC 会话切换；主页卡片改为先测试投屏、失败再按三步，三步分段并删掉「不是 App 坏了」"))
@@ -6282,6 +6369,10 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
         view.backgroundColor = .systemBackground
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: CWL("关闭"), style: .plain,
                                                             target: self, action: #selector(close))
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(title: CWL("Safari"), style: .plain, target: self, action: #selector(openInSafari)),
+            UIBarButtonItem(title: CWL("粘贴 ZH1"), style: .plain, target: self, action: #selector(pasteZH1))
+        ]
 
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "zeeho")
@@ -6312,7 +6403,39 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
           };
         })();
         """
-        config.userContentController.addUserScript(WKUserScript(source: hook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(source: hook, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        let decoder = #"""
+        (function(){
+          const b64url = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return s; };
+          const fromB64 = s => Uint8Array.from(atob(b64url(s)), c => c.charCodeAt(0));
+          const readText = (p, i) => { const n = p[i++]; const s = new TextDecoder().decode(p.slice(i, i + n)); return [s, i + n]; };
+          const readVarint = (p, i) => { let v = 0, shift = 0, b; do { b = p[i++]; v |= (b & 127) << shift; shift += 7; } while (b & 128); return [v, i]; };
+          async function decode(code) {
+            if (typeof code !== 'string' || !code.startsWith('ZH1:')) throw new Error('不是 ZH1 码');
+            const raw = fromB64(code.slice(4));
+            const flags = raw[0];
+            let payload = raw.slice(1, raw.length - 4);
+            if (flags & 1) {
+              if (typeof DecompressionStream === 'undefined') throw new Error('当前系统不支持解压');
+              const stream = new Blob([payload]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+              payload = new Uint8Array(await new Response(stream).arrayBuffer());
+            }
+            let i = 0; i++;
+            let version; [version, i] = readVarint(payload, i);
+            let model; [model, i] = readText(payload, i);
+            const bt = payload.slice(i, i + 6); i += 6;
+            const hmi = payload.slice(i, i + 6); i += 6;
+            const token = payload.slice(i, i + 64); i += 64;
+            const key = payload.slice(i, i + 32); i += 32;
+            const iv = payload.slice(i, i + 16); i += 16;
+            const b64 = arr => btoa(String.fromCharCode.apply(null, arr));
+            return { token: b64(token), key: b64(key),
+                     hmiAddress: Array.from(hmi).map(x => x.toString(16).padStart(2, '0')).join(':') };
+          }
+          window.__cwDecodeZH1 = decode;
+        })();
+        """#
+        config.userContentController.addUserScript(WKUserScript(source: decoder, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -6324,7 +6447,7 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
-        statusLabel.text = CWL("登录后点进车辆页，等车辆信息加载；密钥只保存在本机。")
+        statusLabel.text = CWL("登录后选择车辆 → 复制信息；页面卡住时点右上角 Safari 登录，再回来粘贴 ZH1。密钥只保存在本机。")
         view.addSubview(statusLabel)
 
         NSLayoutConstraint.activate([
@@ -6336,7 +6459,7 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        if let url = URL(string: "https://lswlc33.github.io/zeeho-3d-models/index.html") {
+        if let url = URL(string: "https://lswlc33.github.io/zeeho-3d-models/vehicle-info.html") {
             webView.load(URLRequest(url: url))
         }
     }
@@ -6346,6 +6469,45 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
     }
 
     @objc private func close() { dismiss(animated: true) }
+
+    @objc private func openInSafari() {
+        guard let url = URL(string: "https://lswlc33.github.io/zeeho-3d-models/vehicle-info.html") else { return }
+        UIApplication.shared.open(url)
+    }
+
+    @objc private func pasteZH1() {
+        let alert = UIAlertController(title: CWL("粘贴 ZH1 码"),
+                                      message: CWL("在 Safari 登录后选择车辆、复制信息，把以 ZH1: 开头的整段粘贴到这里。"),
+                                      preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "ZH1:..."
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("导入"), style: .default) { [weak self, weak alert] _ in
+            let code = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            self?.decodePasted(code)
+        })
+        present(alert, animated: true)
+    }
+
+    private func decodePasted(_ code: String) {
+        guard code.hasPrefix("ZH1:") else {
+            statusLabel.text = CWL("粘贴内容不是 ZH1 码。")
+            return
+        }
+        guard let data = try? JSONEncoder().encode(code),
+              let literal = String(data: data, encoding: .utf8) else { return }
+        let js = "window.__cwDecodeZH1(\(literal)).then(m => window.webkit.messageHandlers.zeeho.postMessage({material:m})).catch(e => window.webkit.messageHandlers.zeeho.postMessage({error:String(e)}))"
+        webView.evaluateJavaScript(js) { [weak self] _, error in
+            if let error {
+                self?.statusLabel.text = CWL("页面还没准备好：") + error.localizedDescription
+            } else {
+                self?.statusLabel.text = CWL("正在解析 ZH1…")
+            }
+        }
+    }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -6360,6 +6522,10 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
             return
         }
         if let body = message.body as? [String: Any] {
+            if let error = body["error"] as? String {
+                statusLabel.text = CWL("ZH1 解析失败：") + error
+                return
+            }
             let material = (body["material"] as? [String: Any]) ?? body
             consume(dictionary: material)
         }

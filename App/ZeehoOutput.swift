@@ -27,6 +27,7 @@ final class ZeehoOutput {
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, onStats: ((Double, Int) -> Void)? = nil,
                onFrameSent: (() -> Void)? = nil,
+               onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
         stop()
         // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
@@ -43,7 +44,7 @@ final class ZeehoOutput {
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
                            testPattern: testPattern, testLabel: testLabel, intro: intro,
                            onState: onState, onLog: onLog, onStats: onStats,
-                           onFrameSent: onFrameSent,
+                           onFrameSent: onFrameSent, onKeyEvent: onKeyEvent,
                            requestKeyframe: requestKeyframe)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
@@ -96,6 +97,7 @@ final class ZeehoOutput {
         private let testCanvas = TestPatternCanvas()
         private let onStats: ((Double, Int) -> Void)?
         private let onFrameSent: (() -> Void)?
+        private let onKeyEvent: ((ZeehoKeyEvent) -> Void)?
         private var usesRelay: Bool
         private var isRelaying: Bool { lock.withLock { usesRelay } }
         private let relayCondition = NSCondition()
@@ -133,6 +135,7 @@ final class ZeehoOutput {
              testLabel: String? = nil, intro: Bool = false,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              onStats: ((Double, Int) -> Void)?, onFrameSent: (() -> Void)?,
+             onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
              requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.frameRate = frameRate
@@ -143,12 +146,13 @@ final class ZeehoOutput {
             self.encodeProfileName = encodeProfileName
             self.onStats = onStats
             self.onFrameSent = onFrameSent
+            self.onKeyEvent = onKeyEvent
             self.testPattern = testPattern
             self.testLabel = testLabel
             self.intro = intro
             self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay && !testPattern && !intro
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
-                profile: profile, phone: phone, log: onLog)
+                profile: profile, phone: phone, onKeyEvent: onKeyEvent, log: onLog)
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
@@ -180,6 +184,7 @@ final class ZeehoOutput {
                     if intro && !testPattern {
                         introStartedAt = ProcessInfo.processInfo.systemUptime
                         queue.sync { introSource = ZeehoIntroSource(size: size) }
+                        introSource?.startAudio()
                         report("仪表已连接 · \(size)，播放开场动画…")
                     } else {
                         report("仪表已连接 · \(size)，等待 CarPlay 画面…")
@@ -569,6 +574,8 @@ final class ZeehoOutput {
             encoder?.invalidate()
             encoder = nil
             latest = nil
+            introSource?.stopAudio()
+            introSource = nil
             relayCondition.lock(); relayBuffer.reset(); relayCondition.broadcast(); relayCondition.unlock()
         }
     }
@@ -581,6 +588,8 @@ final class ZeehoIntroSource {
     private let duration: Double
     private let reader: AVAssetReader?
     private let output: AVAssetReaderTrackOutput?
+    private let url: URL
+    private var audioPlayer: AVPlayer?
     private var current: CVPixelBuffer?
     private var currentPTS: Double = -1
     private var ended = false
@@ -591,6 +600,7 @@ final class ZeehoIntroSource {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("carwithin-zeeho-boot-\(UUID().uuidString).mp4")
         do { try data.write(to: url) } catch { return nil }
+        self.url = url
         let asset = AVAsset(url: url)
         guard let track = asset.tracks(withMediaType: .video).first else { return nil }
         let reader = try? AVAssetReader(asset: asset)
@@ -610,7 +620,34 @@ final class ZeehoIntroSource {
         self.instruction = Self.makeInstruction(size: size)
     }
 
-    deinit { reader?.cancelReading() }
+    deinit {
+        stopAudio()
+        reader?.cancelReading()
+    }
+
+    /// 开场动画的声音：8 秒 AAC 音轨，走手机/当前音频路由；结束或切 CarPlay 时停止。
+    func startAudio() {
+        stopAudio()
+        OpeningAnimationSettings.markStarted()
+        do {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback && session.category != .playAndRecord {
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
+            try session.setActive(true)
+        } catch {
+            // 音频路由失败不阻断动画；画面继续。
+        }
+        let player = AVPlayer(url: url)
+        player.volume = 1
+        player.play()
+        audioPlayer = player
+    }
+
+    func stopAudio() {
+        audioPlayer?.pause()
+        audioPlayer = nil
+    }
 
     /// 动画 + 至少 2 秒说明图之后，且 CarPlay 已有帧，才允许切走。
     func canUseCarPlay(hasCarPlay: Bool, elapsed: Double) -> Bool {

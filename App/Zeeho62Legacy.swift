@@ -27,13 +27,13 @@ enum Zeeho62Legacy {
         deinit { stop() }
 
         func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, testPattern: Bool = false,
-                   testLabel: String? = nil,
+                   testLabel: String? = nil, intro: Bool = false,
                    onState: @escaping (String) -> Void,
                    onLog: @escaping (String) -> Void, onFrameSent: (() -> Void)? = nil,
                    requestKeyframe: @escaping () -> Void) {
             stop()
             let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress, phone: phone,
-                               testPattern: testPattern, testLabel: testLabel,
+                               testPattern: testPattern, testLabel: testLabel, intro: intro,
                                onState: onState, onLog: onLog, onFrameSent: onFrameSent,
                                requestKeyframe: requestKeyframe)
             session = next
@@ -76,6 +76,9 @@ enum Zeeho62Legacy {
             /// 测试投屏：不依赖 CarPlay 画面，直接用生成的测试画面。
             private let testPattern: Bool
             private let testLabel: String?
+            private let intro: Bool
+            private var introSource: ZeehoIntroSource?
+            private var introStartedAt = ProcessInfo.processInfo.systemUptime
             private let testCanvas = TestPatternCanvas()
             private let onFrameSent: (() -> Void)?
             private var bmsOverlay: CIImage?
@@ -99,13 +102,14 @@ enum Zeeho62Legacy {
             private var status = ""
 
             init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
-                 testPattern: Bool = false, testLabel: String? = nil,
+                 testPattern: Bool = false, testLabel: String? = nil, intro: Bool = false,
                  onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                  onFrameSent: (() -> Void)? = nil,
                  requestKeyframe: @escaping () -> Void) {
                 self.queue = queue
                 self.testPattern = testPattern
                 self.testLabel = testLabel
+                self.intro = intro
                 self.onFrameSent = onFrameSent
                 self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                     profile: .zeeho62, phone: phone, log: onLog)
@@ -120,12 +124,29 @@ enum Zeeho62Legacy {
                     do {
                         try connection.start()
                         guard active else { return }
-                        report("仪表已连接，等待 CarPlay 画面…")
+                        if intro {
+                            introStartedAt = ProcessInfo.processInfo.systemUptime
+                            introSource = ZeehoIntroSource(size: InstrumentFrameSize(
+                                width: connection.outputDimensions.width,
+                                height: connection.outputDimensions.height))
+                            introSource?.startAudio()
+                            report("仪表已连接，播放开场动画…")
+                        } else {
+                            report("仪表已连接，等待 CarPlay 画面…")
+                        }
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         while active {
                             try connection.checkHealth()
-                            let ready = testPattern || queue.sync { latest != nil }
+                            let elapsed = ProcessInfo.processInfo.systemUptime - introStartedAt
+                            let state = queue.sync { () -> (Bool, Bool) in
+                                let carPlayReady = latest != nil
+                                let introActive = introSource.map {
+                                    !$0.canUseCarPlay(hasCarPlay: carPlayReady, elapsed: elapsed)
+                                } ?? false
+                                return (carPlayReady, introActive)
+                            }
+                            let ready = testPattern || state.0 || state.1
                             if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
@@ -139,6 +160,10 @@ enum Zeeho62Legacy {
                                                                         height: connection.outputDimensions.height,
                                                                         fps: ZeehoOutput.fps,
                                                                         label: testLabel) else { return nil }
+                                    return encode(frame, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                }
+                                if state.1, let introSource,
+                                   let frame = introSource.frame(elapsed: elapsed) {
                                     return encode(frame, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                                 }
                                 guard let image = latest else { return nil }
@@ -338,6 +363,8 @@ enum Zeeho62Legacy {
                 encoder?.invalidate()
                 encoder = nil
                 latest = nil
+                introSource?.stopAudio()
+                introSource = nil
             }
         }
     }

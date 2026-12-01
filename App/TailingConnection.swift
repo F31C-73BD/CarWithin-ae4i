@@ -34,6 +34,7 @@ final class TailingConnection: @unchecked Sendable {
     private let phone: TailingPhoneInfo
     private let ports: TailingPorts
     private let identityProvider: () throws -> TailingIdentity
+    private let onKeyEvent: ((ZeehoKeyEvent) -> Void)?
     private let log: (String) -> Void
     private let condition = NSCondition()
     private var resources: [TailingSocket] = []
@@ -60,9 +61,10 @@ final class TailingConnection: @unchecked Sendable {
 
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
+         onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
          log: @escaping (String) -> Void) {
         self.localIP = localIP; self.targetIP = targetIP; self.profile = profile; self.phone = phone
-        self.ports = ports; self.identityProvider = identityProvider; self.log = log
+        self.ports = ports; self.identityProvider = identityProvider; self.onKeyEvent = onKeyEvent; self.log = log
     }
 
     @discardableResult
@@ -318,7 +320,19 @@ final class TailingConnection: @unchecked Sendable {
             case 0x10690 where isZeeho, 0x10780 where isZeeho:
                 // 极核上报 FTP 速率和运行日志，投屏会话只确认收到。
                 break
-            case 0x10350 where isZeeho, 0x103b0 where isZeeho, 0x103a0 where isZeeho,
+            case 0x10350 where isZeeho:
+                if let event = TailingProtocol.buttonEvent(request.payload) {
+                    log("极核把件 code=0x\(String(format: "%04X", event.code)) type=\(event.type)")
+                    onKeyEvent?(.pxcButton(code: event.code, type: event.type))
+                } else {
+                    logInput("极核把件(无法解析)", request.payload)
+                }
+                break
+            case 0x10490 where isZeeho:
+                log("极核切回前台 0x10490")
+                onKeyEvent?(.switchFront)
+                break
+            case 0x103b0 where isZeeho, 0x103a0 where isZeeho,
                  0x10470 where isZeeho, 0x104a0 where isZeeho:
                 // AE6 等新表会发这些通知（如 0x10350 {"code":..,"type":..}）：记日志 + 空 ack，不中断会话。
                 logInput(String(format: "会话控制 0x%08x", request.command), request.payload)
@@ -547,8 +561,11 @@ final class TailingConnection: @unchecked Sendable {
             case 0x60:
                 response = 0x61; payload = try TailingProtocol.json(["supportFunction": 0])
             case 0x20:
-                // 仪表屏触摸/按键事件：当前只记录原始载荷，拿到真实帧后再决定转发方式。
-                logInput("反控触摸 0x20", request.payload)
+                // 仪表屏按键（0x0412 主页 / 0x0414 返回）：解析后注入 CarPlay HID。
+                if let key = TailingProtocol.screenKeyValue(request.payload) {
+                    onKeyEvent?(.systemKey(keyValue: key))
+                }
+                logInput("媒体按键 0x20", request.payload)
                 continue
             default:
                 response = 0x7f02

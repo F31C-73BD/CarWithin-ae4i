@@ -113,6 +113,34 @@ enum TailingProtocol {
         }
         return object
     }
+
+    struct ButtonEvent: Equatable {
+        let code: Int
+        let type: Int
+    }
+
+    /// 0x10350 的 {"code":..,"type":..}；type=0 是松开，1/2 是按下。
+    static func buttonEvent(_ data: Data) -> ButtonEvent? {
+        guard let object = try? object(data),
+              let code = number(object["code"]),
+              let type = number(object["type"]) else { return nil }
+        return ButtonEvent(code: code, type: type)
+    }
+
+    /// 0x20 媒体屏按键帧：第 0 字节是事件类型，第 8 字节是 0x0412/0x0414。
+    static func screenKeyValue(_ data: Data) -> Int16? {
+        guard data.count >= 10 else { return nil }
+        let value = data.uint16LE(8)
+        guard value != 0 else { return nil }
+        return Int16(bitPattern: value)
+    }
+
+    private static func number(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber else { return nil }
+        // JSON 的 true/false 也会桥接成 NSNumber，用 objCType 排除。
+        guard String(cString: number.objCType) != "c" else { return nil }
+        return number.intValue
+    }
 }
 
 extension Data {

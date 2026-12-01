@@ -52,12 +52,15 @@ final class NativeReceiver {
     private var touchSlots = TouchSlots(count: CarPlayInfo.touchContacts)
     private var displaySize: (width: Int, height: Int)?
     private var nightMode: Bool?
+    private let firstFrameLock = NSLock()
+    private var loggedFirstCarPlayFrame = false
     private var generation = UUID()
     private var airPlayIdentity: AirPlayCredentials?
     private let videoOutput = VideoOutputServer()
     private let carLife = CarLifeOutput()
     private let zeeho = ZeehoOutput()
     private let zeeho62 = Zeeho62Legacy.ZeehoOutput()
+    private var keyTranslator: ZeehoKeyTranslator?
     var onZeehoState: ((String) -> Void)?
     /// Main thread: 极核投屏的实测帧率与生效码率（约每 5 秒一次）。
     var onZeehoStats: ((Double, Int) -> Void)?
@@ -109,6 +112,7 @@ final class NativeReceiver {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopOnQueue()
+            self.resetFirstFrameLog()
             self.videoOutput.onLog = { [weak self] in self?.log($0) }
             self.videoOutput.onAirPlayReady = { [weak self] id in
                 DispatchQueue.main.async { [weak self] in self?.onAirPlayReady?(id) }
@@ -134,12 +138,17 @@ final class NativeReceiver {
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
+                let translator = ZeehoKeyTranslator(
+                    onControl: { [weak self] control in self?.press(control) },
+                    onLog: { [weak self] message in self?.log(message) })
+                self.keyTranslator = translator
                 if configuration.zeehoProfile == .zeeho62 {
                     let legacyPhone = Zeeho62Legacy.TailingPhoneInfo(package: phone.package, versionCode: phone.versionCode,
                         model: phone.model, systemVersion: phone.systemVersion, width: phone.width, height: phone.height, rotation: phone.rotation)
                     self.zeeho62.start(localAddress: configuration.address,
                         targetAddress: configuration.zeehoAutomaticAddress ? "" : target, phone: legacyPhone,
                         testPattern: configuration.zeehoTestPattern, testLabel: configuration.zeehoTestLabel,
+                        intro: configuration.zeehoIntro,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
                         onFrameSent: testFrame,
@@ -160,6 +169,7 @@ final class NativeReceiver {
                             DispatchQueue.main.async { self?.onZeehoStats?(fps, bps) }
                         },
                         onFrameSent: testFrame,
+                        onKeyEvent: { [weak translator] event in translator?.handle(event) },
                         requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
                 }
             }
@@ -433,6 +443,9 @@ final class NativeReceiver {
         carLife.stop()
         zeeho.stop()
         zeeho62.stop()
+        keyTranslator?.reset()
+        keyTranslator = nil
+        resetFirstFrameLog()
         ninebot.stop()
         motorcycle.stop()
         motorcyclePXC.stop()
@@ -531,6 +544,7 @@ final class NativeReceiver {
                     #endif
                     let keyframe = Self.containsRandomAccess(data, codec: codec)
                     if keyframe { self.keyframeArrived() }
+                    self.noteFirstCarPlayFrame(bytes: data.count, codec: codec, keyframe: keyframe)
                     self.videoOutput.append(data, codec: codec)
                     if configuration.zeehoAddress != nil {
                         if configuration.zeehoProfile == .zeeho62 { self.zeeho62.append(data, codec: codec, keyframe: keyframe) }
@@ -651,4 +665,26 @@ final class NativeReceiver {
         }
     }
     private func log(_ message: String) { DispatchQueue.main.async { [weak self] in self?.onLog?(message) } }
+
+    private func resetFirstFrameLog() {
+        firstFrameLock.lock()
+        loggedFirstCarPlayFrame = false
+        firstFrameLock.unlock()
+    }
+
+    /// 通用诊断：CarPlay 视频链路到底有没有出首帧。只记一次，不改流程。
+    private func noteFirstCarPlayFrame(bytes: Int, codec: VideoCodec, keyframe: Bool) {
+        firstFrameLock.lock()
+        if loggedFirstCarPlayFrame {
+            firstFrameLock.unlock()
+            return
+        }
+        loggedFirstCarPlayFrame = true
+        firstFrameLock.unlock()
+        log(CWL("收到 CarPlay 首帧：{1} 字节 · {2}{3}", [
+            String(bytes),
+            String(describing: codec.displayName),
+            keyframe ? CWL(" · 关键帧") : ""
+        ]))
+    }
 }

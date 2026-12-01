@@ -1,31 +1,32 @@
 import AVFoundation
 import CoreLocation
+import UIKit
 
 /// Keeps CarWithin running after the user leaves the app or locks the phone.
 ///
 /// iOS suspends a backgrounded app about 10 seconds after it stops doing declared background
-/// work, which kills the CarPlay session, the browser receiver and every socket. CarPlay audio
-/// only runs while the iPhone actually plays sound, and Picture in Picture is not shown on the
-/// lock screen. Looping silent audio counts as playback for the `audio` background mode.
+/// work, which kills the CarPlay session, the browser receiver and every socket. Looping silent
+/// audio counts as playback for the `audio` background mode.
 ///
-/// It starts in the foreground before requesting CarPlay and stays active for the session.
-/// Waiting for the app to resign active can fail once the virtual CarAudio route is selected.
-/// It uses `AVAudioPlayer` rather than a second
-/// `AVAudioEngine`: an extra engine that restarted on configuration changes stalled every CarPlay
-/// audio stream SETUP for ~8 s and broke the connection. It never changes an audio session
-/// category that CarPlay audio or PiP has already chosen.
-///
-/// The shared audio session is the weak point: when the last CarPlay audio stream ends (a
-/// navigation prompt, paused music) `CarPlayAudio` used to deactivate the session, which also
-/// stopped this player, and the app was suspended ~10 s later. `CarPlayAudio` now checks
-/// `holdsAudioSession` before deactivating, and a watchdog restarts the player if anything
-/// else stops it.
-final class BackgroundKeepAlive {
+/// All AVAudioSession / AVAudioPlayer work runs on a dedicated serial queue so synchronous
+/// CoreAudio IPC cannot block the main thread. A one-second watchdog, an interruption bridge and
+/// a generation token keep the silent player alive across calls, Siri, route changes and media
+/// service resets.
+final class BackgroundKeepAlive: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "CarWithin.keepalive", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var runningFlag = false
+    private var generation = UUID()
+
     private var player: AVAudioPlayer?
     private var observers: [NSObjectProtocol] = []
-    private var watchdog: Timer?
+    private var watchdog: DispatchSourceTimer?
     private var restarts = 0
-    private(set) var isRunning = false
+    private var isInterrupted = false
+    private var interruptedSince: TimeInterval?
+    private var interruptionTask: UIBackgroundTaskIdentifier = .invalid
+
+    var isRunning: Bool { stateLock.withLock { runningFlag } }
     var onLog: ((String) -> Void)?
 
     private static let lock = NSLock()
@@ -39,63 +40,173 @@ final class BackgroundKeepAlive {
 
     @discardableResult
     func start() -> Bool {
-        guard !isRunning else { return true }
+        let shouldStart = stateLock.withLock { () -> Bool in
+            guard !runningFlag else { return false }
+            runningFlag = true
+            return true
+        }
+        guard shouldStart else { return true }
         Self.setHolding(true)
-        // 首次从默认类别（SoloAmbient）起会报 -50（参数错误）：等一下重试一次，再判定失败。
-        if !play(reason: nil) {
-            Thread.sleep(forTimeInterval: 0.3)
-            guard play(reason: nil) else { Self.setHolding(false); return false }
+        var ok = false
+        queue.sync { ok = startOnQueue() }
+        if !ok {
+            stateLock.withLock { runningFlag = false }
+            Self.setHolding(false)
         }
-        isRunning = true; restarts = 0
-        let center = NotificationCenter.default
-        observers = [
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                      AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-                // Resume whether or not iOS sets shouldResume: staying silent means being suspended.
-                self?.revive(reason: CWL("音频中断结束"))
-            },
-            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-                // Every player is invalid after a media services reset; build a new one.
-                self?.player = nil
-                self?.revive(reason: CWL("系统媒体服务重置"))
-            },
-            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                guard let self, self.isRunning, self.player?.isPlaying != true else { return }
-                self.revive(reason: CWL("音频路由变化"))
-            }
-        ]
-        // Catches every other way the player can be stopped (session deactivated, category change).
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self, self.isRunning, self.player?.isPlaying != true else { return }
-            self.revive(reason: CWL("检测到静音播放已停止"))
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        watchdog = timer
-        onLog?(CWL("后台保持已开启"))
-        return true
+        return ok
     }
 
     func stop() {
-        guard isRunning else { return }
-        isRunning = false
+        let shouldStop = stateLock.withLock { () -> Bool in
+            guard runningFlag else { return false }
+            runningFlag = false
+            return true
+        }
+        guard shouldStop else { return }
         Self.setHolding(false)
-        watchdog?.invalidate(); watchdog = nil
+        endInterruptionBridge()
+        queue.async { [weak self] in self?.stopOnQueue() }
+    }
+
+    private func startOnQueue() -> Bool {
+        guard isRunning else { return false }
+        generation = UUID()
+        isInterrupted = false
+        interruptedSince = nil
+        restarts = 0
+        if !play(reason: nil) {
+            // 首次从默认类别（SoloAmbient）起会报 -50；短暂等待后重试一次。
+            Thread.sleep(forTimeInterval: 0.3)
+            guard play(reason: nil) else { return false }
+        }
+
+        let center = NotificationCenter.default
+        observers.forEach(center.removeObserver)
+        let run = generation
+        observers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
+                self?.queue.async {
+                    guard let self, self.isRunning, self.generation == run,
+                          let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                          let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                    switch type {
+                    case .began:
+                        self.isInterrupted = true
+                        self.interruptedSince = ProcessInfo.processInfo.systemUptime
+                        self.beginInterruptionBridge(reason: CWL("音频中断"))
+                        self.log(CWL("后台保持暂停：系统音频中断开始（已申请后台过渡保护）"))
+                    case .ended:
+                        self.isInterrupted = false
+                        self.interruptedSince = nil
+                        // Resume whether or not iOS sets shouldResume: staying silent means being suspended.
+                        self.revive(reason: CWL("音频中断结束"))
+                        if self.player?.isPlaying != true {
+                            for delay in [0.25, 0.6, 1.2] {
+                                self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                                    guard let self, self.isRunning, self.generation == run,
+                                          !self.isInterrupted, self.player?.isPlaying != true else { return }
+                                    self.revive(reason: CWL("音频中断结束重试"))
+                                }
+                            }
+                        }
+                    @unknown default:
+                        break
+                    }
+                }
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
+                self?.queue.async {
+                    guard let self, self.isRunning, self.generation == run else { return }
+                    self.player = nil
+                    self.isInterrupted = false
+                    self.interruptedSince = nil
+                    self.revive(reason: CWL("系统媒体服务重置"))
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] _ in
+                self?.queue.async {
+                    guard let self, self.isRunning, self.generation == run,
+                          !self.isInterrupted, self.player?.isPlaying != true else { return }
+                    self.revive(reason: CWL("音频路由变化"))
+                }
+            }
+        ]
+
+        watchdog?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.isRunning, self.generation == run,
+                  self.player?.isPlaying != true else { return }
+            self.beginInterruptionBridge(reason: CWL("静音恢复"))
+            if self.isInterrupted {
+                guard let since = self.interruptedSince,
+                      ProcessInfo.processInfo.systemUptime - since > 15 else { return }
+                self.revive(reason: CWL("音频中断超时尝试恢复"))
+                return
+            }
+            self.revive(reason: CWL("检测到静音播放已停止"))
+        }
+        watchdog = timer
+        timer.resume()
+        log(CWL("后台保持已开启"))
+        return true
+    }
+
+    private func stopOnQueue() {
+        generation = UUID()
+        isInterrupted = false
+        interruptedSince = nil
+        watchdog?.cancel(); watchdog = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         player?.stop()
         player = nil
-        CarPlayAudio.endMediaSession()
-        onLog?(CWL("后台保持已关闭"))
+        endMediaSession()
+        log(CWL("后台保持已关闭"))
+    }
+
+    private func endMediaSession() {
+        if Thread.isMainThread {
+            CarPlayAudio.endMediaSession()
+        } else {
+            DispatchQueue.main.async { CarPlayAudio.endMediaSession() }
+        }
+    }
+
+    private func beginInterruptionBridge(reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isRunning, self.interruptionTask == .invalid else { return }
+            var task: UIBackgroundTaskIdentifier = .invalid
+            task = UIApplication.shared.beginBackgroundTask(withName: "CarWithin.KeepAliveBridge") { [weak self] in
+                guard let self else { return }
+                if self.interruptionTask == task { self.interruptionTask = .invalid }
+                UIApplication.shared.endBackgroundTask(task)
+                self.queue.async { [weak self] in
+                    guard let self, self.isRunning, self.player?.isPlaying != true else { return }
+                    self.revive(reason: CWL("后台过渡到期（{1}）", [reason]))
+                }
+            }
+            self.interruptionTask = task
+        }
+    }
+
+    private func endInterruptionBridge() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.interruptionTask != .invalid else { return }
+            let task = self.interruptionTask
+            self.interruptionTask = .invalid
+            UIApplication.shared.endBackgroundTask(task)
+        }
     }
 
     private func revive(reason: String) {
         guard isRunning else { return }
         restarts += 1
         let ok = play(reason: reason)
-        // Log the first few and then every 10th so a flapping session cannot flood the log.
         if restarts <= 3 || restarts % 10 == 0 {
-            onLog?(ok ? CWL("后台保持已恢复（{1}，第 {2} 次）", [String(describing: reason), String(describing: restarts)]) : CWL("后台保持恢复失败（{1}）", [String(describing: reason)]))
+            log(ok ? CWL("后台保持已恢复（{1}，第 {2} 次）", [reason, String(restarts)])
+                   : CWL("后台保持恢复失败（{1}）", [reason]))
         }
     }
 
@@ -103,13 +214,16 @@ final class BackgroundKeepAlive {
         do {
             let session = AVAudioSession.sharedInstance()
             if reason == nil {
-                onLog?(CWL("后台保持准备：类别 {1}，模式 {2}，选项 {3}，路由 {4}", [String(describing: session.category.rawValue), String(describing: session.mode.rawValue), String(describing: session.categoryOptions.rawValue), String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))]))
+                log(CWL("后台保持准备：类别 {1}，模式 {2}，选项 {3}，路由 {4}", [
+                    String(describing: session.category.rawValue),
+                    String(describing: session.mode.rawValue),
+                    String(describing: session.categoryOptions.rawValue),
+                    session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+                ]))
             }
             if session.category != .playback && session.category != .playAndRecord {
                 try session.setCategory(.playback, mode: .default, options: [.allowBluetoothA2DP, .mixWithOthers])
             } else if session.category == .playback && !session.categoryOptions.contains(.mixWithOthers) {
-                // CarPlay playback may have selected this category without mixing. Silent
-                // keep-alive must not request exclusive audio focus from the source iPhone.
                 try session.setCategory(.playback, mode: session.mode,
                                         options: session.categoryOptions.union(.mixWithOthers))
             }
@@ -121,15 +235,27 @@ final class BackgroundKeepAlive {
             guard player.play() else {
                 self.player = nil
                 if reason == nil {
-                    onLog?(CWL("后台保持开启失败：系统拒绝播放（类别 {1}，模式 {2}，选项 {3}，路由 {4}）", [String(describing: session.category.rawValue), String(describing: session.mode.rawValue), String(describing: session.categoryOptions.rawValue), String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))]))
+                    log(CWL("后台保持开启失败：系统拒绝播放（类别 {1}，模式 {2}，选项 {3}，路由 {4}）", [
+                        String(describing: session.category.rawValue),
+                        String(describing: session.mode.rawValue),
+                        String(describing: session.categoryOptions.rawValue),
+                        session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+                    ]))
                 }
                 return false
             }
+            isInterrupted = false
+            interruptedSince = nil
+            endInterruptionBridge()
             return true
         } catch {
-            if reason == nil { onLog?(CWL("后台保持开启失败：{1}", [String(describing: error.localizedDescription)])) }
+            if reason == nil { log(CWL("后台保持开启失败：{1}", [error.localizedDescription])) }
             return false
         }
+    }
+
+    private func log(_ message: String) {
+        DispatchQueue.main.async { [weak self] in self?.onLog?(message) }
     }
 
     /// One second of 8 kHz mono 16-bit silence.
@@ -146,7 +272,13 @@ final class BackgroundKeepAlive {
         return wav
     }()
 
-    deinit { stop() }
+    deinit {
+        stateLock.withLock { runningFlag = false }
+        Self.setHolding(false)
+        watchdog?.cancel()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        player?.stop()
+    }
 }
 
 /// 后台保活的第三种方式：投屏期间开启低精度持续定位。

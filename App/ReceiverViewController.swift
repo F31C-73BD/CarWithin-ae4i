@@ -263,6 +263,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 从日志里识别出的仪表信息（HUName / 上报分辨率）。
     var meterName: String?
     var meterSizeText: String?
+    private var currentZeehoFPS: Double?
+    private var currentZeehoBitrateBps: Int?
     private let zeehoStatus = StatusLabel()
     private let zeehoAddressField = UITextField()
     private let zeehoSEPlusAddressField = UITextField()
@@ -1759,15 +1761,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
         if isZeeho {
             let model = zeehoDisplayModel ?? recognizedZeehoModel ?? CWL("未知车型")
-            let size = meterSizeText ?? outputMode.zeehoProfile?.preferredSize.description ?? CWL("未知分辨率")
-            overviewVehicleValue.text = "\(model) · \(size)"
-            let rate = selectedZeehoAE4iFrameRate.title
+            overviewVehicleValue.text = meterSizeText.map { "\(model) · \($0)" } ?? "\(model) · " + CWL("分辨率未获取")
+            let targetFPS = selectedZeehoAE4iFrameRate.rawValue
+            let fpsText = currentZeehoFPS.map {
+                String(format: CWL("实时 %.1f / 选择 %d FPS"), $0, targetFPS)
+            } ?? CWL("实时 — / 选择 {1} FPS", [String(targetFPS)])
             let bitrate = selectedZeehoAE4iBitrate == .auto
                 ? CWL("自动码率")
                 : "\(selectedZeehoAE4iBitrate.rawValue) Mbit/s"
             let codec = zeehoFormatControl.selectedSegmentIndex == 1 ? "JPEG" : "H.264"
             let profile = selectedZeehoAE4iEncodeProfile == .main ? "Main" : "Baseline"
-            overviewQualityValue.text = "\(rate) · \(bitrate) · \(codec) · \(profile)"
+            overviewQualityValue.text = "\(fpsText) · \(bitrate) · \(codec) · \(profile)"
             overviewWiFiKeyLabel.text = CWL("仪表WiFi")
             overviewBluetoothKeyLabel.text = CWL("仪表蓝牙")
             let ssid = WiFiPresetStore.selected()?.ssid ?? ssidField.text ?? ""
@@ -1855,15 +1859,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let choices: [(String, String?)] = [
             (CWL("自动识别（推荐）"), nil),
-            ("AE4i Pro+ · 2048×968", "AE4i Pro+"),
-            ("AE6 · 1024×484", "AE6"),
-            ("AE8 MY25 · 2048×968", "AE8 MY25"),
-            ("AE5i Pro · 2048×968", "AE5i Pro"),
-            ("AE4 Pro · 2048×968", "AE4 Pro"),
-            ("AE4 MAX · 1024×600", "AE4 MAX"),
+            ("AE4i Pro+", "AE4i Pro+"),
+            ("AE6", "AE6"),
+            ("AE8 MY25", "AE8 MY25"),
+            ("AE5i Pro", "AE5i Pro"),
+            ("AE4 Pro", "AE4 Pro"),
+            ("AE4 MAX", "AE4 MAX"),
             (CWL("未知车型"), CWL("未知车型"))
         ]
-        let sheet = UIAlertController(title: CWL("切换车型"), message: CWL("只影响显示名称与推荐尺寸，底层仍使用极核自适应握手。"), preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: CWL("切换车型"), message: CWL("只影响显示名称；分辨率以仪表实际上报为准。"), preferredStyle: .actionSheet)
         for (title, value) in choices {
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 self?.zeehoDisplayModel = value
@@ -1929,12 +1933,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case .tailing: return .tailing
         default: return .motorcycle
         }
-    }
-
-    private func modelChoiceSection() -> SettingsSection {
-        SettingsSection(CWL("车型"), [
-            .control(CWL("车型选择"), icon: ("car.fill", .systemIndigo), modelMenuButton)
-        ])
     }
 
     /// 推荐车型：按仪表上报分辨率选最合适的一档。
@@ -2296,6 +2294,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func updateZeehoStats(fps: Double, bitrate: Int) {
+        currentZeehoFPS = fps
+        currentZeehoBitrateBps = bitrate
         let target = activeZeehoFrameRate.rawValue
         let bitrateChoice: String
         if outputMode == .zeehoAE4i || outputMode == .zeehoAE4Max25 || outputMode == .zeehoAdaptive || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 {
@@ -3449,7 +3449,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.stop(); keepAlive.stop(); locationKeepAlive.stop(); skippedLocalVideo = false
         hideFullscreen(); videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
-        homePreviewCaption.isHidden = true
+        currentZeehoFPS = nil
+        currentZeehoBitrateBps = nil
+        homePreviewCaption.isHidden = !showsUnifiedHome
         refreshHomeHeaderAndButtons()
         videoSurface.reset(); inlineVideoContainer.isHidden = !showsUnifiedHome
         homePreviewPlaceholder.isHidden = false
@@ -4138,6 +4140,8 @@ extension ReceiverViewController {
         // 切换车型时清掉上一台仪表留下的识别信息与状态，避免「标题换了、内容还是上一台」。
         meterName = nil
         meterSizeText = nil
+        currentZeehoFPS = nil
+        currentZeehoBitrateBps = nil
         zeehoStatsLabel.text = nil
         zeehoStatsLabel.isHidden = true
         zeehoAdaptiveSourceSize = nil
@@ -4367,17 +4371,11 @@ extension ReceiverViewController {
                 }) {
                     VehicleAutoStartSettingsController(title: CWL("蓝牙预设"))
                 })
-            connection.append(SettingsRow(
-                title: CWL("当前输出"),
-                icon: ("point.3.connected.trianglepath.dotted", .systemIndigo),
-                detail: { [unowned self] in self.headUnitOutput.selectedTitle },
-                kind: .info))
-            connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray), detail: { CWL("车型选择") }) { [unowned self] in self.headUnitPage() })
+            connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("后台保活"), icon: ("bolt.shield.fill", .systemOrange), detail: { [unowned self] in self.backgroundSurvivalDetail() }) { [unowned self] in self.backgroundPage() })
             connection.append(.page(CWL("极核 BLE 唤醒"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
             connection.append(.page(CWL("把件按键"), icon: ("dpad.fill", .systemPurple), detail: { CWL("上下/确认/返回/*") }) { ZeehoKeySettingsController() })
             connection.append(.page(CWL("屏幕启动诊断"), icon: ("waveform.path.ecg", .systemRed)) { [unowned self] in self.zeehoScreenProbePage() })
-            connection.append(.action(CWL("测试投屏"), icon: ("play.rectangle.fill", .systemTeal), detail: { [unowned self] in self.lastTestSummary() }) { [unowned self] in self.startTestCasting() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
             }
@@ -5693,7 +5691,7 @@ extension ReceiverViewController {
     fileprivate func headUnitPage() -> SettingsPageController {
         page(CWL("输出设置")) { [unowned self] in
             let intro: [SettingsSection] = self.outputMode.zeehoProfile == nil ? [] : [self.openingAnimationSection()]
-            return [self.modelChoiceSection()] + self.headUnitSections() + intro
+            return self.headUnitSections() + intro
         }
     }
 
@@ -6127,6 +6125,49 @@ extension ReceiverViewController {
 
     /// 一键诊断：把设备信息、界面日志、最近一次协议抓包合成一个 txt。
     /// 用户只需要复现一次问题，点一下，发一个文件。
+    fileprivate func exportVehicleInfo() {
+        let selected = zeehoDisplayModel ?? recognizedZeehoModel ?? ""
+        let alert = UIAlertController(
+            title: CWL("导出车辆信息"),
+            message: CWL("可填写你实际车型，复制内容会一起带上，方便后面内置车型。"),
+            preferredStyle: .alert)
+        alert.addTextField {
+            $0.placeholder = CWL("实际车型（可留空）")
+            $0.text = selected == CWL("未知车型") || selected == CWL("未知型号") ? "" : selected
+            $0.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("复制"), style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            let userModel = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
+            let snapshot = VehicleAutoStartManager.shared.snapshot
+            let bluetooth = [snapshot.boundBLEName, snapshot.boundClassicName].compactMap { $0 }.joined(separator: " / ")
+            var lines = [
+                CWL("CarWithin 车辆信息"),
+                CWL("用户告知车型：") + (userModel.isEmpty ? CWL("未填写") : userModel),
+                CWL("当前选择车型：") + (self.zeehoDisplayModel ?? CWL("自动识别")),
+                CWL("仪表识别：") + (self.recognizedZeehoModel ?? CWL("未知型号")),
+                CWL("HUName：") + (self.meterName ?? CWL("未获取")),
+                CWL("实际上报分辨率：") + (self.meterSizeText ?? CWL("未获取")),
+                CWL("当前画质：") + "\(self.selectedZeehoAE4iFrameRate.rawValue) FPS / \(self.selectedZeehoAE4iBitrate.title) / \(self.zeehoFormatControl.selectedSegmentIndex == 1 ? "JPEG" : "H.264")",
+                CWL("Wi-Fi：") + (WiFiPresetStore.selected()?.ssid ?? CWL("未选择")) + " · " + (ReceiverConfiguration.wifiIPv4Address() ?? CWL("未连接")),
+                CWL("蓝牙：") + (bluetooth.isEmpty ? CWL("未绑定") : bluetooth),
+                CWL("App：") + "\(version)（\(build)）",
+                CWL("系统：") + "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) · \(Self.hardwareIdentifier())"
+            ]
+            if let fps = self.currentZeehoFPS {
+                lines.insert(CWL("实时帧率：") + String(format: "%.1f FPS", fps), at: 7)
+            }
+            UIPasteboard.general.string = lines.joined(separator: "\n")
+            let done = UIAlertController(title: CWL("已复制"), message: CWL("车辆信息已复制，可直接粘贴发送。"), preferredStyle: .alert)
+            done.addAction(UIAlertAction(title: CWL("好"), style: .default))
+            (self.settingsNavigation ?? self).present(done, animated: true)
+        })
+        (settingsNavigation ?? self).present(alert, animated: true)
+    }
+
     fileprivate func exportOneClickDiagnostics() {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
@@ -6251,6 +6292,9 @@ extension ReceiverViewController {
                 ]),
                 SettingsSection(CWL("本分支"), [
                     .page(CWL("改版记录"), icon: ("clock.arrow.circlepath", .systemPurple)) { [unowned self] in self.changelogPage() },
+                    .action(CWL("导出车辆信息"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                        self.exportVehicleInfo()
+                    },
                     .action(CWL("一键导出诊断"), icon: ("shippingbox.fill", .systemIndigo)) { [unowned self] in
                         self.exportOneClickDiagnostics()
                     }
@@ -6264,6 +6308,10 @@ extension ReceiverViewController {
     fileprivate func changelogPage() -> SettingsPageController {
         page(CWL("改版记录")) { [unowned self] in
             [
+                changelogSection(CWL("1.5.3（极核专版）"), [
+                    (CWL("问题"), CWL("车型切换里写死分辨率；画质帧率只显示目标值；设置里车型选择/测试投屏/当前输出重复；关于缺少车辆信息导出")),
+                    (CWL("修改"), CWL("车型切换不再写死分辨率，主页只显示仪表实际上报分辨率（未获取时提示）；画质改为实时/选择帧率；删除设置里的车型选择、测试投屏、当前输出；关于新增「导出车辆信息」，可填写实际车型后复制 HUName/分辨率/画质/系统等信息"))
+                ]),
                 changelogSection(CWL("1.5.2（极核专版）"), [
                     (CWL("问题"), CWL("浏览器/CarLife/AirPlay 仍使用旧主界面；导航栏重复 CarWithin；启动按钮占满整行；预览要出画面才显示；失败自查是普通文字按钮")),
                     (CWL("修改"), CWL("四种输出统一新首页；删除首页导航栏，标题上移到安全区顶部；启动按钮收窄为「启动投屏」+「测试投屏」双按钮；状态卡左右收窄；失败自查改胶囊；预览启动前显示等待占位；输出设置恢复车型菜单（浏览器/CarLife/AirPlay/极核）"))

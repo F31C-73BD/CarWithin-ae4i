@@ -1633,7 +1633,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func presentFailureSelfCheck() {
-        let text = CWL("先确认手机已连仪表 Wi-Fi，再点「测试投屏」看看能不能出画面。\n\n能出画面：按测试结果应用，再点「启动本机 CarPlay」，不用开官方 App。\n\n出不了画面，按 3 步操作：\n① 打开极核官方 App，进仪表「投屏导航」\n② 把官方 App 从后台划掉（不是只回桌面）\n③ 回到 CarWithin，再点「测试投屏」或「启动本机 CarPlay」\n\n不做第①步，仪表不会开放连接端口（10930），会报「连接被拒绝」。\n\n长时间自适应投屏不成功，可在「关于」内保存并发送一键诊断包给改版作者。")
+        let text = CWL("先确认手机已连仪表 Wi-Fi 和蓝牙，再点「测试投屏」看看能不能出画面。\n能出画面：按测试结果应用，再点「启动投屏」，不用开官方 App。\n出不了画面，按 3 步操作：\n1 打开极核官方 App，进仪表「投屏导航」\n2 把官方 App 从后台划掉（不是只回桌面）\n3 回到 CarWithin，再点「测试投屏」或「启动本机 CarPlay」\n不做第 1 步，仪表不会开放连接端口，会报「连接被拒绝」。\n长时间自适应投屏不成功，可在「关于」内保存并发送一键诊断包给改版作者。")
         let controller = UIViewController()
         controller.view.backgroundColor = .systemBackground
         controller.preferredContentSize = CGSize(width: 0, height: 500)

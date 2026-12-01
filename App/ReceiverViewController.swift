@@ -2572,7 +2572,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func handleAutoStart(reason: String) {
-        guard !running, !waitingForNetwork, !stoppingGracefully else {
+        guard !running, !waitingForNetwork else {
             log(CWL("自动启动（{1}）：已在运行或正在连接，忽略", [reason]))
             return
         }

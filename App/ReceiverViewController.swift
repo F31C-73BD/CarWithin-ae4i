@@ -1691,7 +1691,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return label
         }
         let autoStartLabel = autoLabel(CWL("自动启动"))
-        let autoWakeLabel = autoLabel(CWL("自动唤醒"))
+        // 这里是「车机蓝牙后台唤醒」，和 BLE 唤醒页的「唤醒后自动启动投屏」不是同一个开关。
+        let autoWakeLabel = autoLabel(CWL("后台唤醒"))
         let autoSpacer = UIView()
         autoSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let autoRow = UIStackView(arrangedSubviews: [
@@ -4016,6 +4017,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         castAutoRetryTask?.cancel()
         castAutoRetryTask = nil
         castRetryText = nil
+        // BLE 唤醒连接在投屏结束时释放，并把仪表蓝牙交还自动启动。
+        if zeehoBleWake != nil {
+            zeehoBleWake?.stop()
+            zeehoBleWake = nil
+            VehicleAutoStartManager.shared.resumeAfterWake()
+        }
         if castPreflightInFlight {
             castPreflightInFlight = false
             castPreflightPassed = false
@@ -6107,7 +6114,7 @@ extension ReceiverViewController {
                     : CWL("密钥已保存。关闭官方 App，点「BLE 唤醒并启动投屏」。")
             }
             return [
-                SettingsSection(footer: CWL("通过极核账号取这台车的 BLE 唤醒密钥（encryptValue/key），再连仪表 BLE 完成 0x5A→0x5D 握手，解锁 10930。唤醒期间保持 BLE 连接；官方 App 必须先退出。"), [
+                SettingsSection(footer: CWL("通过极核账号取这台车的 BLE 唤醒密钥（encryptValue/key），再连仪表 BLE 完成 0x5A→0x5D 握手，解锁 10930。唤醒期间保持 BLE 连接；官方 App 必须先退出。\n「唤醒后自动启动投屏」只影响本页的 BLE 唤醒；首页「后台唤醒」是车机蓝牙唤醒 App，两者独立。"), [
                     .action(CWL("登录极核账号 / 获取唤醒密钥"), icon: ("person.crop.circle.badge.checkmark", .systemBlue)) { [unowned self] in
                         self.presentZeehoWakeLogin()
                     },
@@ -6290,6 +6297,8 @@ extension ReceiverViewController {
             return
         }
         zeehoBleWake?.stop()
+        // 自动启动的 BLE 连接先让出来，否则仪表 BLE 已被连上，唤醒扫描不到。
+        VehicleAutoStartManager.shared.releaseForWake()
         let wake = ZeehoBleWake(token: material.token, key: material.key)
         zeehoBleWake = wake
         zeehoWakeStatus.text = CWL("正在扫描仪表 BLE…")
@@ -6315,6 +6324,8 @@ extension ReceiverViewController {
             self.autoWakeStartPending = false
             self.zeehoWakeStatus.text = CWL("BLE 唤醒失败：") + reason
             self.log(CWL("极核 BLE 唤醒失败：") + reason)
+            // 唤醒失败就把 BLE 交还自动启动，别让仪表蓝牙一直悬着。
+            VehicleAutoStartManager.shared.resumeAfterWake()
         }
         wake.start()
     }

@@ -440,6 +440,35 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
         lock.withLock { state.bleConnected = false }
     }
 
+    /// BLE 唤醒要自己扫/连仪表 BLE；自动启动这边先让出连接，否则设备已被连上、扫不到。
+    func releaseForWake() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard self.connectedPeripheral != nil || self.pendingPeripheral != nil
+                    || self.snapshot.bleConnected else { return }
+            self.userDisconnecting = true
+            if let p = self.connectedPeripheral ?? self.pendingPeripheral {
+                self.central?.cancelPeripheralConnection(p)
+            }
+            self.connectedPeripheral = nil
+            self.pendingPeripheral = nil
+            self.disconnectStopWork?.cancel()
+            self.disconnectStopWork = nil
+            self.lock.withLock { self.state.bleConnected = false }
+            self.emit()
+            self.log(CWL("BLE 唤醒：自动启动先让出仪表蓝牙连接"))
+        }
+    }
+
+    /// 唤醒结束/投屏停止后，把仪表 BLE 交还给自动启动。
+    func resumeAfterWake() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.userDisconnecting = false
+            self.armBLE()
+        }
+    }
+
     private func handleClassicRoute() {
         queue.async { [weak self] in
             self?.refreshClassicOnQueue()

@@ -3958,19 +3958,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             scheduleAutoReconnectRetry(after: 3)
             return
         }
+        // 3 次用完后不要永久卡死：距上次尝试超过 60 秒，允许重新开一轮。
+        if autoReconnectAttempt >= 3,
+           ProcessInfo.processInfo.systemUptime - autoReconnectLastAttemptAt > 60 {
+            autoReconnectAttempt = 0
+            autoReconnectExhaustedLogged = false
+            log(CWL("[RC] 距上次尝试超过 60 秒，重新开始一轮"))
+        }
         guard autoReconnectAttempt < 3 else {
-            // 3 次用完后不要永久卡死：距上次尝试超过 60 秒，允许重新开一轮。
-            if ProcessInfo.processInfo.systemUptime - autoReconnectLastAttemptAt > 60 {
-                autoReconnectAttempt = 0
-                autoReconnectExhaustedLogged = false
-                log(CWL("[RC] 距上次尝试超过 60 秒，重新开始一轮"))
-            } else {
-                if !autoReconnectExhaustedLogged {
-                    autoReconnectExhaustedLogged = true
-                    log(CWL("[RC] 已尝试 3 次，继续等待下一次事件"))
-                }
-                return
+            if !autoReconnectExhaustedLogged {
+                autoReconnectExhaustedLogged = true
+                log(CWL("[RC] 已尝试 3 次，继续等待下一次事件"))
             }
+            return
         }
         autoReconnectAttempt += 1
         autoReconnectLastAttemptAt = ProcessInfo.processInfo.systemUptime

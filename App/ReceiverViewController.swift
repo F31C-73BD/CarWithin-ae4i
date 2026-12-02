@@ -156,6 +156,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoReconnectAttempt = 0
     private var autoReconnectRetry: DispatchWorkItem?
     private var autoReconnectSettleTask: DispatchWorkItem?
+    private var autoReconnectExhaustedLogged = false
+    private var autoReconnectLastAttemptAt: TimeInterval = 0
     private var autoReconnectStarting = false
     /// 自动停止（蓝牙断开）触发的 stop，不清等待状态。
     private var autoStoppingForLinkLoss = false
@@ -1330,6 +1332,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let self else { return }
                 self.refreshNetworkAddresses()
                 if self.autoReconnectWaiting, !self.running, !self.waitingForNetwork,
+                   !self.autoReconnectStarting, !self.castPreflightInFlight,
                    AutoStartPolicy.shared.masterEnabled, self.onInstrumentNetwork() {
                     self.attemptAutoReconnect(reason: CWL("Wi-Fi 恢复"))
                 }
@@ -2814,6 +2817,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.castPhase = .failed(CWL("仪表 Wi-Fi 未连接"))
                 self.statusLabel.text = CWL("仪表连接失败：仪表 Wi-Fi 未连接")
                 self.log(CWL("仪表连接失败：当前没有仪表 Wi-Fi 的 IPv4 地址"))
+                if self.autoReconnectStarting {
+                    self.autoReconnectStarting = false
+                    self.log(CWL("[RC] 启动前 Wi-Fi 未就绪，3 秒后再试"))
+                    self.scheduleAutoReconnectRetry(after: 3)
+                }
                 self.refreshHomeHeaderAndButtons()
                 self.refreshInlinePreview()
             }
@@ -3101,6 +3109,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoReconnectAttempt = 0
         autoReconnectRetry?.cancel(); autoReconnectRetry = nil
         autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
+        autoReconnectExhaustedLogged = false
         awaitingOutputConnection = false
         outputConnected = true
         markCastConnected()
@@ -3819,6 +3828,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func handleAutoStart(reason: String) {
         if autoReconnectWaiting, !running, !waitingForNetwork {
+            // 新的蓝牙边沿：重置次数，重新给 3 次机会。
+            if autoReconnectAttempt >= 3 {
+                autoReconnectAttempt = 0
+                autoReconnectExhaustedLogged = false
+                log(CWL("[RC] 新的蓝牙事件，重置重试次数"))
+            }
             // 先等 3 秒：只是路过/蓝牙抖一下就不投，稳定连上才恢复。
             scheduleSettleAutoReconnect(reason: reason)
             return
@@ -3881,7 +3896,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard outputMode.zeehoProfile != nil, AutoStartPolicy.shared.masterEnabled else { return }
         autoReconnectWaiting = true
         autoReconnectAttempt = 0
+        autoReconnectExhaustedLogged = false
         autoReconnectRetry?.cancel(); autoReconnectRetry = nil
+        autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
         statusLabel.text = CWL("信号源丢失，正在等待仪表回来…")
         log(CWL("[RC] 信号源丢失（{1}），进入等待仪表回来", [reason]))
         refreshHomeHeaderAndButtons()
@@ -3895,6 +3912,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoReconnectRetry?.cancel(); autoReconnectRetry = nil
         autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
         autoReconnectStarting = false
+        autoReconnectExhaustedLogged = false
         log(CWL("[RC] 已取消等待仪表回来"))
         statusLabel.text = CWL("未启动")
         refreshHomeHeaderAndButtons()
@@ -3932,6 +3950,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func attemptAutoReconnect(reason: String) {
         guard autoReconnectWaiting, !running, !waitingForNetwork else { return }
         guard AutoStartPolicy.shared.masterEnabled else { return }
+        // 同一时刻只允许一个自动重连启动流程；探测/预检/启动期间忽略新的触发。
+        guard !autoReconnectStarting, !castPreflightInFlight else { return }
         autoReconnectRetry?.cancel(); autoReconnectRetry = nil
         guard onInstrumentNetwork() else {
             log(CWL("[RC] 触发（{1}）：手机不在仪表网络，等待 Wi-Fi", [reason]))
@@ -3939,15 +3959,32 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         guard autoReconnectAttempt < 3 else {
-            log(CWL("[RC] 已尝试 3 次，继续等待下一次蓝牙事件"))
-            return
+            // 3 次用完后不要永久卡死：距上次尝试超过 60 秒，允许重新开一轮。
+            if ProcessInfo.processInfo.systemUptime - autoReconnectLastAttemptAt > 60 {
+                autoReconnectAttempt = 0
+                autoReconnectExhaustedLogged = false
+                log(CWL("[RC] 距上次尝试超过 60 秒，重新开始一轮"))
+            } else {
+                if !autoReconnectExhaustedLogged {
+                    autoReconnectExhaustedLogged = true
+                    log(CWL("[RC] 已尝试 3 次，继续等待下一次事件"))
+                }
+                return
+            }
         }
         autoReconnectAttempt += 1
+        autoReconnectLastAttemptAt = ProcessInfo.processInfo.systemUptime
+        autoReconnectExhaustedLogged = false
         log(CWL("[RC] 第 {1}/3 次尝试启动（触发：{2}）", [String(autoReconnectAttempt), reason]))
         autoReconnectStarting = true
         performingAutoStart = true
         toggleReceiver()
         performingAutoStart = false
+        if !running, !waitingForNetwork, !castPreflightInFlight {
+            autoReconnectStarting = false
+            log(CWL("[RC] 启动没有进入连接流程，稍后重试"))
+            scheduleAutoReconnectRetry(after: 5)
+        }
     }
 
     private func scheduleAutoReconnectRetry(after delay: TimeInterval) {
@@ -4020,6 +4057,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if bluetoothBlocked {
                     if !bluetoothOK { missing.append(CWL("自动功能需要绑定仪表蓝牙预设")) }
                     else { missing.append(CWL("自动功能需要仪表蓝牙已连接")) }
+                    log(CWL("[RC] 自动启动被蓝牙门禁挡住：{1}", [missing.joined(separator: "，")]))
                 }
                 alert(CWL("请检查连接状态"), missing.joined(separator: "\n") + "\n\n" + CWL("只投屏可以只连仪表 Wi-Fi；自动重连/自动唤醒才必须连接蓝牙。"))
                 refreshOverview()
@@ -4293,6 +4331,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             autoReconnectStarting = false
             autoReconnectRetry?.cancel(); autoReconnectRetry = nil
             autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
+            autoReconnectExhaustedLogged = false
         }
         // BLE 唤醒连接在投屏结束时释放，并把仪表蓝牙交还自动启动。
         if zeehoBleWake != nil {

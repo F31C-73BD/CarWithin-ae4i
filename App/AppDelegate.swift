@@ -213,6 +213,8 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
     private var routeObserver: NSObjectProtocol?
     private var manualScan = false
     private var userDisconnecting = false
+    /// BLE 断开后延迟 2 秒确认：短暂抖动不停止投屏，真断开才停。
+    private var disconnectStopWork: DispatchWorkItem?
     private var state = Snapshot()
 
     var onTrigger: ((String) -> Void)?
@@ -563,6 +565,8 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard let bound = lock.withLock({ state.boundBLEUUID }), peripheral.identifier == bound else { return }
+        disconnectStopWork?.cancel()
+        disconnectStopWork = nil
         connectedPeripheral = peripheral
         pendingPeripheral = nil
         manualScan = false
@@ -590,6 +594,20 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
         lock.withLock { state.bleConnected = false }
         emit()
         if userDisconnecting { userDisconnecting = false; return }
+        // 仪表关机/熄屏常见表现是 BLE 断开：先延迟 2 秒确认，真断了才停止投屏；
+        // 重新连上后会走 fire → 自动启动，把投屏拉回来。
+        if enabledAndBoundBLE {
+            let name = peripheral.name ?? lock.withLock { state.boundBLEName } ?? "车机 BLE"
+            log(CWL("仪表蓝牙已断开：{1}（2 秒后确认）", [name]))
+            disconnectStopWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.snapshot.bleConnected else { return }
+                self.log(CWL("仪表蓝牙确认断开，停止投屏并等待重连"))
+                AutoStartCoordinator.shared.requestStop(reason: CWL("仪表蓝牙已断开"))
+            }
+            disconnectStopWork = work
+            queue.asyncAfter(deadline: .now() + 2, execute: work)
+        }
         queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.armBLE() }
     }
 }
@@ -646,6 +664,12 @@ final class AutoStartCoordinator: @unchecked Sendable {
             lastManualStop = ProcessInfo.processInfo.systemUptime
             pendingStart = nil
         }
+    }
+
+    /// 自动停止（仪表 BLE 断开等）不是用户手动停止：清掉待启动即可，
+    /// 不能写 lastManualStop，否则仪表马上回来也会被 20 秒抑制挡住。
+    func noteAutoStop() {
+        lock.withLock { pendingStart = nil }
     }
 
     func requestStart(reason: String, bypassCooldown: Bool = false, background: Bool = false) {

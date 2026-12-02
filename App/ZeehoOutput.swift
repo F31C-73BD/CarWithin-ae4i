@@ -66,6 +66,11 @@ final class ZeehoOutput {
         queue.async { previous.close() }
     }
 
+    /// 回前台/解锁等时机：如果已经很久没有拉帧，主动让会话断开重连（不重启 CarPlay）。
+    func reconnectIfStale(threshold: TimeInterval) {
+        session?.reconnectIfStale(threshold: threshold)
+    }
+
     private final class Session: @unchecked Sendable {
         let queue: DispatchQueue
         let onState: (String) -> Void
@@ -104,6 +109,10 @@ final class ZeehoOutput {
         private let intro: Bool
         private var introSource: ZeehoIntroSource?
         private var introStartedAt = ProcessInfo.processInfo.systemUptime
+        /// 本次会话已经播过开场动画：断开重连后不再重播。
+        private var introAttempted = false
+        /// 上一次连上的媒体尺寸：变化时重建编码器。
+        private var lastStreamSize: InstrumentFrameSize?
         private let testCanvas = TestPatternCanvas()
         private let onStats: ((Double, Int) -> Void)?
         private let onFrameSent: (() -> Void)?
@@ -192,47 +201,31 @@ final class ZeehoOutput {
         func start() {
             report(CWL("正在连接极核仪表…"))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
-                // 1.5.7：第一次没回 10711 时只重连 PXC（保留 CarPlay 与编码器），
-                // 比整段重启快约 1.5~2 秒；最多 3 次，全失败才交给上层。
-                let maxAttempts = 3
+                // 1.5.7：第一次没回 10711 时只重连 PXC（保留 CarPlay 与编码器）。
+                // 1.5.8：已在投屏阶段断开（仪表熄屏/关机）时，进入最长 3 分钟的等待恢复循环。
                 var attempt = 0
-                var size: InstrumentFrameSize?
+                var connected = false
+                var recoveryUntil: Date?
                 while active {
                     attempt += 1
+                    connected = false
                     do {
-                        size = try connection.start()
-                        break
-                    } catch {
-                        let raw = error.localizedDescription
-                        connection.close()
-                        guard active else { break }
-                        if attempt < maxAttempts, Self.retryablePXC(raw) {
-                            onLog(CWL("极核连接失败（原始）：{1}；0.6 秒后只重连 PXC（第 {2}/{3} 次）",
-                                      [raw, String(attempt + 1), String(maxAttempts)]))
-                            report(CWL("正在重连极核仪表（第 {1}/{2} 次）…",
-                                       [String(attempt + 1), String(maxAttempts)]))
-                            connection = makeConnection()
-                            Thread.sleep(forTimeInterval: 0.6)
-                            continue
+                        let size = try connection.start()
+                        connected = true
+                        if let last = lastStreamSize, last != size {
+                            encoder?.invalidate(); encoder = nil
+                            lock.withLock { encoded = nil }
+                            onLog(CWL("媒体尺寸由 {1} 变为 {2}，重建编码器", [String(describing: last), String(describing: size)]))
                         }
-                        let tried = attempt > 1
-                            ? CWL("（已自动重连 {1} 次）", [String(attempt)])
-                            : ""
-                        onLog(CWL("极核连接失败（原始）：{1}{2}", [raw, tried]))
-                        report(CWL("极核连接失败：{1}{2}",
-                                   [String(describing: Self.friendly(raw)), tried]))
-                        break
-                    }
-                }
-                guard let size, active else {
-                    connection.close()
-                    queue.async { [self] in close() }
-                    return
-                }
-                if attempt > 1 { onLog(CWL("极核第 {1} 次尝试连上仪表", [String(attempt)])) }
-                do {
-                    if intro && !testPattern {
-                        introStartedAt = ProcessInfo.processInfo.systemUptime
+                        lastStreamSize = size
+                        // 重连后清掉上一段的帧率统计，避免第一帧报出一个巨大的时间差。
+                        lastReply = nil
+                        counter = 0
+                        sentPicture = false
+                        if attempt > 1 { onLog(CWL("极核第 {1} 次尝试连上仪表", [String(attempt)])) }
+                        if intro && !testPattern && !introAttempted {
+                            introAttempted = true
+                            introStartedAt = ProcessInfo.processInfo.systemUptime
                         queue.sync { introSource = ZeehoIntroSource(size: size) }
                         introSource?.startAudio()
                         report("仪表已连接 · \(size)，播放开场动画…")
@@ -317,12 +310,42 @@ final class ZeehoOutput {
                             if shouldStop { break }
                         }
                     }
+                    break
                 } catch {
-                    if active {
-                        let raw = error.localizedDescription
-                        onLog(CWL("极核连接失败（原始）：{1}", [String(describing: raw)]))
-                        report(CWL("极核连接失败：{1}", [String(describing: Self.friendly(raw))]))
+                    let raw = error.localizedDescription
+                    connection.close()
+                    guard active else { break }
+                    // 连接阶段失败：最多 3 次只重连 PXC。
+                    if !connected, attempt < 3, Self.retryablePXC(raw) {
+                        onLog(CWL("极核连接失败（原始）：{1}；0.6 秒后只重连 PXC（第 {2}/{3} 次）",
+                                  [raw, String(attempt + 1), String(3)]))
+                        report(CWL("正在重连极核仪表（第 {1}/{2} 次）…",
+                                   [String(attempt + 1), String(3)]))
+                        connection = makeConnection()
+                        Thread.sleep(forTimeInterval: 0.6)
+                        continue
                     }
+                    // 已在投屏阶段断开（仪表熄屏/关机、Wi-Fi 抖动）：进入 3 分钟等待恢复循环。
+                    if connected, Self.retryablePXC(raw) {
+                        if recoveryUntil == nil { recoveryUntil = Date().addingTimeInterval(180) }
+                        if Date() < recoveryUntil!, attempt < 60 {
+                            onLog(CWL("极核仪表暂时离线（{1}）；2 秒后重连 PXC（第 {2} 次）",
+                                      [raw, String(attempt + 1)]))
+                            report(CWL("仪表暂时离线，正在等待恢复…（第 {1} 次）",
+                                       [String(attempt + 1)]))
+                            connection = makeConnection()
+                            Thread.sleep(forTimeInterval: 2)
+                            continue
+                        }
+                    }
+                    let tried = attempt > 1
+                        ? CWL("（已自动重连 {1} 次）", [String(attempt)])
+                        : ""
+                    onLog(CWL("极核连接失败（原始）：{1}{2}", [raw, tried]))
+                    report(CWL("极核连接失败：{1}{2}",
+                               [String(describing: Self.friendly(raw)), tried]))
+                    break
+                }
                 }
                 connection.close()
                 queue.async { [self] in close() }
@@ -330,6 +353,17 @@ final class ZeehoOutput {
         }
 
         private var active: Bool { lock.withLock { !cancelled } }
+
+        /// 很久没有拉帧时主动断开当前 PXC，交给 start() 里的恢复循环重连。
+        func reconnectIfStale(threshold: TimeInterval) {
+            guard active, let last = lastReply else { return }
+            let idle = ProcessInfo.processInfo.systemUptime - last
+            guard idle > threshold else { return }
+            onLog(CWL("回前台时已 {1} 秒没有拉帧，主动重连 PXC", [String(format: "%.0f", idle)]))
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.connection.close()
+            }
+        }
 
         /// 只重建 PXC 连接，不动 CarPlay/编码器。
         private func makeConnection() -> TailingConnection {

@@ -214,7 +214,7 @@ final class TailingConnection: @unchecked Sendable {
         var attempt = 0
         while true {
             do {
-                request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: attempt == 0 ? 10 : 3) }
+                request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: attempt == 0 ? 4 : 2) }
                 break
             } catch {
                 // 蓝牙放歌会和仪表 Wi-Fi 抢 2.4G，几秒抖动不该让整个投屏消失：

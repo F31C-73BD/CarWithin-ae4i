@@ -364,8 +364,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if testingCasting, zeehoTestRunning, zeehoTestGroupIndex != nil {
             noteZeehoTestState(message)
         }
-        // PXC-only 重连：首页状态显示「正在重连（第 N/3 次）」，连上/失败后清掉。
-        if message.contains(CWL("正在重连极核仪表")) {
+        // PXC-only 重连 / 等待仪表恢复：首页状态显示「正在重连…」或「仪表暂时离线…」。
+        if message.contains(CWL("正在重连极核仪表")) || message.contains(CWL("仪表暂时离线")) {
             castRetryText = message.replacingOccurrences(of: CWL("极核仪表"), with: "")
             if !testingCasting, !zeehoTestRunning { statusLabel.text = message }
         } else if message.contains(CWL("正在投屏")) || message.contains(CWL("仪表已连接")) || message.contains(CWL("连接失败")) {
@@ -1932,8 +1932,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let waiting = waitingForNetwork
         switch castPhase {
         case .streaming:
-            homeStatusLabel.text = CWL("投屏中")
-            homeStatusLabel.textColor = .systemGreen
+            homeStatusLabel.text = castRetryText ?? CWL("投屏中")
+            homeStatusLabel.textColor = castRetryText == nil ? .systemGreen : .systemOrange
         case .connecting:
             homeStatusLabel.text = castRetryText ?? CWL("正在连接仪表画面…")
             homeStatusLabel.textColor = .systemOrange
@@ -3691,7 +3691,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func handleAutoStop(reason: String) {
-        AutoStartCoordinator.shared.recordManualStop()
+        // 自动停止不是用户手动停止：不写手动停止抑制，否则仪表马上回来也起不来。
+        AutoStartCoordinator.shared.noteAutoStop()
         guard running || waitingForNetwork else {
             log(CWL("自动停止（{1}）：当前没有会话", [reason]))
             return
@@ -4404,6 +4405,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         // Light/dark changes were ignored while off screen; send the current state once.
         DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
+        // 1.5.8：回前台时若仪表已经很久没有拉帧（熄屏/关机），立刻只重连 PXC。
+        if outputMode.zeehoProfile != nil, !testingCasting, !zeehoTestRunning {
+            receiver.nudgeZeehoIfStale(threshold: 2.5)
+        }
     }
     @objc private func backgrounded() {
         instrumentAutoStartGeneration = UUID()
@@ -4442,7 +4447,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let raw = String(message[range.upperBound...])
             // 1.5.7：Session 内部已经在只重连 PXC；普通投屏不再排控制器级自动重启，避免互相打断。
             // 测试投屏仍要在最终失败时交给组合流程收尾。
-            let intermediate = message.contains(CWL("只重连 PXC"))
+            let intermediate = message.contains(CWL("重连 PXC"))
             let finalManaged = message.contains(CWL("已自动重连")) && !testingCasting && !zeehoTestRunning
             if !intermediate, !finalManaged { handleZeehoFailure(raw) }
             let summary = zeehoFailureSummary(raw)
@@ -6125,6 +6130,14 @@ extension ReceiverViewController {
             $0.textContentType = .telephoneNumber
         }
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        if let saved = UserDefaults.standard.string(forKey: "zeehoManualAccessToken"), !saved.isEmpty {
+            alert.addAction(UIAlertAction(title: CWL("用已保存的 token"), style: .default) { [weak self] _ in
+                guard let self else { return }
+                let userId = UserDefaults.standard.string(forKey: "zeehoLoginUserId") ?? ""
+                self.zeehoWakeStatus.text = CWL("正在用已保存的 token 读取车辆…")
+                self.loadZeehoVehicles(token: saved, userId: userId)
+            })
+        }
         alert.addAction(UIAlertAction(title: CWL("发送验证码"), style: .default) { [weak self, weak alert] _ in
             guard let self else { return }
             let phone = (alert?.textFields?.first?.text ?? "").filter { $0.isNumber }
@@ -6165,24 +6178,62 @@ extension ReceiverViewController {
                 DispatchQueue.main.async {
                     switch result {
                     case .success(let session):
+                        UserDefaults.standard.set(session.userId, forKey: "zeehoLoginUserId")
                         self.zeehoWakeStatus.text = CWL("登录成功，正在读取车辆…")
-                        ZeehoNativeLoginAPI.vehicles(token: session.token, userId: session.userId) { result in
-                            DispatchQueue.main.async {
-                                switch result {
-                                case .success(let vehicles):
-                                    self.presentZeehoVehiclePicker(vehicles: vehicles, session: session)
-                                case .failure(let error):
-                                    self.zeehoWakeStatus.text = CWL("读取车辆失败：") + error.localizedDescription
-                                    self.alert(CWL("读取车辆失败"), error.localizedDescription)
-                                }
-                            }
-                        }
+                        self.loadZeehoVehicles(token: session.token, userId: session.userId)
                     case .failure(let error):
+                        self.log(CWL("极核登录失败：") + error.localizedDescription)
                         self.zeehoWakeStatus.text = CWL("登录失败：") + error.localizedDescription
-                        self.alert(CWL("登录失败"), error.localizedDescription)
+                        let tip = UIAlertController(title: CWL("登录失败"),
+                            message: error.localizedDescription, preferredStyle: .alert)
+                        tip.addAction(UIAlertAction(title: CWL("好"), style: .cancel))
+                        tip.addAction(UIAlertAction(title: CWL("手动填入 token"), style: .default) { [weak self] _ in
+                            self?.presentManualTokenPrompt()
+                        })
+                        (self.settingsNavigation ?? self).present(tip, animated: true)
                     }
                 }
             }
+        })
+        (settingsNavigation ?? self).present(alert, animated: true)
+    }
+
+    /// 用 token 读取车辆列表并继续读取唤醒材料（登录成功或手动填入 token 共用）。
+    private func loadZeehoVehicles(token: String, userId: String) {
+        ZeehoNativeLoginAPI.vehicles(token: token, userId: userId) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let vehicles):
+                    self.presentZeehoVehiclePicker(vehicles: vehicles,
+                                                   session: ZeehoNativeLoginAPI.Session(token: token, userId: userId))
+                case .failure(let error):
+                    self.zeehoWakeStatus.text = CWL("读取车辆失败：") + error.localizedDescription
+                    self.alert(CWL("读取车辆失败"), error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// 登录拿不到 token 时的兜底：手动粘贴 access_token。
+    private func presentManualTokenPrompt() {
+        let alert = UIAlertController(title: CWL("手动填入 access_token"),
+            message: CWL("从官方 App 抓包得到 access_token 后粘贴到这里；只用于读取车辆和唤醒密钥。"),
+            preferredStyle: .alert)
+        alert.addTextField {
+            $0.placeholder = "access_token"
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("使用"), style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            let token = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { return }
+            UserDefaults.standard.set(token, forKey: "zeehoManualAccessToken")
+            let userId = UserDefaults.standard.string(forKey: "zeehoLoginUserId") ?? ""
+            self.zeehoWakeStatus.text = CWL("正在用填入的 token 读取车辆…")
+            self.loadZeehoVehicles(token: token, userId: userId)
         })
         (settingsNavigation ?? self).present(alert, animated: true)
     }
@@ -8100,7 +8151,14 @@ private enum ZeehoNativeLoginAPI {
                     } else {
                         detail = CWL("没有找到 access_token")
                     }
-                    completion(.failure(fail(CWL("登录成功，但 token 无效：") + detail))); return
+                    // 1.5.8：把服务端 message 和脱敏后的数据结构带出来，避免只看到「null」。
+                    let server = [message(from: json), CWL("code=") + String(describing: json["code"] ?? "-")]
+                        .compactMap { $0 }.joined(separator: " · ")
+                    let structure = redactedStructure(data)
+                    let text = CWL("登录成功，但 token 无效：") + detail
+                        + "\n" + CWL("服务端：") + server
+                        + "\n" + CWL("数据结构：") + structure
+                    completion(.failure(fail(text))); return
                 }
                 let userInfo = data["userInfo"] as? [String: Any] ?? [:]
                 let userId = String(describing: userInfo["id"] ?? data["id"] ?? data["userId"] ?? tokenInfo["userId"] ?? "")
@@ -8181,12 +8239,48 @@ private enum ZeehoNativeLoginAPI {
         return Material(token: token, key: key, hmiAddress: hmi)
     }
 
+    /// 脱敏结构：只打印键名、类型和 code/message 这类诊断字段，不打印 token/手机号等值。
+    private static func redactedStructure(_ value: Any, depth: Int = 0) -> String {
+        guard depth < 3 else { return "…" }
+        if let dict = value as? [String: Any] {
+            let items = dict.keys.sorted().prefix(24).map { key -> String in
+                let lower = key.lowercased()
+                if lower.contains("token") || lower.contains("secret") || lower.contains("password")
+                    || lower.contains("key") || lower.contains("phone") || lower.contains("huid") {
+                    return "\(key)=<hidden>"
+                }
+                let raw = dict[key]!
+                if raw is NSNull { return "\(key)=null" }
+                if let text = raw as? String {
+                    if ["code", "message", "msg", "status", "success"].contains(lower) {
+                        return "\(key)=\"\(text.prefix(40))\""
+                    }
+                    return "\(key)=<string:\(text.count)>"
+                }
+                if let number = raw as? NSNumber {
+                    if ["code", "status", "success"].contains(lower) { return "\(key)=\(number)" }
+                    return "\(key)=<number>"
+                }
+                if raw is [String: Any] || raw is [Any] {
+                    return "\(key)=\(redactedStructure(raw, depth: depth + 1))"
+                }
+                return "\(key)=<\(type(of: raw))>"
+            }
+            return "{" + items.joined(separator: ", ") + "}"
+        }
+        if let array = value as? [Any] {
+            return "[" + array.prefix(3).map { redactedStructure($0, depth: depth + 1) }.joined(separator: ", ") + "]"
+        }
+        return "<\(type(of: value))>"
+    }
+
     private static func firstToken(in value: Any) -> String? {
         if let dict = value as? [String: Any] {
             for (key, raw) in dict {
                 let normalized = key.lowercased().replacingOccurrences(of: "_", with: "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard normalized == "accesstoken" || normalized == "token" else { continue }
+                guard normalized == "accesstoken" || normalized == "token"
+                        || normalized == "authorization" || normalized == "authtoken" else { continue }
                 if let token = normalizedToken(raw) { return token }
             }
             for nested in dict.values {
@@ -8206,9 +8300,12 @@ private enum ZeehoNativeLoginAPI {
 
     private static func normalizedToken(_ value: Any) -> String? {
         if let text = value as? String {
-            let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var token = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "\u{200B}", with: "")
                 .replacingOccurrences(of: "\u{FEFF}", with: "")
+            if token.lowercased().hasPrefix("bearer ") {
+                token = String(token.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             return token.isEmpty ? nil : token
         }
         if let number = value as? NSNumber { return number.stringValue }

@@ -357,6 +357,11 @@ final class NativeReceiver {
         DispatchQueue.main.async { [weak self] in self?.onFailure?() }
     }
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+
+    /// 回前台/解锁等时机：极核投屏若已很久没有拉帧，只重连 PXC（不重启 CarPlay）。
+    func nudgeZeehoIfStale(threshold: TimeInterval = 2.5) {
+        zeeho.reconnectIfStale(threshold: threshold)
+    }
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint]) {

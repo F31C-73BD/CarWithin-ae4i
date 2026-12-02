@@ -366,8 +366,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 || message.contains(CWL("没有响应"))
                 || message.contains(CWL("未就绪"))
                 || message.contains(CWL("会话已关闭"))
-            if failed, case .connecting = castPhase {
-                markCastFailed(CWL("仪表连接失败：") + message)
+            if failed {
+                switch castPhase {
+                case .connecting, .streaming:
+                    markCastFailed(CWL("仪表连接失败：") + message)
+                case .idle, .failed:
+                    break
+                }
             }
         }
         zeehoStatus.text = message

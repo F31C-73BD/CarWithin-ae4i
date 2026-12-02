@@ -1595,35 +1595,39 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         overviewAutoStartButton.configuration = .plain()
         overviewAutoStartButton.configuration?.baseForegroundColor = .secondaryLabel
         overviewAutoStartButton.configuration?.contentInsets = .zero
+        overviewAutoStartButton.contentHorizontalAlignment = .right
         overviewAutoStartButton.addAction(UIAction { [weak self] _ in self?.presentAutoStartSettings() }, for: .touchUpInside)
         overviewAutoWakeButton.configuration = .plain()
         overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
         overviewAutoWakeButton.configuration?.contentInsets = .zero
+        overviewAutoWakeButton.contentHorizontalAlignment = .right
         overviewAutoWakeButton.addAction(UIAction { [weak self] _ in self?.presentAutoStartSettings() }, for: .touchUpInside)
-        func autoPair(_ title: String, _ button: UIButton) -> UIStackView {
+        func autoLabel(_ title: String) -> UILabel {
             let label = UILabel()
             label.text = title
             label.font = .preferredFont(forTextStyle: .subheadline)
             label.textColor = .secondaryLabel
             label.adjustsFontForContentSizeCategory = true
             label.setContentHuggingPriority(.required, for: .horizontal)
-            let spacer = UIView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let pair = UIStackView(arrangedSubviews: [label, spacer, button])
-            pair.axis = .horizontal
-            pair.alignment = .center
-            pair.spacing = 4
-            return pair
+            return label
         }
+        let autoStartLabel = autoLabel(CWL("自动启动"))
+        let autoWakeLabel = autoLabel(CWL("自动唤醒"))
+        let autoSpacer = UIView()
+        autoSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let autoRow = UIStackView(arrangedSubviews: [
-            autoPair(CWL("自动启动"), overviewAutoStartButton),
-            autoPair(CWL("自动唤醒"), overviewAutoWakeButton)
+            autoStartLabel, overviewAutoStartButton, autoSpacer, autoWakeLabel, overviewAutoWakeButton
         ])
         autoRow.axis = .horizontal
-        autoRow.distribution = .fillEqually
-        autoRow.spacing = 8
+        autoRow.alignment = .center
+        autoRow.spacing = 6
         autoRow.isLayoutMarginsRelativeArrangement = true
         autoRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+        autoStartLabel.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        autoWakeLabel.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        overviewAutoStartButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        overviewAutoWakeButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        autoSpacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 12).isActive = true
         overviewCard.addArrangedSubview(autoRow)
 
         overviewCard.isHidden = false
@@ -1764,7 +1768,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             CWL("2. 在「蓝牙预设」里扫描并绑定仪表蓝牙。"),
             CWL("3. 首页 WiFi/蓝牙都显示已连接后，点「启动投屏」。"),
             CWL("4. 画面在仪表显示；声音从 iPhone 或蓝牙输出，仪表无声音。"),
-            CWL("5. 停止点「停止投屏」；失败可在「关于」导出诊断。")
+            CWL("5. 停止点「停止投屏」；失败可在「关于」导出诊断。"),
+            CWL("6. 车型显示未知、或切换后仍不匹配时，请到「关于」导出车辆信息，便于补充车型。")
         ]
         for step in steps {
             let label = UILabel()
@@ -1899,8 +1904,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let bound = snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil
             let master = AutoStartPolicy.shared.masterEnabled
             let wake = AutoStartPolicy.shared.backgroundWakeEnabled
+            let logged = ZeehoWakeStore.load() != nil
             overviewAutoWakeButton.isEnabled = true
-            if !bound {
+            if !logged {
+                overviewAutoWakeButton.configuration?.title = CWL("未登录")
+                overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
+            } else if !bound {
                 overviewAutoWakeButton.configuration?.title = CWL("未绑定")
                 overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
             } else if wake && !master {
@@ -7640,6 +7649,11 @@ private enum ZeehoNativeLoginAPI {
         }
         var headers = gatewayHeaders(url: url, method: "POST", query: "", body: bodyText)
         headers["User-Agent"] = "okhttp/4.9.2"
+        headers["appid"] = appId
+        headers["Accept"] = "*/*"
+        headers["Accept-Language"] = "zh-CN"
+        headers["interfaceversion"] = "2"
+        headers["x-app-info"] = "MOBILE|iOS|17.5.1|ZEEHO_APP|3.0.5|iPhone|iPhone 15 Pro|1179*2556|\(randomLetters(32).uppercased())|WWAN|iOS"
         request(url: url, method: "POST", headers: headers, body: body) { result in
             switch result {
             case .failure(let error): completion(.failure(error))

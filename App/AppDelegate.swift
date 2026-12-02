@@ -119,7 +119,7 @@ final class AutoStartPolicy: @unchecked Sendable {
         let (enabled, wake, blocked) = lock.withLock {
             (masterEnabled, backgroundWakeEnabled, blockedUntilManualStart)
         }
-        return enabled && wake && !blocked
+        return enabled && wake && !blocked && ZeehoWakeStore.load() != nil
     }
 
     func setReadinessCheck(_ check: (() -> Bool)?) {
@@ -726,6 +726,15 @@ final class VehicleAutoStartSettingsController: UITableViewController {
     }
 
     @objc private func backgroundWakeChanged(_ sender: UISwitch) {
+        if sender.isOn, ZeehoWakeStore.load() == nil {
+            sender.setOn(false, animated: true)
+            let alert = UIAlertController(title: CWL("还没有账号资料"),
+                                          message: CWL("请先在「极核 BLE 唤醒」里登录极核账号并获取唤醒密钥，再打开自动唤醒。"),
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
+            present(alert, animated: true)
+            return
+        }
         if sender.isOn, snapshot.boundBLEUUID == nil && snapshot.boundClassicUID == nil {
             sender.setOn(false, animated: true)
             let alert = UIAlertController(title: CWL("还没有绑定车机蓝牙"),
@@ -811,10 +820,12 @@ final class VehicleAutoStartSettingsController: UITableViewController {
                 cell.accessoryView = toggle
             } else {
                 cell.textLabel?.text = CWL("自动唤醒（车机蓝牙后台唤醒）")
-                cell.detailTextLabel?.text = AutoStartPolicy.shared.backgroundWakeEnabled
-                    ? CWL("已开启 · 后台 BLE 重连可尝试启动") : CWL("已关闭 · 不影响普通自动启动")
+                cell.detailTextLabel?.text = ZeehoWakeStore.load() == nil
+                    ? CWL("未登录 · 请先获取唤醒密钥")
+                    : AutoStartPolicy.shared.backgroundWakeEnabled
+                        ? CWL("已开启 · 后台 BLE 重连可尝试启动") : CWL("已关闭 · 不影响普通自动启动")
                 let toggle = UISwitch()
-                toggle.isOn = AutoStartPolicy.shared.backgroundWakeEnabled
+                toggle.isOn = AutoStartPolicy.shared.backgroundWakeEnabled && ZeehoWakeStore.load() != nil
                 toggle.addTarget(self, action: #selector(backgroundWakeChanged(_:)), for: .valueChanged)
                 cell.accessoryView = toggle
             }

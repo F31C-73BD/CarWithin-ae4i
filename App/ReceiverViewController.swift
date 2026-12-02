@@ -155,6 +155,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoReconnectWaiting = false
     private var autoReconnectAttempt = 0
     private var autoReconnectRetry: DispatchWorkItem?
+    private var autoReconnectSettleTask: DispatchWorkItem?
     private var autoReconnectStarting = false
     /// 自动停止（蓝牙断开）触发的 stop，不清等待状态。
     private var autoStoppingForLinkLoss = false
@@ -3099,6 +3100,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoReconnectStarting = false
         autoReconnectAttempt = 0
         autoReconnectRetry?.cancel(); autoReconnectRetry = nil
+        autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
         awaitingOutputConnection = false
         outputConnected = true
         markCastConnected()
@@ -3817,7 +3819,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func handleAutoStart(reason: String) {
         if autoReconnectWaiting, !running, !waitingForNetwork {
-            attemptAutoReconnect(reason: reason)
+            // 先等 3 秒：只是路过/蓝牙抖一下就不投，稳定连上才恢复。
+            scheduleSettleAutoReconnect(reason: reason)
             return
         }
         guard !running, !waitingForNetwork else {
@@ -3856,6 +3859,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         AutoStartCoordinator.shared.noteAutoStop()
         let wasCasting = running
         let linkLoss = reason.contains(CWL("蓝牙已断开"))
+        if linkLoss {
+            autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
+        }
         guard running || waitingForNetwork else {
             log(CWL("自动停止（{1}）：当前没有会话", [reason]))
             if linkLoss, wasCasting { enterAutoReconnectWaiting(reason: reason) }
@@ -3887,6 +3893,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoReconnectWaiting = false
         autoReconnectAttempt = 0
         autoReconnectRetry?.cancel(); autoReconnectRetry = nil
+        autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
         autoReconnectStarting = false
         log(CWL("[RC] 已取消等待仪表回来"))
         statusLabel.text = CWL("未启动")
@@ -3903,6 +3910,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if savedPrefix != localPrefix { return false }
         }
         return true
+    }
+
+    /// 蓝牙回来后先等 3 秒再恢复：避免只是路过、蓝牙抖一下就启动。
+    private func scheduleSettleAutoReconnect(reason: String) {
+        autoReconnectSettleTask?.cancel()
+        log(CWL("[RC] 蓝牙已回来，等 3 秒确认稳定（{1}）", [reason]))
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.autoReconnectWaiting, !self.running else { return }
+            let snapshot = VehicleAutoStartManager.shared.snapshot
+            guard snapshot.bleConnected || snapshot.classicConnected else {
+                self.log(CWL("[RC] 3 秒内蓝牙又断开，继续等待"))
+                return
+            }
+            self.attemptAutoReconnect(reason: reason)
+        }
+        autoReconnectSettleTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
     private func attemptAutoReconnect(reason: String) {
@@ -4268,6 +4292,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             autoReconnectWaiting = false
             autoReconnectStarting = false
             autoReconnectRetry?.cancel(); autoReconnectRetry = nil
+            autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
         }
         // BLE 唤醒连接在投屏结束时释放，并把仪表蓝牙交还自动启动。
         if zeehoBleWake != nil {

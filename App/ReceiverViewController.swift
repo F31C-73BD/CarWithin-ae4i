@@ -2637,7 +2637,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             statusLabel.text = message
         }
     }
-    }
 
     /// 协商已通过却迟迟没有首帧：自动落盘抓包。全系自适应按 10 秒推进组合，其余车型走 JPEG 回退。
     private func scheduleNegotiationWatchdog() {

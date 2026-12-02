@@ -714,6 +714,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var castPhase: CastPhase = .idle
     private var castStartedAt: Date?
     private var castTimeoutTask: DispatchWorkItem?
+    private var handshakeWatchdog: DispatchWorkItem?
     private var castPreflightInFlight = false
     private var castPreflightPassed = false
     private var castPreflightStartedAt: Date?
@@ -2689,11 +2690,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         castTimeoutTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: task)
+        handshakeWatchdog?.cancel()
+        let handshake = DispatchWorkItem { [weak self] in
+            guard let self, self.running, !self.outputConnected, !self.testingCasting, !self.zeehoTestRunning else { return }
+            self.log(CWL("5 秒内没有媒体配置，尝试改用 JPEG 启动"))
+            self.retryWithJPEGIfPossible()
+        }
+        handshakeWatchdog = handshake
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: handshake)
     }
 
     private func markCastConnected() {
         castTimeoutTask?.cancel()
         castTimeoutTask = nil
+        handshakeWatchdog?.cancel()
+        handshakeWatchdog = nil
         castStartedAt = nil
         castPhase = .streaming
         refreshHomeHeaderAndButtons()
@@ -2708,6 +2719,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         castTimeoutTask?.cancel()
         castTimeoutTask = nil
+        handshakeWatchdog?.cancel()
+        handshakeWatchdog = nil
         castStartedAt = nil
         castPhase = .failed(message)
         outputConnected = false
@@ -3947,6 +3960,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         displayedVideo = false; didRequestImmediatePiP = false
         castTimeoutTask?.cancel()
         castTimeoutTask = nil
+        handshakeWatchdog?.cancel()
+        handshakeWatchdog = nil
         castStartedAt = nil
         if case .failed = castPhase {
             // 保留失败状态，直到用户重新启动。

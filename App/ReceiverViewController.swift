@@ -708,6 +708,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var castStartedAt: Date?
     private var castTimeoutTask: DispatchWorkItem?
     private var castPreflightInFlight = false
+    private var castPreflightStartedAt: Date?
+    private var castPreflightTimer: Timer?
     private var checkingForUpdates = false
     private var updateCheckTask: Task<Void, Never>?
     private var updateTimer: Timer?
@@ -2590,6 +2592,47 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshInlinePreview()
     }
 
+    private func beginWiFiPreflight() {
+        castPreflightInFlight = true
+        castPreflightStartedAt = Date()
+        castPhase = .connecting
+        statusLabel.text = CWL("正在连接仪表 Wi-Fi…")
+        refreshHomeHeaderAndButtons()
+        log(CWL("启动前等待仪表 Wi-Fi 稳定"))
+        castPreflightTimer?.invalidate()
+        let check: (Timer) -> Void = { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.updateCurrentWiFiName()
+            self.refreshNetworkAddresses()
+            let expected = (WiFiPresetStore.selected()?.ssid ?? self.ssidField.text ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let ssidOK = expected.isEmpty || self.currentWiFiName?.caseInsensitiveCompare(expected) == .orderedSame
+            let localOK = ReceiverConfiguration.wifiIPv4Address() != nil
+            let elapsed = self.castPreflightStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+            if ssidOK, localOK, elapsed >= 1.0 {
+                timer.invalidate()
+                self.castPreflightTimer = nil
+                self.castPreflightInFlight = false
+                self.castPreflightStartedAt = nil
+                self.log(CWL("仪表 Wi-Fi 已稳定，开始启动"))
+                self.toggleReceiver()
+            } else if elapsed >= 8 {
+                timer.invalidate()
+                self.castPreflightTimer = nil
+                self.castPreflightInFlight = false
+                self.castPreflightStartedAt = nil
+                self.castPhase = .failed(CWL("仪表 Wi-Fi 未稳定"))
+                self.statusLabel.text = CWL("仪表连接失败：仪表 Wi-Fi 未稳定")
+                self.log(CWL("仪表连接失败：8 秒内仪表 Wi-Fi 未稳定"))
+                self.refreshHomeHeaderAndButtons()
+                self.refreshInlinePreview()
+            }
+        }
+        castPreflightTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true, block: check)
+        RunLoop.main.add(castPreflightTimer!, forMode: .common)
+        check(castPreflightTimer!)
+    }
+
     private func beginCastConnect() {
         castTimeoutTask?.cancel()
         castStartedAt = Date()
@@ -3540,17 +3583,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if !performingAutoStart, !restartingAutomatically, !castPreflightInFlight,
            waitsForExternalOutput, outputMode.zeehoProfile != nil {
-            castPreflightInFlight = true
-            castPhase = .connecting
-            statusLabel.text = CWL("正在连接仪表 Wi-Fi…")
-            refreshHomeHeaderAndButtons()
-            log(CWL("启动前等待仪表 Wi-Fi 稳定"))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                guard let self, !self.running else { return }
-                self.castPreflightInFlight = false
-                self.refreshNetworkAddresses()
-                self.toggleReceiver()
-            }
+            beginWiFiPreflight()
             return
         }
         if !performingAutoStart {

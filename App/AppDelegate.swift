@@ -182,6 +182,7 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
         var enabled = false
         var bluetoothState: CBManagerState = .unknown
         var isScanning = false
+        var scanSecondsRemaining = 0
         var showWeak = false
         var boundBLEUUID: UUID?
         var boundBLEName: String?
@@ -205,6 +206,8 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
     private let queue = DispatchQueue(label: "CarWithin.vehicle-autostart", qos: .userInitiated)
     private let lock = NSLock()
     private var central: CBCentralManager?
+    private var scanTimer: DispatchSourceTimer?
+    private var scanDeadline: Date?
     private var pendingPeripheral: CBPeripheral?
     private var connectedPeripheral: CBPeripheral?
     private var routeObserver: NSObjectProtocol?
@@ -266,7 +269,26 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
             self.lock.withLock {
                 self.state.discovered.removeAll()
                 self.state.isScanning = true
+                self.state.scanSecondsRemaining = 10
             }
+            self.scanDeadline = Date().addingTimeInterval(10)
+            self.scanTimer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now() + 1, repeating: 1)
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                let remaining = max(0, Int(ceil(self.scanDeadline?.timeIntervalSinceNow ?? 0)))
+                self.lock.withLock { self.state.scanSecondsRemaining = remaining }
+                if remaining <= 0 {
+                    self.scanTimer?.cancel(); self.scanTimer = nil
+                    self.manualScan = false
+                    self.central?.stopScan()
+                    self.lock.withLock { self.state.isScanning = false }
+                }
+                self.emit()
+            }
+            self.scanTimer = timer
+            timer.resume()
             central.scanForPeripherals(withServices: nil,
                                        options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
             self.emit()
@@ -276,9 +298,14 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
     func stopScan() {
         queue.async { [weak self] in
             guard let self else { return }
+            self.scanTimer?.cancel(); self.scanTimer = nil
+            self.scanDeadline = nil
             self.manualScan = false
             self.central?.stopScan()
-            self.lock.withLock { self.state.isScanning = false }
+            self.lock.withLock {
+                self.state.isScanning = false
+                self.state.scanSecondsRemaining = 0
+            }
             self.emit()
         }
     }
@@ -696,7 +723,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         VehicleAutoStartManager.shared.onSnapshot = { [weak self] snap in
             self?.snapshot = snap
             self?.navigationItem.rightBarButtonItems?.first?.title = snap.isScanning
-                ? CWL("停止扫描") : CWL("扫描 BLE")
+                ? CWL("停止扫描（{1}s）", [String(snap.scanSecondsRemaining)]) : CWL("扫描 BLE")
             self?.navigationItem.rightBarButtonItems?.last?.title = snap.showWeak
                 ? CWL("弱信号开") : CWL("弱信号关")
             self?.tableView.reloadData()

@@ -391,14 +391,11 @@ final class TailingConnection: @unchecked Sendable {
                     "currentTimeZone": TimeZone.current.identifier
                 ])
             case 0x80000010:
-                // 与安卓修正一致：这是“不支持”回应，不是请求。可选状态不被支持时，
-                // 仍等待身份、媒体配置与启动三个必要条件，不触发额外状态发送。
+                // 0x80000010 是“某条控制消息不支持”的回应，不一定是开始投屏失败。
+                // 以前直接补握手/现在直接判失败都会过早关闭会话；这里记录后继续等 0x10。
                 if !reportedUnsupported {
                     reportedUnsupported = true
-                    log(CWL("仪表报告不支持某项控制消息（0x80000010），不再同连接重复握手"))
-                }
-                if zeehoMirrorRequested {
-                    throw TailingError.protocolFailure(CWL("仪表不支持开始投屏（0x80000010）"))
+                    log(CWL("仪表报告不支持某项控制消息（0x80000010），继续等待媒体协商"))
                 }
                 continue
             case 0x20021, 0x20031, 0x204c1, 0x20491, 0x20051, 0x20591, 0x205a1, 0x70000001:

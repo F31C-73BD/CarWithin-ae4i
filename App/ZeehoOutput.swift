@@ -80,7 +80,17 @@ final class ZeehoOutput {
         private var decodeError: Error?
         private var encoded: Result<H264EncodedFrame, Error>?
 
-        private let connection: TailingConnection
+        // 1.5.7：PXC 连接可替换——第一次没回 10711 时只重连 PXC，不重启 CarPlay。
+        private let localAddress: String
+        private let targetAddress: String
+        private let displayProfile: TailingDisplayProfile
+        private let phone: TailingPhoneInfo
+        private let connectionLock = NSLock()
+        private var _connection: TailingConnection
+        private var connection: TailingConnection {
+            get { connectionLock.withLock { _connection } }
+            set { connectionLock.withLock { _connection = newValue } }
+        }
         private let frameRate: ZeehoFrameRate
         private let sourceSize: InstrumentFrameSize
         private let bitrate: Int
@@ -150,8 +160,12 @@ final class ZeehoOutput {
             self.testPattern = testPattern
             self.testLabel = testLabel
             self.intro = intro
+            self.localAddress = localAddress
+            self.targetAddress = targetAddress
+            self.displayProfile = profile
+            self.phone = phone
             self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay && !testPattern && !intro
-            self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
+            self._connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                 profile: profile, phone: phone, onKeyEvent: onKeyEvent, log: onLog)
             self.onState = onState
             self.onLog = onLog
@@ -178,9 +192,45 @@ final class ZeehoOutput {
         func start() {
             report(CWL("正在连接极核仪表…"))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
+                // 1.5.7：第一次没回 10711 时只重连 PXC（保留 CarPlay 与编码器），
+                // 比整段重启快约 1.5~2 秒；最多 3 次，全失败才交给上层。
+                let maxAttempts = 3
+                var attempt = 0
+                var size: InstrumentFrameSize?
+                while active {
+                    attempt += 1
+                    do {
+                        size = try connection.start()
+                        break
+                    } catch {
+                        let raw = error.localizedDescription
+                        connection.close()
+                        guard active else { break }
+                        if attempt < maxAttempts, Self.retryablePXC(raw) {
+                            onLog(CWL("极核连接失败（原始）：{1}；0.6 秒后只重连 PXC（第 {2}/{3} 次）",
+                                      [raw, String(attempt + 1), String(maxAttempts)]))
+                            report(CWL("正在重连极核仪表（第 {1}/{2} 次）…",
+                                       [String(attempt + 1), String(maxAttempts)]))
+                            connection = makeConnection()
+                            Thread.sleep(forTimeInterval: 0.6)
+                            continue
+                        }
+                        let tried = attempt > 1
+                            ? CWL("（已自动重连 {1} 次）", [String(attempt)])
+                            : ""
+                        onLog(CWL("极核连接失败（原始）：{1}{2}", [raw, tried]))
+                        report(CWL("极核连接失败：{1}{2}",
+                                   [String(describing: Self.friendly(raw)), tried]))
+                        break
+                    }
+                }
+                guard let size, active else {
+                    connection.close()
+                    queue.async { [self] in close() }
+                    return
+                }
+                if attempt > 1 { onLog(CWL("极核第 {1} 次尝试连上仪表", [String(attempt)])) }
                 do {
-                    let size = try connection.start()
-                    guard active else { return }
                     if intro && !testPattern {
                         introStartedAt = ProcessInfo.processInfo.systemUptime
                         queue.sync { introSource = ZeehoIntroSource(size: size) }
@@ -203,59 +253,68 @@ final class ZeehoOutput {
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         while active {
-                            try connection.checkHealth()
-                            let elapsed = ProcessInfo.processInfo.systemUptime - introStartedAt
-                            let state = queue.sync { () -> (Bool, Bool) in
-                                let carPlayReady = latest != nil
-                                let introActive = introSource.map {
-                                    !$0.canUseCarPlay(hasCarPlay: carPlayReady, elapsed: elapsed)
-                                } ?? false
-                                return (carPlayReady, introActive)
-                            }
-                            let ready = testPattern || state.0 || state.1
-                            if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
-                            let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
-                            if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
-                            try connection.waitForH264Request()
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? min(20, frameRate.rawValue) : frameRate.rawValue))
-                            guard active else { break }
-                            let result = queue.sync { () -> H264EncodedFrame? in
-                                guard active else { return nil }
-                                if testPattern {
-                                    guard let frame = testCanvas.render(width: size.width, height: size.height,
-                                                                        fps: frameRate.rawValue,
-                                                                        label: testLabel) else { return nil }
-                                    return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                            // 上游 1.0.8：每帧一层 autoreleasepool，避免 IOSurface/CIImage 滞留
+                            // 导致的 VideoToolbox -12912、媒体服务重置和闪退。
+                            let shouldStop = try autoreleasepool { () throws -> Bool in
+                                try connection.checkHealth()
+                                let elapsed = ProcessInfo.processInfo.systemUptime - introStartedAt
+                                let state = queue.sync { () -> (Bool, Bool) in
+                                    let carPlayReady = latest != nil
+                                    let introActive = introSource.map {
+                                        !$0.canUseCarPlay(hasCarPlay: carPlayReady, elapsed: elapsed)
+                                    } ?? false
+                                    return (carPlayReady, introActive)
                                 }
-                                if state.1, let introSource,
-                                   let frame = introSource.frame(elapsed: elapsed) {
-                                    return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
-                                }
-                                guard let image = latest else { return nil }
-                                return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
-                            }
-                            guard let result else {
-                                // Preserve the pending pull request until an encodable frame is available.
-                                var recovered: H264EncodedFrame?
-                                // 与春风一致：最多等 3 秒（60 × 0.05s）以容忍锁屏重建期间的编码恢复与关键帧到达。
-                                for _ in 0..<60 where active && recovered == nil {
-                                    Thread.sleep(forTimeInterval: 0.05)
-                                    recovered = queue.sync {
-                                        guard let image = latest else { return nil }
-                                        return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                let ready = testPattern || state.0 || state.1
+                                if !ready { Thread.sleep(forTimeInterval: 0.05); return false }
+                                let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
+                                if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); return false }
+                                try connection.waitForH264Request()
+                                // 开场动画限 15 FPS（1.5.7），降编码负载、少触发 -12905。
+                                nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? min(15, frameRate.rawValue) : frameRate.rawValue))
+                                guard active else { return true }
+                                let result = queue.sync { () -> H264EncodedFrame? in
+                                    guard active else { return nil }
+                                    if testPattern {
+                                        guard let frame = testCanvas.render(width: size.width, height: size.height,
+                                                                            fps: frameRate.rawValue,
+                                                                            label: testLabel) else { return nil }
+                                        return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                                     }
+                                    if state.1, let introSource,
+                                       let frame = introSource.frame(elapsed: elapsed) {
+                                        return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                    }
+                                    guard let image = latest else { return nil }
+                                    return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                                 }
-                                guard let recovered else { throw TailingError.timeout(CWL("等待 H.264 编码画面")) }
-                                try connection.sendH264(recovered.data)
+                                guard let result else {
+                                    // Preserve the pending pull request until an encodable frame is available.
+                                    var recovered: H264EncodedFrame?
+                                    // 与春风一致：最多等 3 秒（60 × 0.05s）以容忍锁屏重建期间的编码恢复与关键帧到达。
+                                    for _ in 0..<60 where active && recovered == nil {
+                                        Thread.sleep(forTimeInterval: 0.05)
+                                        recovered = autoreleasepool {
+                                            queue.sync {
+                                                guard let image = latest else { return nil }
+                                                return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                            }
+                                        }
+                                    }
+                                    guard let recovered else { throw TailingError.timeout(CWL("等待 H.264 编码画面")) }
+                                    try connection.sendH264(recovered.data)
+                                    first = false
+                                    reportFrameSent(size: size)
+                                    onFrameSent?()
+                                    return false
+                                }
+                                try connection.sendH264(result.data)
                                 first = false
                                 reportFrameSent(size: size)
                                 onFrameSent?()
-                                continue
+                                return false
                             }
-                            try connection.sendH264(result.data)
-                            first = false
-                            reportFrameSent(size: size)
-                            onFrameSent?()
+                            if shouldStop { break }
                         }
                     }
                 } catch {
@@ -271,6 +330,21 @@ final class ZeehoOutput {
         }
 
         private var active: Bool { lock.withLock { !cancelled } }
+
+        /// 只重建 PXC 连接，不动 CarPlay/编码器。
+        private func makeConnection() -> TailingConnection {
+            TailingConnection(localIP: localAddress, targetIP: targetAddress,
+                              profile: displayProfile, phone: phone,
+                              onKeyEvent: onKeyEvent, log: onLog)
+        }
+
+        /// 尺寸/身份类错误重连也不会变好；其余（10711 不回、超时、连接被重置）都值得只重连 PXC。
+        private static func retryablePXC(_ raw: String) -> Bool {
+            for text in ["配置不符", "媒体尺寸", "不支持尺寸", "身份回显", "MFI"] where raw.contains(text) {
+                return false
+            }
+            return true
+        }
 
         func cancel() {
             lock.withLock { cancelled = true }
@@ -443,7 +517,9 @@ final class ZeehoOutput {
         }
 
         private func encode(_ image: CVPixelBuffer, size: InstrumentFrameSize, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
-            do {
+            // 上游 1.0.8：编码每帧也包 autoreleasepool，避免 CIImage/IOSurface 滞留。
+            autoreleasepool { () -> H264EncodedFrame? in
+                do {
                 if !loggedSource {
                     loggedSource = true
                     let source = InstrumentFrameSize(width: CVPixelBufferGetWidth(image),
@@ -480,6 +556,8 @@ final class ZeehoOutput {
                 if introSource != nil {
                     introSource?.stopAudio()
                     introSource = nil
+                    // 本次运行后面再启动时直接跳过开场动画（见 OpeningAnimationSettings.failedThisLaunch）。
+                    OpeningAnimationSettings.markFailed()
                     onLog(CWL("开场动画编码失败，提前切 CarPlay"))
                 }
                 let nsError = error as NSError
@@ -494,6 +572,7 @@ final class ZeehoOutput {
                     logCodecFailure(CWL("编码"), error)
                 }
                 return nil
+                }
             }
         }
 

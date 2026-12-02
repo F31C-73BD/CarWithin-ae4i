@@ -140,16 +140,17 @@ final class TailingConnection: @unchecked Sendable {
         }
         defer { announcement.close() }
         // 正常 20 秒总超时；但极核的失败几乎都是「10922 握手完、10711 一直不回」，
-        // 这种情况等 20 秒没有意义：开始投屏发出后 3 秒还没有辅助通道就直接失败，
-        // 交给上层自动重连（实测重连一次就有机会成功）。
-        let deadline = Date().addingTimeInterval(20)
+        // 这种情况等 20 秒没有意义：开始投屏发出后 2 秒还没有辅助通道就直接失败，
+        // 交给上层重连（1.5.6 实测 10711 成功时都在 0~1 秒内回连）。
+        // 极核整段等待也缩到 6 秒：上层会在同一次点击里重连 3 次，不必一次等满 20 秒。
+        let deadline = Date().addingTimeInterval(isZeeho ? 6 : 20)
         var mirrorDeadline: Date?
         condition.lock()
         defer { condition.unlock() }
         while !closed && failure == nil && (signedHUID == nil || video == nil || !mediaStarted || (isZeeho && !auxiliaryConnected)) {
             var waitUntil = deadline
             if isZeeho, zeehoMirrorRequested, !auxiliaryConnected {
-                if mirrorDeadline == nil { mirrorDeadline = Date().addingTimeInterval(3) }
+                if mirrorDeadline == nil { mirrorDeadline = Date().addingTimeInterval(2) }
                 if let mirrorDeadline, mirrorDeadline < waitUntil { waitUntil = mirrorDeadline }
             }
             if !condition.wait(until: waitUntil) {
@@ -477,7 +478,7 @@ final class TailingConnection: @unchecked Sendable {
         condition.broadcast()
     }
 
-    /// 仪表回了 0x80000010（不支持某条控制消息）但 1.6 秒内仍没有回连 10711：
+    /// 仪表回了 0x80000010（不支持某条控制消息）但 0.9 秒内仍没有回连 10711：
     /// 说明这次“开始投屏”没有被仪表接受，补发一次开始投屏再观察。
     /// 只在未回连辅助通道时触发一次，避免和状态机互相抢。
     private func scheduleMirrorStartRetry(_ socket: TailingSocket) {
@@ -487,14 +488,14 @@ final class TailingConnection: @unchecked Sendable {
         if needed { mirrorRetryScheduled = true }
         condition.unlock()
         guard needed else { return }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.6) { [weak self, weak socket] in
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.9) { [weak self, weak socket] in
             guard let self, let socket else { return }
             self.condition.lock()
             let stillNeeded = !self.auxiliaryConnected && !self.closed && self.failure == nil
             self.mirrorRetryScheduled = false
             self.condition.unlock()
             guard stillNeeded else { return }
-            self.log(CWL("1.6 秒内没有收到媒体通道回连，补发一次开始投屏"))
+            self.log(CWL("0.9 秒内没有收到媒体通道回连，补发一次开始投屏"))
             do {
                 try self.sendMirrorControl(socket, start: true, identifier: 6_001, timeout: 0.25)
             } catch {

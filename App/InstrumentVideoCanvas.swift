@@ -10,6 +10,8 @@ final class InstrumentVideoCanvas {
     private var bmsOverlay: CIImage?
     private var bmsConfiguration = ANTBMSCardConfiguration()
     private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+    /// 上游 1.0.8：缓存颜色空间，避免每帧创建。
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
     private var cachedJPEG: Data?
     private var cachedBounds: CGRect?
 
@@ -20,13 +22,15 @@ final class InstrumentVideoCanvas {
     }
 
     func jpeg(_ image: CVPixelBuffer, in bounds: CGRect, refresh: Bool) -> Data? {
-        if refresh || cachedJPEG == nil || cachedBounds != bounds {
-            cachedJPEG = compositor.jpegRepresentation(of: fittedCanvas(image, in: bounds),
-                colorSpace: CGColorSpaceCreateDeviceRGB(),
-                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.8])
-            cachedBounds = bounds
+        autoreleasepool { () -> Data? in
+            if refresh || cachedJPEG == nil || cachedBounds != bounds {
+                cachedJPEG = compositor.jpegRepresentation(of: fittedCanvas(image, in: bounds),
+                    colorSpace: colorSpace,
+                    options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.8])
+                cachedBounds = bounds
+            }
+            return cachedJPEG
         }
-        return cachedJPEG
     }
 
     private enum CanvasError: LocalizedError {
@@ -69,7 +73,9 @@ final class InstrumentVideoCanvas {
         }
         guard let buffer else { throw CanvasError.allocation(kCVReturnError) }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        compositor.render(fittedCanvas(image, in: bounds), to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+        autoreleasepool {
+            compositor.render(fittedCanvas(image, in: bounds), to: buffer, bounds: bounds, colorSpace: colorSpace)
+        }
         return buffer
     }
 
@@ -100,6 +106,8 @@ final class InstrumentVideoCanvas {
 /// UIKit 的 UIGraphicsImageRenderer 要求主线程，会在后台崩溃（实测闪退），所以不能用。
 final class TestPatternCanvas {
     private var pools: [String: CVPixelBufferPool] = [:]
+    /// 上游 1.0.8：缓存颜色空间，避免每帧创建。
+    private static let colorSpace = CGColorSpaceCreateDeviceRGB()
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
@@ -135,7 +143,7 @@ final class TestPatternCanvas {
         guard let base = CVPixelBufferGetBaseAddress(buffer),
               let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      space: Self.colorSpace,
                                       bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
             return nil
         }

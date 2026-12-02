@@ -389,6 +389,8 @@ final class ZeehoKeyTranslator: @unchecked Sendable {
 enum OpeningAnimationSettings {
     private static let key = "zeehoOpeningAnimationEveryStart"
     private(set) static var hasStartedThisLaunch = false
+    /// 本次运行里开场动画编码失败过：后续启动直接跳过，避免再触发 -12905 拖慢出画。
+    private(set) static var failedThisLaunch = false
 
     static var everyStart: Bool {
         get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
@@ -397,6 +399,10 @@ enum OpeningAnimationSettings {
 
     static func markStarted() {
         hasStartedThisLaunch = true
+    }
+
+    static func markFailed() {
+        failedThisLaunch = true
     }
 }
 

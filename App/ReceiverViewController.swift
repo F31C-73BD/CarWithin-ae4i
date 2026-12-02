@@ -250,6 +250,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var castAutoRetryAttempts = 0
     static let castAutoRetryLimit = 3
     var castAutoRetryTask: DispatchWorkItem?
+    /// 正在只重连 PXC 时的短提示（首页状态与按钮用）。
+    var castRetryText: String?
+    /// 本次启动的重连结果，写进一键诊断头部。
+    var castAttemptSummary: String?
     /// “协商通过但迟迟没有首帧”的看门狗（AE3 Pro / AE6 U 这类）。
     var negotiationWatchdog: DispatchWorkItem?
     /// 极核「全系自适应」：当前正在尝试的组合下标（0..<ZeehoAdaptiveCombo.allCases.count）。
@@ -359,6 +363,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func updateZeehoStatus(_ message: String) {
         if testingCasting, zeehoTestRunning, zeehoTestGroupIndex != nil {
             noteZeehoTestState(message)
+        }
+        // PXC-only 重连：首页状态显示「正在重连（第 N/3 次）」，连上/失败后清掉。
+        if message.contains(CWL("正在重连极核仪表")) {
+            castRetryText = message.replacingOccurrences(of: CWL("极核仪表"), with: "")
+            if !testingCasting, !zeehoTestRunning { statusLabel.text = message }
+        } else if message.contains(CWL("正在投屏")) || message.contains(CWL("仪表已连接")) || message.contains(CWL("连接失败")) {
+            castRetryText = nil
         }
         let streaming = message.contains(CWL("正在投屏"))
         if streaming {
@@ -1924,7 +1935,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStatusLabel.text = CWL("投屏中")
             homeStatusLabel.textColor = .systemGreen
         case .connecting:
-            homeStatusLabel.text = CWL("正在连接仪表画面…")
+            homeStatusLabel.text = castRetryText ?? CWL("正在连接仪表画面…")
             homeStatusLabel.textColor = .systemOrange
         case .failed(let message):
             homeStatusLabel.text = message.contains(CWL("连接失败")) ? CWL("仪表连接失败") : message
@@ -1934,8 +1945,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStatusLabel.textColor = runningState ? .systemOrange : (waiting ? .systemOrange : .secondaryLabel)
         }
         homeStartButton.isEnabled = true
-        homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
-        homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
+        if runningState, castRetryText != nil {
+            homeStartButton.configuration?.title = CWL("取消重连")
+            homeStartButton.configuration?.image = UIImage(systemName: "xmark")
+        } else {
+            homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
+            homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
+        }
         homeTestButton.configuration?.title = CWL("测试投屏")
         homeTestButton.isEnabled = outputMode.zeehoProfile != nil && !runningState
     }
@@ -2624,6 +2640,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             castJPEGFallbackPending = false
             castAutoRetryAttempts = 0
             castAutoRetryTask?.cancel(); castAutoRetryTask = nil
+            castAttemptSummary = nil
         }
         mismatchFixAttempted = false
         if !restartingAutomatically {
@@ -2706,16 +2723,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         castTimeoutTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: task)
+        // 5 秒“没有媒体配置”看门狗已移除：1.5.7 起由 ZeehoOutput 在内部只重连 PXC
+        // （最多 3 次、每次 2 秒判定），这里再判失败会把它打断。兜底交给上面的 30 秒任务。
         handshakeWatchdog?.cancel()
-        let handshake = DispatchWorkItem { [weak self] in
-            guard let self, self.running, !self.outputConnected, !self.testingCasting, !self.zeehoTestRunning else { return }
-            // 以前这里只打“改用 JPEG”然后什么也不做（JPEG 开关还会被自适应组合覆盖），
-            // 结果每次失败都白等 20 秒。现在直接结束本次连接，由 markCastFailed 决定是否自动重连。
-            self.log(CWL("5 秒内没有媒体配置，结束本次连接"))
-            self.markCastFailed(CWL("仪表连接失败：5 秒内没有回媒体配置"))
-        }
-        handshakeWatchdog = handshake
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: handshake)
+        handshakeWatchdog = nil
     }
 
     private func markCastConnected() {
@@ -2783,6 +2794,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func shouldAutoRetryCast(_ message: String) -> Bool {
         guard !testingCasting, !zeehoTestRunning, zeehoTestGroupIndex == nil else { return false }
         guard outputMode.zeehoProfile != nil else { return false }
+        // ZeehoOutput 已经在内部只重连 PXC 3 次了；再整段重启会变成 6~9 次，太吵。
+        if message.contains(CWL("已自动重连")) { return false }
         // 「兼容自适应」自己会逐组切换协议栈，别和这里的重连抢。
         if outputMode == .zeehoAdaptive, zeehoStartMode == .adaptive { return false }
         // 尺寸/车型不匹配重连也不会变好，交给用户换车型。
@@ -3841,6 +3854,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             configureDisplay(&config)
             config.zeehoTestPattern = testPatternMode
             config.zeehoIntro = !testPatternMode && !testingCasting
+                && !OpeningAnimationSettings.failedThisLaunch
                 && (OpeningAnimationSettings.everyStart || !OpeningAnimationSettings.hasStartedThisLaunch)
             if testPatternMode, let index = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(index) {
                 let combo = ZeehoAdaptiveCombo.allCases[index]
@@ -4000,6 +4014,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         castPreflightTimer = nil
         castAutoRetryTask?.cancel()
         castAutoRetryTask = nil
+        castRetryText = nil
         if castPreflightInFlight {
             castPreflightInFlight = false
             castPreflightPassed = false
@@ -4417,11 +4432,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !logView.text.isEmpty { logView.scrollRangeToVisible(NSRange(location: logView.text.utf16.count - 1, length: 1)) }
         }
         LocalDiagnosticLog.append("\(timestamp)  \(message)")
+        // 一键诊断头部要能看到“本次启动第几次才连上/是否连续失败”。
+        if message.contains(CWL("次尝试连上仪表")) || message.contains(CWL("次连接成功")) || message.contains(CWL("已自动重连")) {
+            castAttemptSummary = message
+        }
         if message.contains(CWL("媒体协商完成")), zeehoTestGroupIndex == nil, !zeehoTestRunning { scheduleNegotiationWatchdog() }
         detectMeterInfo(message)
         if let range = message.range(of: CWL("极核连接失败（原始）：")) {
             let raw = String(message[range.upperBound...])
-            handleZeehoFailure(raw)
+            // 1.5.7：Session 内部已经在只重连 PXC；普通投屏不再排控制器级自动重启，避免互相打断。
+            // 测试投屏仍要在最终失败时交给组合流程收尾。
+            let intermediate = message.contains(CWL("只重连 PXC"))
+            let finalManaged = message.contains(CWL("已自动重连")) && !testingCasting && !zeehoTestRunning
+            if !intermediate, !finalManaged { handleZeehoFailure(raw) }
             let summary = zeehoFailureSummary(raw)
             log(CWL("[诊断] ") + summary)
             zeehoStatsLabel.text = CWL("诊断：") + summary
@@ -6819,6 +6842,7 @@ extension ReceiverViewController {
         输出：\(headUnitOutput.selectedTitle)
         仪表：\(model) · \(size)
         识别：\(recognizedZeehoModel ?? "-")
+        本次启动：\(castAttemptSummary ?? "-")
         Wi-Fi：\(ssidField.text ?? "-")
         MFi：\(identity != nil ? CWL("已载入") : CWL("未载入"))
         唤醒密钥：\(ZeehoWakeStore.load() != nil ? CWL("已保存") : CWL("未保存"))

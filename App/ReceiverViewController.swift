@@ -262,6 +262,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 从日志里识别出的仪表信息（HUName / 上报分辨率）。
     var meterName: String?
     var meterSizeText: String?
+    var meterIsTestFixture = false
     private var currentZeehoFPS: Double?
     private var currentZeehoBitrateBps: Int?
     private let zeehoStatus = StatusLabel()
@@ -499,6 +500,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return nil
     }
 
+    /// AE8 面板 1280×675 是奇数；CarPlay/H.264 源画布补到 676。
+    private var zeehoSourcePreset: InstrumentFrameSize? {
+        guard let preset = effectiveZeehoPreset else { return nil }
+        if preset.width == 1280, preset.height == 675 {
+            return InstrumentFrameSize(width: 1280, height: 676)
+        }
+        return preset
+    }
+
+    private func carPlaySourceSize(_ reported: InstrumentFrameSize) -> InstrumentFrameSize {
+        if (zeehoDisplayModel?.contains("AE8") == true || recognizedZeehoModel?.contains("AE8") == true),
+           reported.width == 1280, reported.height == 675 {
+            return InstrumentFrameSize(width: 1280, height: 676)
+        }
+        return reported
+    }
+
+    private var zeehoEffectiveProfile: TailingDisplayProfile? {
+        if let sourcePreset = zeehoSourcePreset, sourcePreset.width == 1280, sourcePreset.height == 676 {
+            return .zeehoAE8
+        }
+        return outputMode.zeehoProfile
+    }
+
     private var startupHintTask: DispatchWorkItem?
     private var startupHintGeneration = UUID()
     private let connectionHelp = UILabel()
@@ -568,7 +593,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .zeehoAdaptive: return .zeehoAE4i
             case .zeehoAE5iPro: return .zeehoAE4i
             case .zeehoAE4Pro: return .zeehoAE4i
-            case .zeehoAE8: return .zeehoAE4i
+            case .zeehoAE8: return .zeehoAE8
             case .zeehoAE6: return .zeehoAE4i
             default: return nil
             }
@@ -1342,12 +1367,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return DisplayPlan(width: cfmoto.encodeWidth, height: cfmoto.encodeHeight,
                                fps: cfmoto.sourceFPS, codec: .h264, iconWidthMM: icon)
         }
-        if let profile = outputMode.zeehoProfile {
+        if let profile = zeehoEffectiveProfile {
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
             let size: InstrumentFrameSize
             if let locked = zeehoTestLockedSize {
                 // 测试投屏已完成识别：所有轮测都按锁定的尺寸走，车型/自动匹配不能再改。
-                size = locked
+                size = carPlaySourceSize(locked)
+            } else if let sourcePreset = zeehoSourcePreset {
+                size = sourcePreset
             } else {
                 // 全系自适应 / 一代屏 / 二代屏 / AE5i Pro：仪表上报尺寸后自动用上报尺寸做源画布，保证 1:1。
                 let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 || outputMode == .zeehoAE2
@@ -1880,10 +1907,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let fixed = effectiveZeehoPreset?.description
             let actual = meterSizeText
             let shownSize = actual ?? fixed
+            let testSuffix = meterIsTestFixture ? CWL(" · 测试仪表") : ""
             if let actual, let fixed, actual != fixed {
-                overviewVehicleValue.text = "\(model) · \(actual) · ⚠️"
+                overviewVehicleValue.text = "\(model) · \(actual) · ⚠️\(testSuffix)"
             } else {
-                overviewVehicleValue.text = shownSize.map { "\(model) · \($0)" } ?? "\(model) · " + CWL("分辨率未获取")
+                overviewVehicleValue.text = (shownSize.map { "\(model) · \($0)" } ?? "\(model) · " + CWL("分辨率未获取")) + testSuffix
             }
             let targetFPS = selectedZeehoAE4iFrameRate.rawValue
             let fpsText = currentZeehoFPS.map {
@@ -2006,9 +2034,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         zeehoStartMode = mode
         zeehoDisplayModel = mode == .model ? model : nil
-        zeehoAdaptiveSourceSize = effectiveZeehoPreset
+        zeehoAdaptiveSourceSize = zeehoSourcePreset
         zeehoAdaptiveAttemptIndex = 0
-        zeehoAdaptiveAutoMatched = effectiveZeehoPreset != nil && mode != .adaptive
+        zeehoAdaptiveAutoMatched = zeehoSourcePreset != nil && mode != .adaptive
         if let index = HeadUnitOutput.menuOrder.firstIndex(of: .zeehoAdaptive), outputMode != .zeehoAdaptive {
             headUnitOutput.selectedSegmentIndex = index
             headUnitOutputChanged()
@@ -2411,6 +2439,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let name = String(rest[..<end])
                 reportedName = name
                 if name != meterName { meterName = name; changed = true }
+                if message.contains(CWL("测试仪表")) { meterIsTestFixture = true }
             }
         }
         if let range = message.range(of: CWL("仪表报告 ")) {
@@ -2479,7 +2508,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if outputMode == .zeeho, reported.width <= 1024 {
             target = InstrumentFrameSize(width: 1024, height: reported.height)
         } else {
-            target = reported
+            target = carPlaySourceSize(reported)
         }
         let current = zeehoAdaptiveSourceSize ?? outputMode.zeehoProfile?.preferredSize
         guard target != current else { return }
@@ -2877,12 +2906,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: source), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
         config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
         if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
-        if let profile = outputMode.zeehoProfile {
+        if let profile = zeehoEffectiveProfile {
             if let testIndex = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(testIndex) {
                 // 测试投屏：无论当前选的是哪一档，都按「第 N 组」切换协议栈与媒体格式。
                 // 只改本次会话（zeehoJPEGSessionOverride），不写用户设置（见 BD）。
                 let combo = ZeehoAdaptiveCombo.allCases[testIndex]
-                config.zeehoProfile = combo.profile
+                config.zeehoProfile = combo.usesLegacyStack ? .zeeho62 : (zeehoEffectiveProfile == .zeehoAE8 ? .zeehoAE8 : combo.profile)
                 ReceiverConfiguration.zeehoJPEGSessionOverride = combo.jpeg
                 // 测试投屏：新栈 H.264 按 30 FPS / 15M，避免 60 FPS 在 AE4i 上直接失败；
                 // 新栈 JPEG 仍按 60 FPS / 15M；旧栈固定 25 FPS。
@@ -2902,7 +2931,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let combo: ZeehoAdaptiveCombo = known ? .newH264
                     : (ZeehoAdaptiveCombo.allCases.indices.contains(zeehoAdaptiveAttemptIndex)
                         ? ZeehoAdaptiveCombo.allCases[zeehoAdaptiveAttemptIndex] : .newH264)
-                config.zeehoProfile = combo.profile
+                config.zeehoProfile = known ? (zeehoEffectiveProfile ?? combo.profile) : combo.profile
                 // 只改本次会话，不写用户设置（见 BD）。
                 ReceiverConfiguration.zeehoJPEGSessionOverride = combo.jpeg
                 config.zeehoFrameRate = selectedZeehoFrameRate
@@ -4410,6 +4439,7 @@ extension ReceiverViewController {
         // 切换车型时清掉上一台仪表留下的识别信息与状态，避免「标题换了、内容还是上一台」。
         meterName = nil
         meterSizeText = nil
+        meterIsTestFixture = false
         currentZeehoFPS = nil
         currentZeehoBitrateBps = nil
         zeehoStatsLabel.text = nil
@@ -5116,6 +5146,7 @@ extension ReceiverViewController {
         zeehoTestConsecutiveNoSession = 0
         meterName = nil
         meterSizeText = nil
+        meterIsTestFixture = false
         log(CWL("测试投屏：先识别仪表并锁定尺寸/车型，识别成功后再做 3 轮稳定性测试"))
         refreshHomeHeaderAndButtons()
         startTestPatternPreview()
@@ -5146,6 +5177,7 @@ extension ReceiverViewController {
         zeehoTestCurrentSize = nil
         meterName = nil
         meterSizeText = nil
+        meterIsTestFixture = false
         zeehoAdaptiveAttemptIndex = index
         let text = CWL("识别仪表：第 {1}/{2} 组「{3}」", [
             String(index + 1), String(Self.zeehoComboCount), combo.title

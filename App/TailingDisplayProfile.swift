@@ -116,6 +116,8 @@ enum TailingDisplayProfile: Equatable, Sendable {
     case zeehoAE4i
     /// 极核 AE4 MAX（2025 款）6.2 寸：上报 1024×600，走新协议栈。
     case zeehoAE4Max25
+    /// 极核 AE8 MY25：面板 1280×675，H.264 编码高度取 676（CarPlay 要求偶数）。
+    case zeehoAE8
 
     var isZeeho: Bool { self != .tailing43 }
 
@@ -128,6 +130,7 @@ enum TailingDisplayProfile: Equatable, Sendable {
         // 按面板像素向 CarPlay 请求画面，缩放时才能一比一，不白白放大 2 倍。
         case .zeehoAE4i: return InstrumentFrameSize(width: 2048, height: 968)
         case .zeehoAE4Max25: return InstrumentFrameSize(width: 1024, height: 600)
+        case .zeehoAE8: return InstrumentFrameSize(width: 1280, height: 676)
         }
     }
 
@@ -173,6 +176,11 @@ enum TailingDisplayProfile: Equatable, Sendable {
                   reported.width >= reported.height, reported.width.isMultiple(of: 2),
                   reported.height.isMultiple(of: 2) else { return nil }
             return reported
+        case .zeehoAE8:
+            // AE8 MY25 面板是 1280×675，高度为奇数。CarPlay/H.264 需要偶数，
+            // 编码时补到 676；显示和仪表仍按 675 记录。
+            guard reported.width == 1280, (675...676).contains(reported.height) else { return nil }
+            return InstrumentFrameSize(width: 1280, height: 676)
         }
     }
 }

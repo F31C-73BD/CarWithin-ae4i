@@ -377,7 +377,12 @@ final class TailingConnection: @unchecked Sendable {
                 condition.lock()
                 self.huid = huid; signedHUID = signature; condition.broadcast()
                 condition.unlock()
-                log(CWL("仪表报告 HUName={1}，已回应本机 RSA2048 身份", [String(describing: name.debugDescription)]))
+                let brand = object["carBrand"] as? String ?? ""
+                let model = object["carModel"] as? String ?? ""
+                let config = object["carConfig"] as? String ?? ""
+                let isTestFixture = [brand, model, config].contains { $0.hasPrefix("test-") }
+                log(CWL("仪表报告 HUName={1}{2}，已回应本机 RSA2048 身份",
+                        [String(describing: name.debugDescription), isTestFixture ? CWL("（测试仪表）") : ""]))
                 continue
             case 0x10450:
                 let time = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -390,19 +395,10 @@ final class TailingConnection: @unchecked Sendable {
                 // 仍等待身份、媒体配置与启动三个必要条件，不触发额外状态发送。
                 if !reportedUnsupported {
                     reportedUnsupported = true
-                    log(CWL("仪表报告不支持某项控制消息，继续核对必要媒体协商"))
+                    log(CWL("仪表报告不支持某项控制消息（0x80000010），不再同连接重复握手"))
                 }
-                // 部分新固件表（如 AE8 MY25）不认「只发 0x20590」的安卓式握手：
-                // 收到「不支持」后补发旧版完整握手，让它连上媒体通道。
-                if zeehoNewFirmware, zeehoMirrorRequested, !zeehoFallbackSent {
-                    zeehoFallbackSent = true
-                    try sendControl(socket, command: 0x204c0, identifier: 1, object: ["state": 0, "msg": ""])
-                    try sendControl(socket, command: 0x20020, identifier: 2, object: phone.display(mode: 2))
-                    try sendControl(socket, command: 0x20030, identifier: 3, object: phone.display(mode: 1))
-                    try socket.write(TailingProtocol.control(0x20050, identifier: 4))
-                    try sendControl(socket, command: 0x205a0, identifier: 5, object: ["isMaskVisible": false])
-                    try sendMirrorControl(socket, start: true, identifier: 6, timeout: 0.25)
-                    log(CWL("仪表不支持单发开始投屏，已补发完整握手（0x204c0/0x20020/0x20030/0x20050/0x205a0/0x20590）"))
+                if zeehoMirrorRequested {
+                    throw TailingError.protocolFailure(CWL("仪表不支持开始投屏（0x80000010）"))
                 }
                 continue
             case 0x20021, 0x20031, 0x204c1, 0x20491, 0x20051, 0x20591, 0x205a1, 0x70000001:

@@ -8074,6 +8074,12 @@ private enum ZeehoNativeLoginAPI {
     static let appSecret = "c5e0da7f4da28df805694ec3dd1fc6792e9df99d"
     static let appBase = "https://tapi.zeehoev.com"
     static let h5Base = "https://h5.zeehoev.com"
+    /// 官方网关默认 Basic 认证（base64 的 mck:123456）；允许用户覆盖。
+    static var basicAuth: String {
+        let saved = UserDefaults.standard.string(forKey: "zeehoLoginBasicAuth")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return saved.isEmpty ? "bWNrOjEyMzQ1Ng==" : saved
+    }
 
     struct Session { let token: String; let userId: String }
     struct Vehicle { let vin: String; let name: String }
@@ -8113,17 +8119,17 @@ private enum ZeehoNativeLoginAPI {
             completion(.failure(fail("登录地址无效"))); return
         }
         let bodyObj: [String: Any] = ["phone": phone, "authCode": code]
-        guard let body = try? JSONSerialization.data(withJSONObject: bodyObj),
-              let bodyText = String(data: body, encoding: .utf8) else {
+        guard let body = try? JSONSerialization.data(withJSONObject: bodyObj) else {
             completion(.failure(fail("登录请求编码失败"))); return
         }
-        var headers = gatewayHeaders(url: url, method: "POST", query: "", body: bodyText)
+        var headers = gatewayHeaders(url: url, method: "GET", query: "", body: "")
         headers["User-Agent"] = "okhttp/4.9.2"
-        headers["appid"] = appId
+        // 官方 App 网关用 Basic 认证 + GET 风格签名（POST 也不把 body 计入签名）。
+        // 少了 Basic 或按 POST 签名时，服务端仍会回 code=10000，但 tokenInfo 全是 null。
+        headers["Authorization"] = "Basic " + basicAuth
         headers["Accept"] = "*/*"
         headers["Accept-Language"] = "zh-CN"
         headers["interfaceversion"] = "2"
-        headers["x-app-info"] = "MOBILE|iOS|17.5.1|ZEEHO_APP|3.0.5|iPhone|iPhone 15 Pro|1179*2556|\(randomLetters(32).uppercased())|WWAN|iOS"
         var responseHeaders: [AnyHashable: Any] = [:]
         request(url: url, method: "POST", headers: headers, body: body,
                 onHeaders: { responseHeaders = $0 }) { result in

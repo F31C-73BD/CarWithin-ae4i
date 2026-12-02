@@ -1051,7 +1051,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
         transportProbeButton.addTarget(self, action: #selector(testSameDeviceTransport), for: .touchUpInside)
-        stack.axis = .vertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical; stack.spacing = 12; stack.translatesAutoresizingMaskIntoConstraints = false
         let scroll = UIScrollView(); scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive
         scroll.panGestureRecognizer.require(toFail: videoSurface.touchOwnershipGestureRecognizer)
@@ -1061,8 +1061,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
             stack.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
             preferredWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -48),
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
@@ -1543,7 +1543,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         overviewCard.axis = .vertical
         overviewCard.spacing = 0
         overviewCard.isLayoutMarginsRelativeArrangement = true
-        overviewCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+        overviewCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16)
         overviewCard.backgroundColor = .secondarySystemGroupedBackground
         overviewCard.layer.cornerRadius = 22
         overviewCard.layer.cornerCurve = .continuous
@@ -1600,18 +1600,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
         overviewAutoWakeButton.configuration?.contentInsets = .zero
         overviewAutoWakeButton.addAction(UIAction { [weak self] _ in self?.presentAutoStartSettings() }, for: .touchUpInside)
-        let autoWakeLabel = UILabel()
-        autoWakeLabel.text = CWL("自动唤醒")
-        autoWakeLabel.font = .preferredFont(forTextStyle: .subheadline)
-        autoWakeLabel.textColor = .secondaryLabel
-        autoWakeLabel.adjustsFontForContentSizeCategory = true
-        autoWakeLabel.setContentHuggingPriority(.required, for: .horizontal)
-        let autoWakePair = UIStackView(arrangedSubviews: [autoWakeLabel, overviewAutoWakeButton])
-        autoWakePair.axis = .horizontal
-        autoWakePair.alignment = .center
-        autoWakePair.spacing = 6
-        autoWakePair.setContentHuggingPriority(.required, for: .horizontal)
-        overviewCard.addArrangedSubview(overviewRow(name: CWL("自动启动"), value: overviewAutoStartButton, accessory: autoWakePair))
+        func autoPair(_ title: String, _ button: UIButton) -> UIStackView {
+            let label = UILabel()
+            label.text = title
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.textColor = .secondaryLabel
+            label.adjustsFontForContentSizeCategory = true
+            label.setContentHuggingPriority(.required, for: .horizontal)
+            let spacer = UIView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let pair = UIStackView(arrangedSubviews: [label, spacer, button])
+            pair.axis = .horizontal
+            pair.alignment = .center
+            pair.spacing = 4
+            return pair
+        }
+        let autoRow = UIStackView(arrangedSubviews: [
+            autoPair(CWL("自动启动"), overviewAutoStartButton),
+            autoPair(CWL("自动唤醒"), overviewAutoWakeButton)
+        ])
+        autoRow.axis = .horizontal
+        autoRow.distribution = .fillEqually
+        autoRow.spacing = 8
+        autoRow.isLayoutMarginsRelativeArrangement = true
+        autoRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+        overviewCard.addArrangedSubview(autoRow)
 
         overviewCard.isHidden = false
         overviewTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -1646,7 +1659,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         row.alignment = .center
         row.spacing = 12
         row.isLayoutMarginsRelativeArrangement = true
-        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0)
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
         if let accessory {
             row.addArrangedSubview(accessory)
             accessory.setContentHuggingPriority(.required, for: .horizontal)
@@ -1692,12 +1705,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeStartButton.configuration?.cornerStyle = .large
         homeStartButton.configuration?.image = UIImage(systemName: "play.fill")
         homeStartButton.configuration?.imagePadding = 8
-        homeStartButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 18, bottom: 16, trailing: 18)
+        homeStartButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 18)
 
         homeTestButton.configuration = .tinted()
         homeTestButton.configuration?.title = CWL("测试投屏")
         homeTestButton.configuration?.baseForegroundColor = .systemTeal
         homeTestButton.configuration?.cornerStyle = .large
+        homeTestButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 18)
         homeTestButton.addTarget(self, action: #selector(testButtonTapped), for: .touchUpInside)
         homeStartRow.axis = .horizontal
         homeStartRow.spacing = 10
@@ -1712,6 +1726,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             button.configuration = .tinted()
             button.configuration?.title = title
             button.configuration?.cornerStyle = .large
+            button.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
             button.addTarget(self, action: action, for: .touchUpInside)
         }
         homeActionRow.axis = .horizontal
@@ -1721,23 +1736,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeActionRow.addArrangedSubview(homeSettingsButton)
 
         homeUsageCard.axis = .vertical
-        homeUsageCard.spacing = 8
+        homeUsageCard.spacing = 5
         homeUsageCard.isLayoutMarginsRelativeArrangement = true
-        homeUsageCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
+        homeUsageCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
         homeUsageCard.backgroundColor = .secondarySystemGroupedBackground
-        homeUsageCard.layer.cornerRadius = 20
+        homeUsageCard.layer.cornerRadius = 18
         homeUsageCard.layer.cornerCurve = .continuous
 
         let usageTitle = UILabel()
         usageTitle.text = CWL("使用说明")
-        usageTitle.font = .preferredFont(forTextStyle: .headline)
+        usageTitle.font = .preferredFont(forTextStyle: .subheadline)
         usageTitle.adjustsFontForContentSizeCategory = true
         let selfCheck = UIButton(type: .system)
         selfCheck.configuration = .bordered()
         selfCheck.configuration?.title = CWL("失败自查")
         selfCheck.configuration?.baseForegroundColor = .systemOrange
         selfCheck.configuration?.cornerStyle = .capsule
-        selfCheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        selfCheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         selfCheck.addAction(UIAction { [weak self] _ in self?.presentFailureSelfCheck() }, for: .touchUpInside)
         let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck])
         usageHeader.axis = .horizontal
@@ -1745,16 +1760,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeUsageCard.addArrangedSubview(usageHeader)
 
         let steps = [
-            CWL("1. 手机连接仪表 Wi-Fi（如 ZEEHO-xxxx），在「Wi-Fi 预设」里选中同名网络。"),
+            CWL("1. 手机连仪表 Wi-Fi，在「Wi-Fi 与网络」里选中同名网络。"),
             CWL("2. 在「蓝牙预设」里扫描并绑定仪表蓝牙。"),
-            CWL("3. 首页「仪表WiFi」「仪表蓝牙」都显示已连接后，点「启动投屏」。"),
-            CWL("4. 画面在仪表显示；声音从 iPhone 或当前蓝牙音频输出播放，仪表视频通道没有声音。"),
-            CWL("5. 要停止时点「停止投屏」；Wi-Fi/蓝牙未连接时不会启动，失败可在「关于」导出一键诊断。")
+            CWL("3. 首页 WiFi/蓝牙都显示已连接后，点「启动投屏」。"),
+            CWL("4. 画面在仪表显示；声音从 iPhone 或蓝牙输出，仪表无声音。"),
+            CWL("5. 停止点「停止投屏」；失败可在「关于」导出诊断。")
         ]
         for step in steps {
             let label = UILabel()
             label.text = step
-            label.font = .preferredFont(forTextStyle: .footnote)
+            label.font = .systemFont(ofSize: 12.5)
             label.textColor = .secondaryLabel
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
@@ -4579,11 +4594,10 @@ extension ReceiverViewController {
                 .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() }
             ]
             if needsNetworkDetails {
-                connection.append(.page(CWL("Wi-Fi 与网络"), icon: ("wifi", .systemBlue), detail: { [unowned self] in
-                    self.running || self.waitingForNetwork ? nil : CWL("添加")
-                }) { [unowned self] in self.wifiForm(adding: true) })
+                connection.append(.page(CWL("Wi-Fi 与网络"), icon: ("wifi", .systemBlue), detail: {
+                    WiFiPresetStore.selected()?.ssid ?? CWL("添加")
+                }) { [unowned self] in self.presetsPage() })
             }
-            connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { WiFiPresetStore.selected()?.ssid ?? CWL("未选择") }) { [unowned self] in self.presetsPage() })
             connection.append(.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemGreen),
                 detail: {
                     let snapshot = VehicleAutoStartManager.shared.snapshot
@@ -4955,7 +4969,7 @@ extension ReceiverViewController {
 
     /// Select, edit or remove a saved Wi-Fi preset.
     fileprivate func presetsPage() -> SettingsPageController {
-        page(CWL("Wi-Fi 预设")) { [unowned self] in
+        page(CWL("Wi-Fi 与网络")) { [unowned self] in
             let presets = WiFiPresetStore.presets()
             let editable = !running && !waitingForNetwork
             guard !presets.isEmpty else {
@@ -5958,14 +5972,11 @@ extension ReceiverViewController {
                     rows.append(.info("当前发送方式", selectedZeehoVideoMode.title))
                     rows.append(.info(CWL("使用说明"), "全宽适合本机 1600×770 仪表。直传兼容性待实测，黑屏时改回兼容转码。25 FPS 或启用 BMS 卡片时自动使用转码。锁屏时暂停手机预览，后台保持需开启。"))
                 } else if outputMode.supportsZeehoEncodingControls {
-                    if outputMode == .zeehoAdaptive {
-                        rows.append(.info(CWL("自适应方式"), CWL("依次尝试：{1}，每组等 10 秒首帧；成功后记住组合，下次直接用。",
-                            [ZeehoAdaptiveCombo.allCases.map(\.title).joined(separator: " → ")])))
-                    }
                     rows.append(.control(CWL("仪表目标帧率"), icon: ("gauge.with.dots.needle.67percent", .systemGreen), zeehoAE4iFrameRateControl))
                     rows.append(.control(CWL("编码码率"), icon: ("speedometer", .systemOrange), zeehoAE4iBitrateControl))
                     rows.append(.control(CWL("编码档位"), icon: ("film", .systemIndigo), zeehoAE4iEncodeProfileControl))
                     rows.append(.info(CWL("当前参数"), "\(selectedZeehoAE4iFrameRate.rawValue) FPS · \(selectedZeehoAE4iBitrate.title) · \(selectedZeehoAE4iEncodeProfile.title)"))
+                    rows.append(.info(CWL("画面提示"), CWL("画面卡顿可适当降低帧率；网络不稳时优先 25/30 FPS。")))
                 } else {
                     rows.append(.info(CWL("帧率与编码"), CWL("该型号固定 25 FPS / Baseline，不支持在 App 内调节")))
                 }

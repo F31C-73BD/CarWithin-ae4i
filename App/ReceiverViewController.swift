@@ -447,6 +447,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let overviewWiFiValue = UILabel()
     private let overviewBluetoothValue = UILabel()
     private let overviewAutoStartButton = UIButton(type: .system)
+    private let overviewAutoWakeButton = UIButton(type: .system)
     private var overviewTimer: Timer?
     private var heroStack: UIStackView!
     private let homeHeaderRow = UIStackView()
@@ -1595,7 +1596,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         overviewAutoStartButton.configuration?.baseForegroundColor = .secondaryLabel
         overviewAutoStartButton.configuration?.contentInsets = .zero
         overviewAutoStartButton.addAction(UIAction { [weak self] _ in self?.presentAutoStartSettings() }, for: .touchUpInside)
-        overviewCard.addArrangedSubview(overviewRow(name: CWL("自动启动"), value: UILabel(), accessory: overviewAutoStartButton))
+        overviewAutoWakeButton.configuration = .plain()
+        overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
+        overviewAutoWakeButton.configuration?.contentInsets = .zero
+        overviewAutoWakeButton.addAction(UIAction { [weak self] _ in self?.presentAutoStartSettings() }, for: .touchUpInside)
+        let autoWakeLabel = UILabel()
+        autoWakeLabel.text = CWL("自动唤醒")
+        autoWakeLabel.font = .preferredFont(forTextStyle: .subheadline)
+        autoWakeLabel.textColor = .secondaryLabel
+        autoWakeLabel.adjustsFontForContentSizeCategory = true
+        autoWakeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        let autoWakePair = UIStackView(arrangedSubviews: [autoWakeLabel, overviewAutoWakeButton])
+        autoWakePair.axis = .horizontal
+        autoWakePair.alignment = .center
+        autoWakePair.spacing = 6
+        autoWakePair.setContentHuggingPriority(.required, for: .horizontal)
+        overviewCard.addArrangedSubview(overviewRow(name: CWL("自动启动"), value: overviewAutoStartButton, accessory: autoWakePair))
 
         overviewCard.isHidden = false
         overviewTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -1855,6 +1871,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             overviewAutoStartButton.isEnabled = true
             overviewAutoStartButton.configuration?.title = AutoStartPolicy.shared.masterEnabled ? CWL("打开") : CWL("关闭")
             overviewAutoStartButton.configuration?.baseForegroundColor = AutoStartPolicy.shared.masterEnabled ? .systemGreen : .secondaryLabel
+            let bound = snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil
+            let master = AutoStartPolicy.shared.masterEnabled
+            let wake = AutoStartPolicy.shared.backgroundWakeEnabled
+            overviewAutoWakeButton.isEnabled = true
+            if !bound {
+                overviewAutoWakeButton.configuration?.title = CWL("未绑定")
+                overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
+            } else if wake && !master {
+                overviewAutoWakeButton.configuration?.title = CWL("需自启动")
+                overviewAutoWakeButton.configuration?.baseForegroundColor = .systemOrange
+            } else {
+                overviewAutoWakeButton.configuration?.title = wake ? CWL("打开") : CWL("关闭")
+                overviewAutoWakeButton.configuration?.baseForegroundColor = wake ? .systemGreen : .secondaryLabel
+            }
         } else {
             let quality = [resolutionControl.selectedTitle, frameRateControl.selectedTitle, codecControl.selectedTitle]
                 .filter { !$0.isEmpty }.joined(separator: " · ")
@@ -1887,6 +1917,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             overviewAutoStartButton.isEnabled = false
             overviewAutoStartButton.configuration?.title = "—"
             overviewAutoStartButton.configuration?.baseForegroundColor = .secondaryLabel
+            overviewAutoWakeButton.isEnabled = false
+            overviewAutoWakeButton.configuration?.title = "—"
+            overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
         }
         refreshHomeHeaderAndButtons()
     }
@@ -7593,15 +7626,33 @@ private enum ZeehoNativeLoginAPI {
                 guard String(describing: json["code"] ?? "") == "10000" else {
                     completion(.failure(fail(message(from: json) ?? "登录失败，验证码有误或已过期"))); return
                 }
-                let data = json["data"] as? [String: Any] ?? [:]
+                let rawData = json["data"]
+                let data = (rawData as? [String: Any]) ?? {
+                    guard let text = rawData as? String, let bytes = text.data(using: .utf8),
+                          let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return [:] }
+                    return object
+                }()
                 let tokenInfo = data["tokenInfo"] as? [String: Any] ?? [:]
                 let token = firstToken(in: json) ?? ""
                 guard !token.isEmpty else {
-                    let fields = (data.keys.sorted() + tokenInfo.keys.sorted()).joined(separator: ",")
-                    completion(.failure(fail("登录成功但响应没有 token；字段：\(fields.isEmpty ? "空" : fields)"))); return
+                    let candidate = tokenInfo["access_token"] ?? tokenInfo["accessToken"]
+                        ?? data["access_token"] ?? data["accessToken"]
+                    let detail: String
+                    if let candidate {
+                        if candidate is NSNull {
+                            detail = CWL("access_token 存在，但值为 null")
+                        } else if let text = candidate as? String, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            detail = CWL("access_token 存在，但值为空")
+                        } else {
+                            detail = CWL("access_token 存在，但类型不是字符串（{1}）", [String(describing: type(of: candidate))])
+                        }
+                    } else {
+                        detail = CWL("没有找到 access_token")
+                    }
+                    completion(.failure(fail(CWL("登录成功，但 token 无效：") + detail))); return
                 }
                 let userInfo = data["userInfo"] as? [String: Any] ?? [:]
-                let userId = String(describing: userInfo["id"] ?? data["userId"] ?? tokenInfo["userId"] ?? "")
+                let userId = String(describing: userInfo["id"] ?? data["id"] ?? data["userId"] ?? tokenInfo["userId"] ?? "")
                 completion(.success(Session(token: token, userId: userId == "nil" ? "" : userId)))
             }
         }
@@ -7681,8 +7732,11 @@ private enum ZeehoNativeLoginAPI {
 
     private static func firstToken(in value: Any) -> String? {
         if let dict = value as? [String: Any] {
-            for key in ["access_token", "accessToken", "token"] {
-                if let token = dict[key] as? String, !token.isEmpty { return token }
+            for (key, raw) in dict {
+                let normalized = key.lowercased().replacingOccurrences(of: "_", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard normalized == "accesstoken" || normalized == "token" else { continue }
+                if let token = normalizedToken(raw) { return token }
             }
             for nested in dict.values {
                 if let token = firstToken(in: nested) { return token }
@@ -7691,8 +7745,24 @@ private enum ZeehoNativeLoginAPI {
             for nested in array {
                 if let token = firstToken(in: nested) { return token }
             }
+        } else if let text = value as? String,
+                  let data = text.data(using: .utf8),
+                  let decoded = try? JSONSerialization.jsonObject(with: data) {
+            return firstToken(in: decoded)
         }
         return nil
+    }
+
+    private static func normalizedToken(_ value: Any) -> String? {
+        if let text = value as? String {
+            let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\u{200B}", with: "")
+                .replacingOccurrences(of: "\u{FEFF}", with: "")
+            return token.isEmpty ? nil : token
+        }
+        if let number = value as? NSNumber { return number.stringValue }
+        if value is NSNull { return nil }
+        return firstToken(in: value)
     }
 
     private static func firstString(in value: Any, keys: [String]) -> String? {

@@ -6184,8 +6184,11 @@ extension ReceiverViewController {
                     case .failure(let error):
                         self.log(CWL("极核登录失败：") + error.localizedDescription)
                         self.zeehoWakeStatus.text = CWL("登录失败：") + error.localizedDescription
+                        let brief = error.localizedDescription.components(separatedBy: "\n").first
+                            ?? error.localizedDescription
                         let tip = UIAlertController(title: CWL("登录失败"),
-                            message: error.localizedDescription, preferredStyle: .alert)
+                            message: brief + "\n" + CWL("（完整结构已写入诊断日志）"),
+                            preferredStyle: .alert)
                         tip.addAction(UIAlertAction(title: CWL("好"), style: .cancel))
                         tip.addAction(UIAlertAction(title: CWL("手动填入 token"), style: .default) { [weak self] _ in
                             self?.presentManualTokenPrompt()
@@ -8121,7 +8124,9 @@ private enum ZeehoNativeLoginAPI {
         headers["Accept-Language"] = "zh-CN"
         headers["interfaceversion"] = "2"
         headers["x-app-info"] = "MOBILE|iOS|17.5.1|ZEEHO_APP|3.0.5|iPhone|iPhone 15 Pro|1179*2556|\(randomLetters(32).uppercased())|WWAN|iOS"
-        request(url: url, method: "POST", headers: headers, body: body) { result in
+        var responseHeaders: [AnyHashable: Any] = [:]
+        request(url: url, method: "POST", headers: headers, body: body,
+                onHeaders: { responseHeaders = $0 }) { result in
             switch result {
             case .failure(let error): completion(.failure(error))
             case .success(let json):
@@ -8135,7 +8140,8 @@ private enum ZeehoNativeLoginAPI {
                     return object
                 }()
                 let tokenInfo = data["tokenInfo"] as? [String: Any] ?? [:]
-                let token = firstToken(in: json) ?? ""
+                // 1.5.9：有的服务端把 token 放在响应头（Authorization / access_token）。
+                let token = tokenFromHeaders(responseHeaders) ?? firstToken(in: json) ?? ""
                 guard !token.isEmpty else {
                     let candidate = tokenInfo["access_token"] ?? tokenInfo["accessToken"]
                         ?? data["access_token"] ?? data["accessToken"]
@@ -8151,13 +8157,12 @@ private enum ZeehoNativeLoginAPI {
                     } else {
                         detail = CWL("没有找到 access_token")
                     }
-                    // 1.5.8：把服务端 message 和脱敏后的数据结构带出来，避免只看到「null」。
+                    // 只把关键结构带出来：tokenInfo 全量 + data 键名 + 响应头名，避免弹窗被截断。
                     let server = [message(from: json), CWL("code=") + String(describing: json["code"] ?? "-")]
                         .compactMap { $0 }.joined(separator: " · ")
-                    let structure = redactedStructure(data)
                     let text = CWL("登录成功，但 token 无效：") + detail
                         + "\n" + CWL("服务端：") + server
-                        + "\n" + CWL("数据结构：") + structure
+                        + "\n" + loginStructure(data, headers: responseHeaders)
                     completion(.failure(fail(text))); return
                 }
                 let userInfo = data["userInfo"] as? [String: Any] ?? [:]
@@ -8239,18 +8244,46 @@ private enum ZeehoNativeLoginAPI {
         return Material(token: token, key: key, hmiAddress: hmi)
     }
 
+    /// 有的服务端把 token 放在响应头：Authorization / access_token / x-token。
+    private static func tokenFromHeaders(_ headers: [AnyHashable: Any]) -> String? {
+        for (key, value) in headers {
+            let name = String(describing: key).lowercased()
+            guard name.contains("token") || name == "authorization" else { continue }
+            if let text = value as? String, let token = normalizedToken(text) { return token }
+        }
+        return nil
+    }
+
+    /// 登录诊断：tokenInfo 全量 + data 键名 + 响应头名（不打印敏感值）。
+    private static func loginStructure(_ data: [String: Any], headers: [AnyHashable: Any]) -> String {
+        var parts: [String] = []
+        if let tokenInfo = data["tokenInfo"] {
+            parts.append("tokenInfo=" + redactedStructure(tokenInfo))
+        } else {
+            parts.append("tokenInfo=<缺失>")
+        }
+        parts.append("dataKeys=" + data.keys.sorted().joined(separator: ","))
+        for key in ["firstLogin", "appleStatus", "appleId", "status", "userId"] {
+            if let value = data[key] as? String { parts.append("\(key)=\(value)") }
+        }
+        let headerNames = headers.keys.map { String(describing: $0) }.sorted().joined(separator: ",")
+        parts.append("headers=" + (headerNames.isEmpty ? "<空>" : headerNames))
+        return CWL("结构：") + parts.joined(separator: "; ")
+    }
+
     /// 脱敏结构：只打印键名、类型和 code/message 这类诊断字段，不打印 token/手机号等值。
     private static func redactedStructure(_ value: Any, depth: Int = 0) -> String {
         guard depth < 3 else { return "…" }
         if let dict = value as? [String: Any] {
-            let items = dict.keys.sorted().prefix(24).map { key -> String in
+            let items = dict.keys.sorted().prefix(32).map { key -> String in
                 let lower = key.lowercased()
+                let raw = dict[key]!
+                // 先判断 null：token 为 null 本身就是诊断信息，不能因为键名敏感就被藏掉。
+                if raw is NSNull { return "\(key)=null" }
                 if lower.contains("token") || lower.contains("secret") || lower.contains("password")
                     || lower.contains("key") || lower.contains("phone") || lower.contains("huid") {
-                    return "\(key)=<hidden>"
+                    return "\(key)=<hidden:\(type(of: raw))>"
                 }
-                let raw = dict[key]!
-                if raw is NSNull { return "\(key)=null" }
                 if let text = raw as? String {
                     if ["code", "message", "msg", "status", "success"].contains(lower) {
                         return "\(key)=\"\(text.prefix(40))\""
@@ -8403,6 +8436,7 @@ private enum ZeehoNativeLoginAPI {
     }
 
     private static func request(url: URL, method: String, headers: [String: String], body: Data?,
+                                onHeaders: (([AnyHashable: Any]) -> Void)? = nil,
                                 completion: @escaping (Result<[String: Any], Error>) -> Void) {
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -8410,6 +8444,7 @@ private enum ZeehoNativeLoginAPI {
         request.timeoutInterval = 20
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         URLSession.shared.dataTask(with: request) { data, response, error in
+            if let http = response as? HTTPURLResponse { onHeaders?(http.allHeaderFields) }
             if let error { completion(.failure(error)); return }
             guard let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 completion(.failure(fail("服务器返回不是 JSON"))); return

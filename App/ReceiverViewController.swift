@@ -2898,7 +2898,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard let buffer = testPatternCanvas.render(width: width, height: height,
                                                    fps: testFPS,
                                                    label: label,
-                                                   sizeText: full.description) else { return }
+                                                   sizeText: zeehoTestLockedSize?.description ?? meterSizeText ?? CWL("分辨率识别中")) else { return }
         let image = CIImage(cvPixelBuffer: buffer)
         guard let cg = testPatternContext.createCGImage(image, from: image.extent) else { return }
         testPatternPreview.image = UIImage(cgImage: cg)

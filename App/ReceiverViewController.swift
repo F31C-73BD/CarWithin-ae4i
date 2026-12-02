@@ -2621,26 +2621,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self else { timer.invalidate(); return }
             self.updateCurrentWiFiName()
             self.refreshNetworkAddresses()
-            let expected = (WiFiPresetStore.selected()?.ssid ?? self.ssidField.text ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let ssidOK = expected.isEmpty || self.currentWiFiName?.caseInsensitiveCompare(expected) == .orderedSame
             let localOK = ReceiverConfiguration.wifiIPv4Address() != nil
             let elapsed = self.castPreflightStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-            if ssidOK, localOK, elapsed >= 1.0 {
+            // 不再用 SSID 名称做放行条件：iOS 部分系统/权限下 currentWiFiName 不可靠。
+            if localOK, elapsed >= 1.0 {
                 timer.invalidate()
                 self.castPreflightTimer = nil
                 self.castPreflightInFlight = false
                 self.castPreflightStartedAt = nil
-                self.log(CWL("仪表 Wi-Fi 已稳定，开始启动"))
+                self.log(CWL("仪表 Wi-Fi 已就绪，开始启动"))
                 self.toggleReceiver()
-            } else if elapsed >= 8 {
+            } else if !localOK, elapsed >= 1.2 {
                 timer.invalidate()
                 self.castPreflightTimer = nil
                 self.castPreflightInFlight = false
                 self.castPreflightStartedAt = nil
-                self.castPhase = .failed(CWL("仪表 Wi-Fi 未稳定"))
-                self.statusLabel.text = CWL("仪表连接失败：仪表 Wi-Fi 未稳定")
-                self.log(CWL("仪表连接失败：8 秒内仪表 Wi-Fi 未稳定"))
+                self.castPhase = .failed(CWL("仪表 Wi-Fi 未连接"))
+                self.statusLabel.text = CWL("仪表连接失败：仪表 Wi-Fi 未连接")
+                self.log(CWL("仪表连接失败：当前没有仪表 Wi-Fi 的 IPv4 地址"))
                 self.refreshHomeHeaderAndButtons()
                 self.refreshInlinePreview()
             }
@@ -5387,8 +5385,10 @@ extension ReceiverViewController {
             guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .identifying,
                   let index = self.zeehoTestGroupIndex,
                   self.zeehoTestLockedSize == nil else { return }
-            self.log(CWL("识别：第 {1}/{2} 组 8 秒内没拿到 HUName/尺寸",
-                         [String(index + 1), String(Self.zeehoComboCount)]))
+            let gotName = self.zeehoTestCurrentHUName ?? self.meterName
+            self.log(gotName == nil
+                ? CWL("识别：第 {1}/{2} 组 8 秒内没拿到 HUName/尺寸", [String(index + 1), String(Self.zeehoComboCount)])
+                : CWL("识别：第 {1}/{2} 组已拿到 HUName，但没拿到画面尺寸/0x10", [String(index + 1), String(Self.zeehoComboCount)]))
             self.finishZeehoIdentificationAttempt(failure: nil)
         }
         zeehoTestGroupTimeout = item
@@ -5405,7 +5405,13 @@ extension ReceiverViewController {
         if running || waitingForNetwork { stop() }
         let next = index + 1
         guard next < Self.zeehoComboCount else {
-            abortZeehoComboTest(CWL("没连上仪表：3 组都没拿到 HUName/尺寸。请确认手机连着仪表 Wi-Fi、官方 App 已打开过「投屏导航」再划掉。"))
+            let finalMessage: String
+            if (zeehoTestCurrentHUName ?? meterName) != nil {
+                finalMessage = CWL("测试投屏未完成：已拿到 HUName，但 3 组都没有拿到画面尺寸/0x10。请确认仪表已打开投屏导航，并导出诊断。")
+            } else {
+                finalMessage = CWL("没连上仪表：3 组都没拿到 HUName/尺寸。请确认手机连着仪表 Wi-Fi、官方 App 已打开过「投屏导航」再划掉。")
+            }
+            abortZeehoComboTest(finalMessage)
             return
         }
         scheduleZeehoTestDelay(3) { [weak self] in

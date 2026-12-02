@@ -1630,6 +1630,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return overviewRow(nameLabel: key, value: value, accessory: accessory)
     }
 
+    private func overviewRow(name: String, value: UIView, accessory: UIView? = nil) -> UIStackView {
+        let key = UILabel()
+        key.text = name
+        key.font = .preferredFont(forTextStyle: .subheadline)
+        key.textColor = .secondaryLabel
+        key.adjustsFontForContentSizeCategory = true
+        key.setContentHuggingPriority(.required, for: .horizontal)
+        return overviewRow(nameLabel: key, value: value, accessory: accessory)
+    }
+
     private func overviewRow(nameLabel: UILabel, value: UIView, accessory: UIView? = nil) -> UIStackView {
         let row = UIStackView(arrangedSubviews: [nameLabel, value])
         row.axis = .horizontal

@@ -519,21 +519,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var zeehoSourcePreset: InstrumentFrameSize? {
         guard let preset = effectiveZeehoPreset else { return nil }
         if preset.width == 1280, preset.height == 675 {
-            return InstrumentFrameSize(width: 1280, height: 676)
+            return zeehoAE8Use720
+                ? InstrumentFrameSize(width: 1280, height: 720)
+                : InstrumentFrameSize(width: 1280, height: 676)
         }
         return preset
     }
 
+    private var zeehoAE8Use720 = false
+
     private func carPlaySourceSize(_ reported: InstrumentFrameSize) -> InstrumentFrameSize {
         if (zeehoDisplayModel?.contains("AE8") == true || recognizedZeehoModel?.contains("AE8") == true),
            reported.width == 1280, reported.height == 675 {
-            return InstrumentFrameSize(width: 1280, height: 676)
+            return zeehoAE8Use720
+                ? InstrumentFrameSize(width: 1280, height: 720)
+                : InstrumentFrameSize(width: 1280, height: 676)
         }
         return reported
     }
 
     private var zeehoEffectiveProfile: TailingDisplayProfile? {
-        if let sourcePreset = zeehoSourcePreset, sourcePreset.width == 1280, sourcePreset.height == 676 {
+        if let sourcePreset = zeehoSourcePreset, sourcePreset.width == 1280,
+           sourcePreset.height == 676 || sourcePreset.height == 720 {
             return .zeehoAE8
         }
         return outputMode.zeehoProfile
@@ -2067,6 +2074,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         zeehoStartMode = mode
         zeehoDisplayModel = mode == .model ? model : nil
+        zeehoAE8Use720 = false
         zeehoAdaptiveSourceSize = zeehoSourcePreset
         zeehoAdaptiveAttemptIndex = 0
         zeehoAdaptiveAutoMatched = zeehoSourcePreset != nil && mode != .adaptive
@@ -2687,6 +2695,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateZeehoStatus(message)
         log(message)
         if running || waitingForNetwork { stop() }
+        let isAE8 = zeehoDisplayModel?.contains("AE8") == true || recognizedZeehoModel?.contains("AE8") == true
+        if isAE8, !zeehoAE8Use720, !testingCasting, !zeehoTestRunning {
+            zeehoAE8Use720 = true
+            log(CWL("AE8 676 失败，改用 1280×720 源画面重试一次"))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                guard let self, !self.running else { return }
+                self.castPhase = .idle
+                self.toggleReceiver()
+            }
+        }
         refreshHomeHeaderAndButtons()
         refreshInlinePreview()
     }
@@ -5348,6 +5366,11 @@ extension ReceiverViewController {
         updateZeehoStatus(text)
         testPatternMode = true
         toggleReceiver()
+        if castPreflightInFlight {
+            // 启动前 WiFi 预检是异步的；等预检完成后再继续本轮识别。
+            scheduleZeehoIdentificationTimeout()
+            return
+        }
         guard running else {
             abortZeehoComboTest(CWL("测试投屏无法启动：{1}", [statusLabel.text ?? CWL("未知原因")]))
             return

@@ -77,6 +77,8 @@ final class AutoStartPolicy: @unchecked Sendable {
     private static let masterKey = "autoStartMasterEnabled"
     private static let requirementKey = "autoStartRequirement"
     private static let backgroundWakeKey = "backgroundWakeEnabled"
+    private static let autoWakeKey = "autoWakeEnabled"
+    private static let autoStartOnLaunchKey = "autoStartOnLaunch"
     private static let migrationKey = "autoStartPolicyMigrated1402"
 
     private let lock = NSLock()
@@ -113,6 +115,25 @@ final class AutoStartPolicy: @unchecked Sendable {
             UserDefaults.standard.set(newValue, forKey: Self.backgroundWakeKey)
             if newValue { VehicleAutoStartManager.shared.setEnabled(masterEnabled) }
         }
+    }
+
+    /// 自动唤醒：仪表熄屏/关机再开时，自动把投屏页拉回来（原「投屏保持」）。
+    /// 迁移旧键 zeehoKeepMirror。
+    var autoWakeEnabled: Bool {
+        get {
+            if let value = UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool { return value }
+            let old = UserDefaults.standard.object(forKey: "zeehoKeepMirror") as? Bool
+            let value = old ?? true
+            UserDefaults.standard.set(value, forKey: Self.autoWakeKey)
+            return value
+        }
+        set { UserDefaults.standard.set(newValue, forKey: Self.autoWakeKey) }
+    }
+
+    /// 启动 App 自动投屏：App 启动时如果仪表已就绪，自动开始投屏。默认关。
+    var autoStartOnLaunchEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.autoStartOnLaunchKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.autoStartOnLaunchKey) }
     }
 
     var canBackgroundAutoStart: Bool {
@@ -805,6 +826,11 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         tableView.reloadData()
     }
 
+    @objc private func autoStartOnLaunchChanged(_ sender: UISwitch) {
+        AutoStartPolicy.shared.autoStartOnLaunchEnabled = sender.isOn
+        tableView.reloadData()
+    }
+
     @objc private func backgroundWakeChanged(_ sender: UISwitch) {
         if sender.isOn, ZeehoWakeStore.load() == nil {
             sender.setOn(false, animated: true)
@@ -846,7 +872,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 3
+        case 0: return 4
         case 1: return 2 + snapshot.discovered.count
         case 2: return 1 + snapshot.classicDevices.count
         default: return 0
@@ -884,7 +910,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         switch indexPath.section {
         case 0:
             if indexPath.row == 0 {
-                cell.textLabel?.text = CWL("启用自动启动")
+                cell.textLabel?.text = CWL("自动重连（使用中丢失后重新连上）")
                 cell.detailTextLabel?.text = AutoStartPolicy.shared.masterEnabled ? CWL("已开启") : CWL("已关闭")
                 let toggle = UISwitch()
                 toggle.isOn = AutoStartPolicy.shared.masterEnabled
@@ -898,8 +924,16 @@ final class VehicleAutoStartSettingsController: UITableViewController {
                 toggle.isOn = AutoStartPolicy.shared.requirement == .wifiAndBluetooth
                 toggle.addTarget(self, action: #selector(requirementChanged(_:)), for: .valueChanged)
                 cell.accessoryView = toggle
+            } else if indexPath.row == 2 {
+                cell.textLabel?.text = CWL("启动 App 自动投屏")
+                cell.detailTextLabel?.text = AutoStartPolicy.shared.autoStartOnLaunchEnabled
+                    ? CWL("已开启 · 打开 App 后自动开始投屏") : CWL("已关闭 · 打开 App 后手动点启动")
+                let toggle = UISwitch()
+                toggle.isOn = AutoStartPolicy.shared.autoStartOnLaunchEnabled
+                toggle.addTarget(self, action: #selector(autoStartOnLaunchChanged(_:)), for: .valueChanged)
+                cell.accessoryView = toggle
             } else {
-                cell.textLabel?.text = CWL("自动唤醒（车机蓝牙后台唤醒）")
+                cell.textLabel?.text = CWL("蓝牙唤醒 App（车机蓝牙后台唤醒）")
                 cell.detailTextLabel?.text = ZeehoWakeStore.load() == nil
                     ? CWL("未登录 · 请先获取唤醒密钥")
                     : AutoStartPolicy.shared.backgroundWakeEnabled

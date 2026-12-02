@@ -250,7 +250,10 @@ final class ZeehoOutput {
                         onLog("极核使用兼容转码，CarPlay 源画面 \(sourceSize)，仪表输出 \(size)")
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
-                        let keepMirror = (UserDefaults.standard.object(forKey: "zeehoKeepMirror") as? Bool) ?? true
+                        let keepMirror: Bool = {
+                            if let value = UserDefaults.standard.object(forKey: "autoWakeEnabled") as? Bool { return value }
+                            return (UserDefaults.standard.object(forKey: "zeehoKeepMirror") as? Bool) ?? true
+                        }()
                         var nextReassert = ProcessInfo.processInfo.systemUptime + 30
                         while active {
                             // 上游 1.0.8：每帧一层 autoreleasepool，避免 IOSurface/CIImage 滞留

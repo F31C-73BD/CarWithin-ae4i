@@ -151,6 +151,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 0 = normal, 1 = 30 FPS, 2 = also at most 720p. Raised by CWL("自动重启") when a browser keeps hitching.
     private var lightLevel = 0
     private var restartingAutomatically = false
+    /// 自动重连：链路丢失后进入等待（不轮询，等 BLE/Wi-Fi/前台事件）。
+    private var autoReconnectWaiting = false
+    private var autoReconnectAttempt = 0
+    private var autoReconnectRetry: DispatchWorkItem?
+    private var autoReconnectStarting = false
+    /// 自动停止（蓝牙断开）触发的 stop，不清等待状态。
+    private var autoStoppingForLinkLoss = false
+    private var hasCastedThisRun = false
+    private var didFirstAutoStart = false
     private var pendingRestartReason: String?
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     private let secureBrowserURLLabel = UILabel()
@@ -486,6 +495,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let overviewBluetoothValue = UILabel()
     private let overviewAutoStartButton = UIButton(type: .system)
     private let overviewAutoWakeButton = UIButton(type: .system)
+    private let overviewBluetoothWakeButton = UIButton(type: .system)
     private var overviewTimer: Timer?
     private var heroStack: UIStackView!
     private let homeHeaderRow = UIStackView()
@@ -765,6 +775,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
+        maybeFirstAutoStartOnLaunch()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -1314,7 +1325,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         #endif
         wifiPathMonitor.pathUpdateHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.refreshNetworkAddresses() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshNetworkAddresses()
+                if self.autoReconnectWaiting, !self.running, !self.waitingForNetwork,
+                   AutoStartPolicy.shared.masterEnabled, self.onInstrumentNetwork() {
+                    self.attemptAutoReconnect(reason: CWL("Wi-Fi 恢复"))
+                }
+            }
         }
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
@@ -1324,7 +1342,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         AutoStartPolicy.shared.setReadinessCheck { [weak self] in self?.autoStartReadiness ?? false }
         zeehoWakeAutoStart.isOn = UserDefaults.standard.bool(forKey: "zeehoWakeAutoStart")
         zeehoWakeAutoStart.addTarget(self, action: #selector(zeehoWakeAutoChanged), for: .valueChanged)
-        zeehoKeepMirrorSwitch.isOn = (UserDefaults.standard.object(forKey: "zeehoKeepMirror") as? Bool) ?? true
+        zeehoKeepMirrorSwitch.isOn = AutoStartPolicy.shared.autoWakeEnabled
         zeehoKeepMirrorSwitch.addTarget(self, action: #selector(zeehoKeepMirrorChanged), for: .valueChanged)
         updateCurrentWiFiName()
         updateInstrumentWiFiProbe()
@@ -1677,16 +1695,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             overviewCard.addArrangedSubview(overviewRow(nameLabel: keyLabel, value: value))
         }
 
-        overviewAutoStartButton.configuration = .plain()
-        overviewAutoStartButton.configuration?.baseForegroundColor = .secondaryLabel
-        overviewAutoStartButton.configuration?.contentInsets = .zero
-        overviewAutoStartButton.contentHorizontalAlignment = .right
-        overviewAutoStartButton.addAction(UIAction { [weak self] _ in self?.presentAutoStartSettings() }, for: .touchUpInside)
-        overviewAutoWakeButton.configuration = .plain()
-        overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
-        overviewAutoWakeButton.configuration?.contentInsets = .zero
-        overviewAutoWakeButton.contentHorizontalAlignment = .right
-        overviewAutoWakeButton.addAction(UIAction { [weak self] _ in self?.presentAutoStartSettings() }, for: .touchUpInside)
+        for button in [overviewAutoStartButton, overviewAutoWakeButton, overviewBluetoothWakeButton] {
+            button.configuration = .plain()
+            button.configuration?.baseForegroundColor = .secondaryLabel
+            button.configuration?.contentInsets = .zero
+            button.contentHorizontalAlignment = .right
+        }
+        overviewAutoStartButton.addAction(UIAction { [weak self] _ in self?.toggleAutoReconnectFromHome() }, for: .touchUpInside)
+        overviewAutoWakeButton.addAction(UIAction { [weak self] _ in self?.toggleAutoWakeFromHome() }, for: .touchUpInside)
+        overviewBluetoothWakeButton.addAction(UIAction { [weak self] _ in self?.toggleBluetoothWakeFromHome() }, for: .touchUpInside)
         func autoLabel(_ title: String) -> UILabel {
             let label = UILabel()
             label.text = title
@@ -1696,25 +1713,42 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             label.setContentHuggingPriority(.required, for: .horizontal)
             return label
         }
-        let autoStartLabel = autoLabel(CWL("自动启动"))
-        // 这里是「车机蓝牙后台唤醒」，和 BLE 唤醒页的「唤醒后自动启动投屏」不是同一个开关。
-        let autoWakeLabel = autoLabel(CWL("后台唤醒"))
-        let autoSpacer = UIView()
-        autoSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let autoRow = UIStackView(arrangedSubviews: [
-            autoStartLabel, overviewAutoStartButton, autoSpacer, autoWakeLabel, overviewAutoWakeButton
-        ])
-        autoRow.axis = .horizontal
-        autoRow.alignment = .center
-        autoRow.spacing = 6
-        autoRow.isLayoutMarginsRelativeArrangement = true
-        autoRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
-        autoStartLabel.widthAnchor.constraint(equalToConstant: 60).isActive = true
-        autoWakeLabel.widthAnchor.constraint(equalToConstant: 60).isActive = true
-        overviewAutoStartButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        overviewAutoWakeButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        autoSpacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 12).isActive = true
-        overviewCard.addArrangedSubview(autoRow)
+        func autoRow(_ left: String, _ leftButton: UIButton, _ right: String?, _ rightButton: UIButton?) -> UIStackView {
+            let leftLabel = autoLabel(left)
+            var views: [UIView] = [leftLabel, leftButton]
+            let spacer = UIView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            views.append(spacer)
+            if let right, let rightButton {
+                let rightLabel = autoLabel(right)
+                rightLabel.widthAnchor.constraint(equalToConstant: 60).isActive = true
+                views.append(rightLabel)
+                views.append(rightButton)
+                rightButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            }
+            leftLabel.widthAnchor.constraint(equalToConstant: 60).isActive = true
+            leftButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 12).isActive = true
+            let row = UIStackView(arrangedSubviews: views)
+            row.axis = .horizontal
+            row.alignment = .center
+            row.spacing = 6
+            row.isLayoutMarginsRelativeArrangement = true
+            row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+            return row
+        }
+        overviewCard.addArrangedSubview(autoRow(CWL("自动重连"), overviewAutoStartButton, CWL("自动唤醒"), overviewAutoWakeButton))
+        let bluetoothWakeLabel = autoLabel(CWL("蓝牙唤醒 App"))
+        let bluetoothWakeSpacer = UIView()
+        bluetoothWakeSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let bluetoothWakeRow = UIStackView(arrangedSubviews: [bluetoothWakeLabel, overviewBluetoothWakeButton, bluetoothWakeSpacer])
+        bluetoothWakeRow.axis = .horizontal
+        bluetoothWakeRow.alignment = .center
+        bluetoothWakeRow.spacing = 6
+        bluetoothWakeRow.isLayoutMarginsRelativeArrangement = true
+        bluetoothWakeRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+        overviewBluetoothWakeButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        overviewCard.addArrangedSubview(bluetoothWakeRow)
 
         overviewCard.isHidden = false
         overviewTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -1759,8 +1793,82 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func presentAutoStartSettings() {
-        let controller = UINavigationController(rootViewController: VehicleAutoStartSettingsController(title: CWL("自动启动")))
+        let controller = UINavigationController(rootViewController: VehicleAutoStartSettingsController(title: CWL("自动启动与唤醒")))
         (settingsNavigation ?? self).present(controller, animated: true)
+    }
+
+    /// 「启动 App 自动投屏」：每次启动只判定一次。
+    private func maybeFirstAutoStartOnLaunch() {
+        guard !didFirstAutoStart else { return }
+        didFirstAutoStart = true
+        guard showsUnifiedHome, outputMode.zeehoProfile != nil else { return }
+        guard AutoStartPolicy.shared.autoStartOnLaunchEnabled, !running, !waitingForNetwork else { return }
+        let wifiOK = ReceiverConfiguration.wifiIPv4Address() != nil
+        let snapshot = VehicleAutoStartManager.shared.snapshot
+        let bleOK = snapshot.bleConnected || snapshot.classicConnected
+        guard wifiOK else {
+            log(CWL("[FIRST] 启动 App 自动投屏：仪表 Wi-Fi 未连接，本次不启动"))
+            return
+        }
+        if bleOK {
+            log(CWL("[FIRST] 启动 App 自动投屏：Wi-Fi 与蓝牙已就绪，自动开始"))
+            performingAutoStart = true
+            toggleReceiver()
+            performingAutoStart = false
+            return
+        }
+        log(CWL("[FIRST] 启动 App 自动投屏：蓝牙未连接，询问是否继续"))
+        let alert = UIAlertController(
+            title: CWL("仪表蓝牙未连接"),
+            message: CWL("现在可以投屏，但自动重连、自动唤醒要等蓝牙连上后才生效。仍要启动投屏吗？"),
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("确定"), style: .default) { [weak self] _ in
+            guard let self else { return }
+            // 按手动启动处理：只要求 Wi-Fi，不强制蓝牙。
+            self.toggleReceiver()
+        })
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func toggleAutoReconnectFromHome() {
+        guard outputMode.zeehoProfile != nil else { return }
+        let next = !AutoStartPolicy.shared.masterEnabled
+        if next {
+            let snapshot = VehicleAutoStartManager.shared.snapshot
+            guard snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil else {
+                alert(CWL("还没有绑定仪表蓝牙"), CWL("自动重连依赖仪表蓝牙，请先在「蓝牙预设」里绑定。"))
+                return
+            }
+        }
+        AutoStartPolicy.shared.masterEnabled = next
+        log(CWL("自动重连：{1}", [next ? CWL("开启") : CWL("关闭")]))
+        refreshOverview()
+    }
+
+    private func toggleAutoWakeFromHome() {
+        let next = !AutoStartPolicy.shared.autoWakeEnabled
+        AutoStartPolicy.shared.autoWakeEnabled = next
+        log(CWL("自动唤醒：{1}", [next ? CWL("开启") : CWL("关闭")]))
+        refreshOverview()
+    }
+
+    private func toggleBluetoothWakeFromHome() {
+        let snapshot = VehicleAutoStartManager.shared.snapshot
+        let next = !AutoStartPolicy.shared.backgroundWakeEnabled
+        if next {
+            guard ZeehoWakeStore.load() != nil else {
+                alert(CWL("还没有账号资料"), CWL("请先在「极核 BLE 唤醒」里登录极核账号并获取唤醒密钥。"))
+                return
+            }
+            guard snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil else {
+                alert(CWL("还没有绑定仪表蓝牙"), CWL("请先在「蓝牙预设」里绑定车机蓝牙。"))
+                return
+            }
+        }
+        AutoStartPolicy.shared.backgroundWakeEnabled = next
+        log(CWL("蓝牙唤醒 App：{1}", [next ? CWL("开启") : CWL("关闭")]))
+        refreshOverview()
     }
 
     private func setupHomeChrome() {
@@ -1855,7 +1963,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             CWL("3. 首页 WiFi/蓝牙都显示已连接后，点「启动投屏」。"),
             CWL("4. 画面在仪表显示；声音从 iPhone 或蓝牙输出，仪表无声音。"),
             CWL("5. 停止点「停止投屏」；失败可在「关于」导出诊断。"),
-            CWL("6. 车型显示未知、或切换后仍不匹配时，请到「关于」导出车辆信息，便于补充车型。")
+            CWL("6. 车型显示未知、或切换后仍不匹配时，请到「关于」导出车辆信息，便于补充车型。"),
+            CWL("7. 自动重连、自动唤醒都依赖仪表蓝牙：请确认「蓝牙预设」绑定的是这台仪表的蓝牙并保持开启。蓝牙断开时自动流程暂停，重新连上后自动继续；App 被上滑杀掉后无法自动拉起。")
         ]
         for step in steps {
             let label = UILabel()
@@ -1933,6 +2042,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStartButton.isEnabled = false
             homeTestButton.configuration?.title = CWL("停止测试")
             homeTestButton.isEnabled = true
+            return
+        }
+        // 自动重连：链路丢失后的等待态（不轮询，等事件）。
+        if autoReconnectWaiting, !running {
+            homeStatusLabel.text = CWL("信号源丢失 · 等待仪表回来")
+            homeStatusLabel.textColor = .systemOrange
+            homeStartButton.isEnabled = true
+            homeStartButton.configuration?.title = CWL("取消等待")
+            homeStartButton.configuration?.image = UIImage(systemName: "xmark")
+            homeTestButton.configuration?.title = CWL("测试投屏")
+            homeTestButton.isEnabled = false
             return
         }
         let runningState = running
@@ -2020,23 +2140,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             overviewAutoStartButton.isEnabled = true
             overviewAutoStartButton.configuration?.title = AutoStartPolicy.shared.masterEnabled ? CWL("打开") : CWL("关闭")
             overviewAutoStartButton.configuration?.baseForegroundColor = AutoStartPolicy.shared.masterEnabled ? .systemGreen : .secondaryLabel
-            let bound = snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil
-            let master = AutoStartPolicy.shared.masterEnabled
-            let wake = AutoStartPolicy.shared.backgroundWakeEnabled
-            let logged = ZeehoWakeStore.load() != nil
             overviewAutoWakeButton.isEnabled = true
+            overviewAutoWakeButton.configuration?.title = AutoStartPolicy.shared.autoWakeEnabled ? CWL("打开") : CWL("关闭")
+            overviewAutoWakeButton.configuration?.baseForegroundColor = AutoStartPolicy.shared.autoWakeEnabled ? .systemGreen : .secondaryLabel
+            let bound = snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil
+            let logged = ZeehoWakeStore.load() != nil
+            overviewBluetoothWakeButton.isEnabled = true
             if !logged {
-                overviewAutoWakeButton.configuration?.title = CWL("未登录")
-                overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
+                overviewBluetoothWakeButton.configuration?.title = CWL("未登录")
+                overviewBluetoothWakeButton.configuration?.baseForegroundColor = .secondaryLabel
             } else if !bound {
-                overviewAutoWakeButton.configuration?.title = CWL("未绑定")
-                overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
-            } else if wake && !master {
-                overviewAutoWakeButton.configuration?.title = CWL("需自启动")
-                overviewAutoWakeButton.configuration?.baseForegroundColor = .systemOrange
+                overviewBluetoothWakeButton.configuration?.title = CWL("未绑定")
+                overviewBluetoothWakeButton.configuration?.baseForegroundColor = .secondaryLabel
             } else {
-                overviewAutoWakeButton.configuration?.title = wake ? CWL("打开") : CWL("关闭")
-                overviewAutoWakeButton.configuration?.baseForegroundColor = wake ? .systemGreen : .secondaryLabel
+                let wakeOn = AutoStartPolicy.shared.backgroundWakeEnabled
+                overviewBluetoothWakeButton.configuration?.title = wakeOn ? CWL("打开") : CWL("关闭")
+                overviewBluetoothWakeButton.configuration?.baseForegroundColor = wakeOn ? .systemGreen : .secondaryLabel
             }
         } else {
             let quality = [resolutionControl.selectedTitle, frameRateControl.selectedTitle, codecControl.selectedTitle]
@@ -2073,6 +2192,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             overviewAutoWakeButton.isEnabled = false
             overviewAutoWakeButton.configuration?.title = "—"
             overviewAutoWakeButton.configuration?.baseForegroundColor = .secondaryLabel
+            overviewBluetoothWakeButton.isEnabled = false
+            overviewBluetoothWakeButton.configuration?.title = "—"
+            overviewBluetoothWakeButton.configuration?.baseForegroundColor = .secondaryLabel
         }
         refreshHomeHeaderAndButtons()
     }
@@ -2776,7 +2898,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         statusLabel.text = message
         updateZeehoStatus(message)
         log(message)
+        let wasAutoReconnect = autoReconnectStarting
         if running || waitingForNetwork { stop() }
+        if wasAutoReconnect {
+            autoReconnectStarting = false
+            autoReconnectWaiting = true
+            log(CWL("[RC] 第 {1}/3 次启动失败，5 秒后再试", [String(autoReconnectAttempt)]))
+            statusLabel.text = CWL("信号源丢失，正在重新连接仪表…")
+            scheduleAutoReconnectRetry(after: 5)
+            refreshHomeHeaderAndButtons()
+            refreshInlinePreview()
+            return
+        }
         let isAE8 = zeehoDisplayModel?.contains("AE8") == true || recognizedZeehoModel?.contains("AE8") == true
         if isAE8, !zeehoAE8Use720, !testingCasting, !zeehoTestRunning {
             zeehoAE8Use720 = true
@@ -2961,6 +3094,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         negotiationWatchdog?.cancel()
         negotiationWatchdog = nil
         autoReconnectAttempts = 0
+        hasCastedThisRun = true
+        autoReconnectWaiting = false
+        autoReconnectStarting = false
+        autoReconnectAttempt = 0
+        autoReconnectRetry?.cancel(); autoReconnectRetry = nil
         awaitingOutputConnection = false
         outputConnected = true
         markCastConnected()
@@ -3672,11 +3810,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func zeehoKeepMirrorChanged() {
+        AutoStartPolicy.shared.autoWakeEnabled = zeehoKeepMirrorSwitch.isOn
         UserDefaults.standard.set(zeehoKeepMirrorSwitch.isOn, forKey: "zeehoKeepMirror")
-        log(CWL("投屏保持：{1}", [zeehoKeepMirrorSwitch.isOn ? CWL("开启") : CWL("关闭")]))
+        log(CWL("自动唤醒：{1}", [zeehoKeepMirrorSwitch.isOn ? CWL("开启") : CWL("关闭")]))
     }
 
     private func handleAutoStart(reason: String) {
+        if autoReconnectWaiting, !running, !waitingForNetwork {
+            attemptAutoReconnect(reason: reason)
+            return
+        }
         guard !running, !waitingForNetwork else {
             if running, outputMode.zeehoProfile != nil {
                 // 已经投屏时又收到车机蓝牙事件：说明仪表可能刚回来，补发一次开始投屏把它拉回投屏页。
@@ -3711,12 +3854,87 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func handleAutoStop(reason: String) {
         // 自动停止不是用户手动停止：不写手动停止抑制，否则仪表马上回来也起不来。
         AutoStartCoordinator.shared.noteAutoStop()
+        let wasCasting = running
+        let linkLoss = reason.contains(CWL("蓝牙已断开"))
         guard running || waitingForNetwork else {
             log(CWL("自动停止（{1}）：当前没有会话", [reason]))
+            if linkLoss, wasCasting { enterAutoReconnectWaiting(reason: reason) }
             return
         }
         log(CWL("自动停止 CarPlay：{1}", [reason]))
+        if linkLoss { autoStoppingForLinkLoss = true }
         stop()
+        autoStoppingForLinkLoss = false
+        if linkLoss, wasCasting { enterAutoReconnectWaiting(reason: reason) }
+    }
+
+    // MARK: - 自动重连（linkLost → 等事件 → 探测 → 启动）
+
+    /// 链路丢失后进入等待：不轮询、不扫描，等 BLE/Wi-Fi/前台事件。
+    private func enterAutoReconnectWaiting(reason: String) {
+        guard outputMode.zeehoProfile != nil, AutoStartPolicy.shared.masterEnabled else { return }
+        autoReconnectWaiting = true
+        autoReconnectAttempt = 0
+        autoReconnectRetry?.cancel(); autoReconnectRetry = nil
+        statusLabel.text = CWL("信号源丢失，正在等待仪表回来…")
+        log(CWL("[RC] 信号源丢失（{1}），进入等待仪表回来", [reason]))
+        refreshHomeHeaderAndButtons()
+        refreshInlinePreview()
+    }
+
+    private func cancelAutoReconnectWaiting() {
+        guard autoReconnectWaiting else { return }
+        autoReconnectWaiting = false
+        autoReconnectAttempt = 0
+        autoReconnectRetry?.cancel(); autoReconnectRetry = nil
+        autoReconnectStarting = false
+        log(CWL("[RC] 已取消等待仪表回来"))
+        statusLabel.text = CWL("未启动")
+        refreshHomeHeaderAndButtons()
+        refreshInlinePreview()
+    }
+
+    /// 手机是否在仪表所在网络：优先比较本机 IP 与上次仪表地址的前三段。
+    private func onInstrumentNetwork() -> Bool {
+        guard let local = ReceiverConfiguration.wifiIPv4Address() else { return false }
+        let localPrefix = local.split(separator: ".").prefix(3).joined(separator: ".")
+        if let saved = UserDefaults.standard.string(forKey: TailingDiscovery.savedAddressKey), !saved.isEmpty {
+            let savedPrefix = saved.split(separator: ".").prefix(3).joined(separator: ".")
+            if savedPrefix != localPrefix { return false }
+        }
+        return true
+    }
+
+    private func attemptAutoReconnect(reason: String) {
+        guard autoReconnectWaiting, !running, !waitingForNetwork else { return }
+        guard AutoStartPolicy.shared.masterEnabled else { return }
+        autoReconnectRetry?.cancel(); autoReconnectRetry = nil
+        guard onInstrumentNetwork() else {
+            log(CWL("[RC] 触发（{1}）：手机不在仪表网络，等待 Wi-Fi", [reason]))
+            scheduleAutoReconnectRetry(after: 3)
+            return
+        }
+        guard autoReconnectAttempt < 3 else {
+            log(CWL("[RC] 已尝试 3 次，继续等待下一次蓝牙事件"))
+            return
+        }
+        autoReconnectAttempt += 1
+        log(CWL("[RC] 第 {1}/3 次尝试启动（触发：{2}）", [String(autoReconnectAttempt), reason]))
+        autoReconnectStarting = true
+        performingAutoStart = true
+        toggleReceiver()
+        performingAutoStart = false
+    }
+
+    private func scheduleAutoReconnectRetry(after delay: TimeInterval) {
+        guard autoReconnectWaiting, autoReconnectAttempt < 3, !running else { return }
+        autoReconnectRetry?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.autoReconnectWaiting, !self.running else { return }
+            self.attemptAutoReconnect(reason: CWL("重试"))
+        }
+        autoReconnectRetry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func beginAutoStartBackgroundTask() {
@@ -3741,6 +3959,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             cancelWiFiPreflight()
             return
         }
+        // 等待仪表回来时，用户点按钮 = 取消等待。
+        if autoReconnectWaiting, !running, !waitingForNetwork, !autoReconnectStarting {
+            cancelAutoReconnectWaiting()
+            AutoStartCoordinator.shared.recordManualStop()
+            return
+        }
         // 用户手动点按钮（不是我们自己的自动重连）时，取消还没执行的自动重连，
         // 否则重连定时器会在用户已经手动启动/停止之后又拉起一次。
         if !restartingAutomatically {
@@ -3763,16 +3987,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let bluetoothOK = snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil
             let bluetoothConnected = snapshot.bleConnected || snapshot.classicConnected
             let needsBluetooth = needsBluetoothForCasting
-            if !wifiOK || (needsBluetooth && (!bluetoothOK || !bluetoothConnected)) {
+            let automatic = performingAutoStart || autoReconnectStarting
+            // 手动启动只要求仪表 Wi-Fi；自动启动/自动重连才走蓝牙门禁。
+            let bluetoothBlocked = automatic && needsBluetooth && (!bluetoothOK || !bluetoothConnected)
+            if !wifiOK || bluetoothBlocked {
                 var missing: [String] = []
                 if !wifiOK { missing.append(CWL("仪表 Wi-Fi 未连接")) }
-                if needsBluetooth {
-                    if !bluetoothOK { missing.append(CWL("需要自动启动/自动唤醒，但没有绑定仪表蓝牙预设")) }
-                    else if !bluetoothConnected { missing.append(CWL("需要自动启动/自动唤醒，但仪表蓝牙未连接")) }
+                if bluetoothBlocked {
+                    if !bluetoothOK { missing.append(CWL("自动功能需要绑定仪表蓝牙预设")) }
+                    else { missing.append(CWL("自动功能需要仪表蓝牙已连接")) }
                 }
-                alert(CWL("请检查连接状态"), missing.joined(separator: "\n") + "\n\n" + CWL("只投屏可以只连仪表 Wi-Fi；需要自动启动或自动唤醒时才必须绑定蓝牙。"))
+                alert(CWL("请检查连接状态"), missing.joined(separator: "\n") + "\n\n" + CWL("只投屏可以只连仪表 Wi-Fi；自动重连/自动唤醒才必须连接蓝牙。"))
                 refreshOverview()
                 return
+            }
+            if !automatic, needsBluetooth, !bluetoothConnected {
+                log(CWL("提示：仪表蓝牙未连接，本次投屏的自动重连/自动唤醒暂不可用"))
             }
         }
         if !performingAutoStart, !restartingAutomatically, !castPreflightPassed,
@@ -4034,6 +4264,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         castAutoRetryTask?.cancel()
         castAutoRetryTask = nil
         castRetryText = nil
+        if !autoStoppingForLinkLoss {
+            autoReconnectWaiting = false
+            autoReconnectStarting = false
+            autoReconnectRetry?.cancel(); autoReconnectRetry = nil
+        }
         // BLE 唤醒连接在投屏结束时释放，并把仪表蓝牙交还自动启动。
         if zeehoBleWake != nil {
             zeehoBleWake?.stop()
@@ -4424,6 +4659,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ensureInstrumentAutoStartTimer()
         refreshNetworkAddresses()
         guard running else {
+            if autoReconnectWaiting, !waitingForNetwork {
+                attemptAutoReconnect(reason: CWL("回前台"))
+            }
             if !waitingForNetwork { modeChanged() }
             return
         }
@@ -6469,8 +6707,6 @@ extension ReceiverViewController {
                 }
                 var rows: [SettingsRow] = []
                 rows.append(.control(CWL("媒体格式"), icon: ("film", .systemTeal), zeehoFormatControl))
-                rows.append(.control(CWL("投屏保持（每 30 秒重发开始投屏）"), icon: ("arrow.clockwise.circle.fill", .systemTeal), zeehoKeepMirrorSwitch))
-                rows.append(.info(CWL("投屏保持说明"), CWL("仪表熄屏后再亮屏可能停在主页。开启后每 30 秒补发一次「开始投屏」，把它拉回投屏页；如果画面出现闪动可关闭。")))
                 rows.append(.control("自动查找仪表 IP", icon: ("network", .systemBlue), outputMode == .zeehoSEPlus ? zeehoSEPlusAutomaticSwitch : zeeho62AutomaticSwitch))
                 if outputMode == .zeehoSEPlus {
                     rows.append(.control(CWL("仪表目标帧率"), icon: ("gauge.with.dots.needle.67percent", .systemGreen), zeehoSEPlusFrameRateControl))

@@ -715,6 +715,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var castStartedAt: Date?
     private var castTimeoutTask: DispatchWorkItem?
     private var castPreflightInFlight = false
+    private var castPreflightPassed = false
     private var castPreflightStartedAt: Date?
     private var castPreflightTimer: Timer?
     private var checkingForUpdates = false
@@ -1890,6 +1891,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func refreshHomeHeaderAndButtons() {
         guard homeTitleLabel.superview != nil else { return }
         let testing = zeehoTestRunning || testingCasting
+        if castPreflightInFlight {
+            homeStatusLabel.text = CWL("正在连接仪表 Wi-Fi…")
+            homeStatusLabel.textColor = .systemOrange
+            homeStartButton.isEnabled = true
+            homeStartButton.configuration?.title = CWL("取消连接")
+            homeStartButton.configuration?.image = UIImage(systemName: "xmark")
+            homeTestButton.isEnabled = false
+            return
+        }
         if testing {
             homeStatusLabel.text = CWL("测试中")
             homeStatusLabel.textColor = .systemOrange
@@ -2629,6 +2639,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.castPreflightTimer = nil
                 self.castPreflightInFlight = false
                 self.castPreflightStartedAt = nil
+                self.castPreflightPassed = true
                 self.log(CWL("仪表 Wi-Fi 已就绪，开始启动"))
                 self.toggleReceiver()
             } else if !localOK, elapsed >= 1.2 {
@@ -2648,12 +2659,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         check(castPreflightTimer!)
     }
 
+    private func cancelWiFiPreflight() {
+        castPreflightTimer?.invalidate()
+        castPreflightTimer = nil
+        castPreflightInFlight = false
+        castPreflightPassed = false
+        castPreflightStartedAt = nil
+        castPhase = .idle
+        statusLabel.text = CWL("未启动")
+        refreshHomeHeaderAndButtons()
+        refreshInlinePreview()
+    }
+
     private var needsBluetoothForCasting: Bool {
         AutoStartPolicy.shared.backgroundWakeEnabled
             || (AutoStartPolicy.shared.masterEnabled && AutoStartPolicy.shared.requirement == .wifiAndBluetooth)
     }
 
     private func beginCastConnect() {
+        castPreflightPassed = false
         castTimeoutTask?.cancel()
         castStartedAt = Date()
         castPhase = .connecting
@@ -3586,7 +3610,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func toggleReceiver() {
-        if castPreflightInFlight { return }
+        if castPreflightInFlight {
+            cancelWiFiPreflight()
+            return
+        }
         if running || waitingForNetwork {
             AutoStartCoordinator.shared.recordManualStop()
             stop()
@@ -3615,8 +3642,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
         }
-        if !performingAutoStart, !restartingAutomatically, !castPreflightInFlight,
-           waitsForExternalOutput, outputMode.zeehoProfile != nil {
+        if !performingAutoStart, !restartingAutomatically, !castPreflightPassed,
+           !castPreflightInFlight, waitsForExternalOutput, outputMode.zeehoProfile != nil {
             beginWiFiPreflight()
             return
         }
@@ -3865,6 +3892,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func stop(keepVehicleNavigation: Bool = false) {
+        castPreflightTimer?.invalidate()
+        castPreflightTimer = nil
+        if castPreflightInFlight {
+            castPreflightInFlight = false
+            castPreflightPassed = false
+            castPreflightStartedAt = nil
+        }
         testingCasting = false
         testPatternMode = false
         // 正在某一组测试时被外部停止（用户点「停止测试投屏」、进后台等）：整个组合测试到此为止。
@@ -5671,7 +5705,8 @@ extension ReceiverViewController {
     }
 
     private func cancelZeehoComboTest() {
-        guard zeehoTestRunning else { return }
+        guard zeehoTestRunning || testingCasting else { return }
+        cancelWiFiPreflight()
         zeehoTestRunning = false
         zeehoTestPhase = .idle
         zeehoTestGroupIndex = nil

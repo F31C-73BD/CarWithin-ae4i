@@ -1842,8 +1842,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let runningState = running
         let waiting = waitingForNetwork
-        homeStatusLabel.text = runningState ? CWL("投屏中") : waiting ? CWL("连接中") : CWL("未启动")
-        homeStatusLabel.textColor = runningState ? .systemGreen : waiting ? .systemOrange : .secondaryLabel
+        if runningState {
+            if outputConnected, displayedVideo {
+                homeStatusLabel.text = CWL("投屏中")
+                homeStatusLabel.textColor = .systemGreen
+            } else {
+                homeStatusLabel.text = CWL("正在连接仪表画面…")
+                homeStatusLabel.textColor = .systemOrange
+            }
+        } else {
+            homeStatusLabel.text = waiting ? CWL("连接中") : CWL("未启动")
+            homeStatusLabel.textColor = waiting ? .systemOrange : .secondaryLabel
+        }
         homeStartButton.isEnabled = true
         homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
         homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
@@ -2519,6 +2529,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 否则“最多 3 次”永远触发不了，会无限重连。
         if !restartingAutomatically { autoReconnectAttempts = 0; autoReconnectSince = nil; didTryJPEGFallback = false }
         mismatchFixAttempted = false
+        if !restartingAutomatically {
+            displayedVideo = false
+            videoSurface.isHidden = true
+        }
+        refreshInlinePreview()
     }
 
     /// 协商已通过却迟迟没有首帧：自动落盘抓包。全系自适应按 10 秒推进组合，其余车型走 JPEG 回退。
@@ -2636,6 +2651,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         awaitingOutputConnection = false
         outputConnected = true
         refreshInlinePreview()
+        refreshHomeHeaderAndButtons()
         if outputMode == .zeehoAdaptive, zeehoTestGroupIndex == nil, !zeehoTestRunning {
             saveZeehoAdaptiveCombo()
             zeehoAdaptiveAdvancing = false
@@ -2646,10 +2662,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let ready = !awaitingOutputConnection || outputConnected
         let home = showsUnifiedHome
         let testing = zeehoTestRunning || testingCasting
-        inlineVideoContainer.isHidden = home ? false : !(displayedVideo && ready)
-        homePreviewPlaceholder.isHidden = displayedVideo || testing
+        let showVideo = displayedVideo && ready
+        inlineVideoContainer.isHidden = home ? false : !showVideo
+        videoSurface.isHidden = !showVideo
+        homePreviewPlaceholder.isHidden = showVideo || testing
+        if running && !outputConnected {
+            homePreviewPlaceholder.text = CWL("正在连接仪表画面…")
+        } else if !running {
+            homePreviewPlaceholder.text = CWL("等待启动投屏")
+        } else {
+            homePreviewPlaceholder.text = CWL("正在显示投屏画面…")
+        }
         testPatternPreview.isHidden = !testing
-        if displayedVideo { videoActions.isHidden = !ready } else { videoActions.isHidden = true }
+        if showVideo { videoActions.isHidden = !ready } else { videoActions.isHidden = true }
     }
 
     private func startTestPatternPreview() {
@@ -3691,6 +3716,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         currentZeehoBitrateBps = nil
         homePreviewCaption.isHidden = !showsUnifiedHome
         refreshHomeHeaderAndButtons()
+        refreshInlinePreview()
         videoSurface.reset(); inlineVideoContainer.isHidden = !showsUnifiedHome
         homePreviewPlaceholder.isHidden = false
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()

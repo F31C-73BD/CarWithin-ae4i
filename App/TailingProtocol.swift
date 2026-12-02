@@ -180,6 +180,11 @@ enum TailingError: LocalizedError {
 /// 原始错误仍照常写日志，这里只影响界面显示。
 enum InstrumentErrorText {
     static func friendly(_ raw: String) -> String {
+        // AE4i 最常见的失败：10922/身份都通了，但仪表不回连 10711，因此没有 0x10 媒体配置。
+        // 这条要放在“原文带操作建议就直接返回”之前，否则会被原文的“请确认…”吞掉。
+        if raw.contains("10711") || raw.contains("媒体通道") {
+            return "仪表没有回连媒体通道（10711）：请确认仪表已亮屏并停在投屏页，然后再点启动。"
+        }
         // 原文已经带了操作建议（作者写的具体提示）就原样保留，避免被概括掉。
         for hint in ["请核对", "请确认", "请检查", "请打开", "请再试", "请先"] where raw.contains(hint) {
             return raw

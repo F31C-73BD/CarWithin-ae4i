@@ -243,6 +243,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var mismatchFixAttempted = false
     /// 本次会话是否已自动尝试过 JPEG 回退（只试一次）。
     var didTryJPEGFallback = false
+    /// 下一次启动是否用 JPEG 协商（只作用于本次会话，不写用户设置）。
+    var castJPEGFallbackPending = false
+    /// 一次点击内的自动重连：已经用掉的重连次数（0 = 第一次连接）。
+    /// 仪表不回 10711 时，同一次点击里连续重连，比让用户手动点准得多。
+    var castAutoRetryAttempts = 0
+    static let castAutoRetryLimit = 3
+    var castAutoRetryTask: DispatchWorkItem?
     /// “协商通过但迟迟没有首帧”的看门狗（AE3 Pro / AE6 U 这类）。
     var negotiationWatchdog: DispatchWorkItem?
     /// 极核「全系自适应」：当前正在尝试的组合下标（0..<ZeehoAdaptiveCombo.allCases.count）。
@@ -2427,6 +2434,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func scheduleAutoReconnect() {
         // 官方自带「自动重启」开关时交给它，避免两套重启互相触发。
         guard !autoRestartSwitch.isOn else { return }
+        // 同一次点击内的连接重试由 castAutoRetryTask 负责（0.6 秒一次、共 3 次），
+        // 这里再排一次 1.5 秒的重启会把它打断。
+        guard castAutoRetryAttempts == 0, castAutoRetryTask == nil else { return }
         guard running, outputMode.zeehoProfile != nil, !autoReconnectScheduled else { return }
         // 与春风一致：退避 1.5 / 3 / 5 秒，3 分钟窗口内一直重试；超出窗口才停下。
         let now = Date()
@@ -2447,10 +2457,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.autoReconnectScheduled = false
-            guard self.running else { return }
+            guard self.running, self.castAutoRetryAttempts == 0 else { return }
             self.stop()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self, !self.running else { return }
+                guard let self, !self.running, self.castAutoRetryAttempts == 0 else { return }
                 self.restartingAutomatically = true
                 self.toggleReceiver()
                 self.restartingAutomatically = false
@@ -2608,7 +2618,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         outputConnected = false
         // 只有用户手动启动时才清零重连计数；自动重连重启时保留计数，
         // 否则“最多 3 次”永远触发不了，会无限重连。
-        if !restartingAutomatically { autoReconnectAttempts = 0; autoReconnectSince = nil; didTryJPEGFallback = false }
+        if !restartingAutomatically {
+            autoReconnectAttempts = 0; autoReconnectSince = nil
+            didTryJPEGFallback = false
+            castJPEGFallbackPending = false
+            castAutoRetryAttempts = 0
+            castAutoRetryTask?.cancel(); castAutoRetryTask = nil
+        }
         mismatchFixAttempted = false
         if !restartingAutomatically {
             displayedVideo = false
@@ -2693,8 +2709,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         handshakeWatchdog?.cancel()
         let handshake = DispatchWorkItem { [weak self] in
             guard let self, self.running, !self.outputConnected, !self.testingCasting, !self.zeehoTestRunning else { return }
-            self.log(CWL("5 秒内没有媒体配置，尝试改用 JPEG 启动"))
-            self.retryWithJPEGIfPossible()
+            // 以前这里只打“改用 JPEG”然后什么也不做（JPEG 开关还会被自适应组合覆盖），
+            // 结果每次失败都白等 20 秒。现在直接结束本次连接，由 markCastFailed 决定是否自动重连。
+            self.log(CWL("5 秒内没有媒体配置，结束本次连接"))
+            self.markCastFailed(CWL("仪表连接失败：5 秒内没有回媒体配置"))
         }
         handshakeWatchdog = handshake
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: handshake)
@@ -2705,14 +2723,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         castTimeoutTask = nil
         handshakeWatchdog?.cancel()
         handshakeWatchdog = nil
+        castAutoRetryTask?.cancel()
+        castAutoRetryTask = nil
         castStartedAt = nil
         castPhase = .streaming
+        if castAutoRetryAttempts > 0 {
+            log(CWL("第 {1} 次连接成功（前 {2} 次没有回媒体配置）",
+                    [String(castAutoRetryAttempts + 1), String(castAutoRetryAttempts)]))
+        }
+        castAutoRetryAttempts = 0
+        castJPEGFallbackPending = false
+        didTryJPEGFallback = false
         refreshHomeHeaderAndButtons()
         refreshInlinePreview()
     }
 
     private func markCastFailed(_ message: String) {
         guard running else { return }
+        // 已经排好自动重连时，忽略迟到的重复失败通知，避免把重连任务自己取消掉。
+        guard castAutoRetryTask == nil else { return }
         switch castPhase {
         case .connecting, .streaming: break
         case .idle, .failed: return
@@ -2739,9 +2768,57 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.castPhase = .idle
                 self.toggleReceiver()
             }
+        } else if shouldAutoRetryCast(message) {
+            // 关键：极核仪表经常第一次不回 10711、重连一次就好。
+            // 以前一次点击只连一次，失败就等 20 秒收摊；现在同一次点击内自动重连。
+            scheduleCastAutoRetry()
+        } else if castAutoRetryAttempts > 0 {
+            log(CWL("连续 {1} 次没有回媒体配置，已停止自动重连", [String(castAutoRetryAttempts + 1)]))
         }
         refreshHomeHeaderAndButtons()
         refreshInlinePreview()
+    }
+
+    /// 本次失败是否值得在同一次点击里自动重连。
+    private func shouldAutoRetryCast(_ message: String) -> Bool {
+        guard !testingCasting, !zeehoTestRunning, zeehoTestGroupIndex == nil else { return false }
+        guard outputMode.zeehoProfile != nil else { return false }
+        // 「兼容自适应」自己会逐组切换协议栈，别和这里的重连抢。
+        if outputMode == .zeehoAdaptive, zeehoStartMode == .adaptive { return false }
+        // 尺寸/车型不匹配重连也不会变好，交给用户换车型。
+        if message.contains(CWL("配置不符")) || message.contains(CWL("媒体尺寸")) { return false }
+        return castAutoRetryAttempts + 1 < Self.castAutoRetryLimit
+    }
+
+    /// 同一次点击内的自动重连：0.6 秒后整段重来，最多共 3 次。
+    private func scheduleCastAutoRetry() {
+        guard castAutoRetryTask == nil else { return }
+        castAutoRetryAttempts += 1
+        let attempt = castAutoRetryAttempts + 1
+        // 最后一次尝试改用 JPEG 协商（只影响本次会话，不改用户设置）。
+        if attempt >= Self.castAutoRetryLimit, !didTryJPEGFallback {
+            didTryJPEGFallback = true
+            castJPEGFallbackPending = true
+        }
+        let delay: TimeInterval = 0.6
+        log(CWL("仪表没有回连媒体通道，{1} 秒后自动重连（第 {2}/{3} 次）",
+                [String(format: "%.1f", delay), String(attempt), String(Self.castAutoRetryLimit)]))
+        castPhase = .connecting
+        let retryText = CWL("正在重连仪表（第 {1}/{2} 次）…", [String(attempt), String(Self.castAutoRetryLimit)])
+        statusLabel.text = retryText
+        updateZeehoStatus(retryText)
+        refreshHomeHeaderAndButtons()
+        refreshInlinePreview()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.castAutoRetryTask = nil
+            guard !self.running, !self.waitingForNetwork else { return }
+            self.restartingAutomatically = true
+            self.toggleReceiver()
+            self.restartingAutomatically = false
+        }
+        castAutoRetryTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
     }
 
     private func failExternalOutput(_ message: String) {
@@ -2838,26 +2915,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     /// 自适应：H.264 协商通过却没有首帧时，自动改用 JPEG 重试一次；
-    /// JPEG 也不行就恢复 H.264 并停住，避免来回跳。
+    /// JPEG 也不行就停住，避免来回跳。
+    /// 注意：JPEG 只通过会话级 override 生效（castJPEGFallbackPending），不改用户的 H.264/JPEG 设置。
     private func retryWithJPEGIfPossible() {
         guard outputMode.zeehoProfile != nil else { return }
-        if !ReceiverConfiguration.zeehoJPEGHandshake, !didTryJPEGFallback {
-            didTryJPEGFallback = true
-            ReceiverConfiguration.zeehoJPEGHandshake = true
-            log(CWL("H.264 12 秒未出首帧，自动改用 JPEG 重试一次"))
+        guard !didTryJPEGFallback else {
+            castJPEGFallbackPending = false
+            log(CWL("JPEG 也没有出首帧，停止本次投屏。该仪表可能不属于极核 PXC 协议，或需要其它启动方式。"))
             stop()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                guard let self, !self.running else { return }
-                self.restartingAutomatically = true
-                self.toggleReceiver()
-                self.restartingAutomatically = false
-            }
             return
         }
-        if ReceiverConfiguration.zeehoJPEGHandshake, didTryJPEGFallback {
-            ReceiverConfiguration.zeehoJPEGHandshake = false
-            log(CWL("JPEG 也 12 秒未出首帧，已恢复 H.264 并停止。该仪表可能不属于极核 PXC 协议，或需要其它启动方式。"))
-            stop()
+        didTryJPEGFallback = true
+        castJPEGFallbackPending = true
+        log(CWL("H.264 没有出首帧，自动改用 JPEG 重试一次"))
+        stop()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, !self.running else { return }
+            self.restartingAutomatically = true
+            self.toggleReceiver()
+            self.restartingAutomatically = false
         }
     }
 
@@ -3157,6 +3233,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.cfmotoEncodeProfile = selectedCfmotoEncodeProfile
             config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
             config.zeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            // 上一次连接没出画面时申请过 JPEG 回退：这里最后再覆盖一次，
+            // 否则会被上面自适应/具体车型分支的 zeehoJPEGSessionOverride 盖掉（旧版的 JPEG 回退就是这样失效的）。
+            if castJPEGFallbackPending, !testingCasting, !zeehoTestRunning {
+                ReceiverConfiguration.zeehoJPEGSessionOverride = true
+                log(CWL("本次按 JPEG 协商重试（只影响本次会话）"))
+            }
         }
         if let profile = outputMode.motorcycleProfile {
             config.motorcycleProfile = profile
@@ -3627,6 +3709,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             cancelWiFiPreflight()
             return
         }
+        // 用户手动点按钮（不是我们自己的自动重连）时，取消还没执行的自动重连，
+        // 否则重连定时器会在用户已经手动启动/停止之后又拉起一次。
+        if !restartingAutomatically {
+            castAutoRetryTask?.cancel()
+            castAutoRetryTask = nil
+        }
         if running || waitingForNetwork {
             AutoStartCoordinator.shared.recordManualStop()
             stop()
@@ -3665,6 +3753,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if !restartingAutomatically {
             networkRestartCount = 0
+            // 手动启动：清掉上一次会话的 JPEG 回退标记，避免把上一轮的 JPEG 带进这次。
+            didTryJPEGFallback = false
+            castJPEGFallbackPending = false
             if outputMode == .zeehoAdaptive, zeehoTestGroupIndex == nil {
                 zeehoAdaptiveAttemptIndex = savedZeehoAdaptiveComboIndex() ?? 0
             }
@@ -3907,6 +3998,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false) {
         castPreflightTimer?.invalidate()
         castPreflightTimer = nil
+        castAutoRetryTask?.cancel()
+        castAutoRetryTask = nil
         if castPreflightInFlight {
             castPreflightInFlight = false
             castPreflightPassed = false

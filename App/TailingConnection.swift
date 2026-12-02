@@ -51,6 +51,11 @@ final class TailingConnection: @unchecked Sendable {
     private var zeehoNewFirmware = false
     /// 已发过开始投屏（0x20590）。
     private var zeehoMirrorRequested = false
+    /// 仪表已回连辅助通道（10711）。只有这条通道回连才会收到 0x10 媒体配置；
+    /// 10922 通了但 10711 不回，是 AE4i 最常见的失败形态。
+    private var auxiliaryConnected = false
+    /// 收到 0x80000010 后是否已经安排过一次补发开始投屏。
+    private var mirrorRetryScheduled = false
     /// 单发开始投屏被「不支持」后，是否已补发完整握手。
     private var zeehoFallbackSent = false
     private var sentH264Prefix = false
@@ -134,11 +139,25 @@ final class TailingConnection: @unchecked Sendable {
             }
         }
         defer { announcement.close() }
+        // 正常 20 秒总超时；但极核的失败几乎都是「10922 握手完、10711 一直不回」，
+        // 这种情况等 20 秒没有意义：开始投屏发出后 3 秒还没有辅助通道就直接失败，
+        // 交给上层自动重连（实测重连一次就有机会成功）。
         let deadline = Date().addingTimeInterval(20)
+        var mirrorDeadline: Date?
         condition.lock()
         defer { condition.unlock() }
-        while !closed && failure == nil && (signedHUID == nil || video == nil || !mediaStarted || (isZeeho && reverseControl == nil)) {
-            if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启仪表投屏")) }
+        while !closed && failure == nil && (signedHUID == nil || video == nil || !mediaStarted || (isZeeho && !auxiliaryConnected)) {
+            var waitUntil = deadline
+            if isZeeho, zeehoMirrorRequested, !auxiliaryConnected {
+                if mirrorDeadline == nil { mirrorDeadline = Date().addingTimeInterval(3) }
+                if let mirrorDeadline, mirrorDeadline < waitUntil { waitUntil = mirrorDeadline }
+            }
+            if !condition.wait(until: waitUntil) {
+                if isZeeho, zeehoMirrorRequested, !auxiliaryConnected {
+                    throw TailingError.timeout(CWL("仪表没有回连媒体通道（10711）：请确认仪表已亮屏并停在投屏页，再重新点启动"))
+                }
+                throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启仪表投屏"))
+            }
         }
         try checkLocked()
         guard let mediaSize else { throw TailingError.protocolFailure("仪表启动了视频但未协商画面尺寸") }
@@ -246,6 +265,9 @@ final class TailingConnection: @unchecked Sendable {
             do {
                 try sendMirrorControl(reverse, start: false, identifier: UInt32.max, timeout: 0.25)
                 log(CWL("极核已发送停止投屏通知"))
+                // 立即 RST 时仪表可能还没读完这条停止通知，会保留“正在投屏”的旧会话，
+                // 下一次就表现为「10922 能连上、10711 不回、没有 0x10」。给仪表 150ms 收尾。
+                Thread.sleep(forTimeInterval: 0.15)
             } catch {
                 log(CWL("极核停止通知发送失败：{1}", [String(describing: error.localizedDescription)]))
             }
@@ -281,7 +303,11 @@ final class TailingConnection: @unchecked Sendable {
     private func accept(_ server: TailingSocket, port: UInt16) {
         do {
             while true {
-                let socket = try tracked(server.accept(remoteIP: targetIP))
+                let socket = try tracked(server.accept(remoteIP: targetIP) { [weak self] rejected in
+                    guard let self else { return }
+                    self.log(CWL("极核 TCP{1} 收到非目标地址 {2} 的连接，已丢弃（目标 {3}）",
+                                 [String(describing: port), rejected, self.targetIP]))
+                })
                 if isZeeho { log(CWL("极核 TCP{1} 已回连", [String(describing: port)])) }
                 if port == ports.video {
                     condition.lock()
@@ -391,12 +417,13 @@ final class TailingConnection: @unchecked Sendable {
                     "currentTimeZone": TimeZone.current.identifier
                 ])
             case 0x80000010:
-                // 0x80000010 是“某条控制消息不支持”的回应，不一定是开始投屏失败。
-                // 以前直接补握手/现在直接判失败都会过早关闭会话；这里记录后继续等 0x10。
+                // 实测成功/失败都会收到 0x80000010，它本身不代表失败；只在迟迟没有 10711 回连时
+                // 补发一次开始投屏（见 scheduleMirrorStartRetry）。
                 if !reportedUnsupported {
                     reportedUnsupported = true
-                    log(CWL("仪表报告不支持某项控制消息（0x80000010），继续等待媒体协商"))
+                    log(CWL("仪表回了 0x80000010，继续等待媒体协商"))
                 }
+                scheduleMirrorStartRetry(socket)
                 continue
             case 0x20021, 0x20031, 0x204c1, 0x20491, 0x20051, 0x20591, 0x205a1, 0x70000001:
                 continue // 回应不再回应，避免往返循环。
@@ -450,6 +477,32 @@ final class TailingConnection: @unchecked Sendable {
         condition.broadcast()
     }
 
+    /// 仪表回了 0x80000010（不支持某条控制消息）但 1.6 秒内仍没有回连 10711：
+    /// 说明这次“开始投屏”没有被仪表接受，补发一次开始投屏再观察。
+    /// 只在未回连辅助通道时触发一次，避免和状态机互相抢。
+    private func scheduleMirrorStartRetry(_ socket: TailingSocket) {
+        guard isZeeho else { return }
+        condition.lock()
+        let needed = !auxiliaryConnected && !mirrorRetryScheduled && !closed && failure == nil
+        if needed { mirrorRetryScheduled = true }
+        condition.unlock()
+        guard needed else { return }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.6) { [weak self, weak socket] in
+            guard let self, let socket else { return }
+            self.condition.lock()
+            let stillNeeded = !self.auxiliaryConnected && !self.closed && self.failure == nil
+            self.mirrorRetryScheduled = false
+            self.condition.unlock()
+            guard stillNeeded else { return }
+            self.log(CWL("1.6 秒内没有收到媒体通道回连，补发一次开始投屏"))
+            do {
+                try self.sendMirrorControl(socket, start: true, identifier: 6_001, timeout: 0.25)
+            } catch {
+                self.log(CWL("补发开始投屏失败：{1}", [String(describing: error.localizedDescription)]))
+            }
+        }
+    }
+
     private func sendMirrorControl(_ socket: TailingSocket, start: Bool, identifier: UInt32,
                                    timeout: TimeInterval) throws {
         let payload = try TailingProtocol.json(["control": start ? 1 : 0])
@@ -480,6 +533,10 @@ final class TailingConnection: @unchecked Sendable {
     private var loggedCommands = Set<UInt32>()
 
     private func auxiliary(_ socket: TailingSocket) throws {
+        condition.lock()
+        auxiliaryConnected = true
+        condition.broadcast()
+        condition.unlock()
         while true {
             // 此通道可能长时间空闲，停止通过 shutdown 唤醒。
             var readingHeader = true

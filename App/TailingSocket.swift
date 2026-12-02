@@ -75,7 +75,7 @@ final class TailingSocket: @unchecked Sendable {
         }
     }
 
-    func accept(remoteIP: String) throws -> TailingSocket {
+    func accept(remoteIP: String, onRejected: ((String) -> Void)? = nil) throws -> TailingSocket {
         let fd = try duplicate()
         defer { release(fd) }
         while true {
@@ -92,6 +92,14 @@ final class TailingSocket: @unchecked Sendable {
             let expected = try Self.address(remoteIP, 0)
             guard address.sin_family == sa_family_t(AF_INET),
                   address.sin_addr.s_addr == expected.sin_addr.s_addr else {
+                // 以前这里静默丢弃，排查时看起来就像“仪表根本没回连”。
+                if let onRejected {
+                    var raw = address.sin_addr
+                    var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    let text = inet_ntop(AF_INET, &raw, &buffer, socklen_t(INET_ADDRSTRLEN))
+                        .map { String(cString: $0) } ?? "?"
+                    onRejected(text)
+                }
                 Darwin.close(accepted)
                 continue
             }

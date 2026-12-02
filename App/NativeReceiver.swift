@@ -362,6 +362,11 @@ final class NativeReceiver {
     func nudgeZeehoIfStale(threshold: TimeInterval = 2.5) {
         zeeho.reconnectIfStale(threshold: threshold)
     }
+
+    /// 投屏保持：补发一次「开始投屏」，把仪表拉回投屏页。
+    func reassertZeeho(reason: String) {
+        zeeho.reassertMirror(reason: reason)
+    }
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint]) {

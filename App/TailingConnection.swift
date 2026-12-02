@@ -504,6 +504,23 @@ final class TailingConnection: @unchecked Sendable {
         }
     }
 
+    /// 投屏保持：重发一次「开始投屏」，把仪表从主页/熄屏状态拉回投屏页。
+    /// 幂等动作，失败只记日志，不影响当前推流。
+    func reassertMirror(reason: String) {
+        guard isZeeho else { return }
+        condition.lock()
+        guard let socket = reverseControl, !closed else { condition.unlock(); return }
+        condition.unlock()
+        do {
+            try sendMirrorControl(socket, start: true, identifier: 6_101, timeout: 0.5)
+            let line = CWL("[KEEP] 重发开始投屏（{1}）", [reason])
+            log(line)
+            ProtocolTrace.shared.record(direction: "MARK", port: 0, data: Data(line.utf8))
+        } catch {
+            log(CWL("[KEEP] 重发开始投屏失败：{1}", [String(describing: error.localizedDescription)]))
+        }
+    }
+
     private func sendMirrorControl(_ socket: TailingSocket, start: Bool, identifier: UInt32,
                                    timeout: TimeInterval) throws {
         let payload = try TailingProtocol.json(["control": start ? 1 : 0])

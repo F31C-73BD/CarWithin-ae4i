@@ -71,6 +71,11 @@ final class ZeehoOutput {
         session?.reconnectIfStale(threshold: threshold)
     }
 
+    /// 投屏保持：重发一次「开始投屏」，把仪表拉回投屏页。
+    func reassertMirror(reason: String) {
+        session?.reassertMirror(reason: reason)
+    }
+
     private final class Session: @unchecked Sendable {
         let queue: DispatchQueue
         let onState: (String) -> Void
@@ -245,6 +250,8 @@ final class ZeehoOutput {
                         onLog("极核使用兼容转码，CarPlay 源画面 \(sourceSize)，仪表输出 \(size)")
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
+                        let keepMirror = (UserDefaults.standard.object(forKey: "zeehoKeepMirror") as? Bool) ?? true
+                        var nextReassert = ProcessInfo.processInfo.systemUptime + 30
                         while active {
                             // 上游 1.0.8：每帧一层 autoreleasepool，避免 IOSurface/CIImage 滞留
                             // 导致的 VideoToolbox -12912、媒体服务重置和闪退。
@@ -262,7 +269,23 @@ final class ZeehoOutput {
                                 if !ready { Thread.sleep(forTimeInterval: 0.05); return false }
                                 let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                                 if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); return false }
+                                let pullBegan = ProcessInfo.processInfo.systemUptime
                                 try connection.waitForH264Request()
+                                // 投屏保持：拉帧停顿后恢复，说明仪表可能刚亮屏，立即重发开始投屏；
+                                // 平时每 30 秒补发一次，把停在主页的仪表拉回投屏页。
+                                if keepMirror {
+                                    let now = ProcessInfo.processInfo.systemUptime
+                                    let pullWait = now - pullBegan
+                                    if pullWait > 3 {
+                                        onLog(CWL("[KEEP] 拉帧停顿 {1}s 后恢复，立即重发开始投屏",
+                                                  [String(format: "%.1f", pullWait)]))
+                                        connection.reassertMirror(reason: CWL("拉帧恢复"))
+                                        nextReassert = now + 30
+                                    } else if now >= nextReassert {
+                                        connection.reassertMirror(reason: CWL("周期保持"))
+                                        nextReassert = now + 30
+                                    }
+                                }
                                 // 开场动画限 15 FPS（1.5.7），降编码负载、少触发 -12905。
                                 nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, state.1 ? min(15, frameRate.rawValue) : frameRate.rawValue))
                                 guard active else { return true }
@@ -363,6 +386,10 @@ final class ZeehoOutput {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 self?.connection.close()
             }
+        }
+
+        func reassertMirror(reason: String) {
+            connection.reassertMirror(reason: reason)
         }
 
         /// 只重建 PXC 连接，不动 CarPlay/编码器。

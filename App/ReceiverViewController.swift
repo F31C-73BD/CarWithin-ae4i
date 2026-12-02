@@ -99,6 +99,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoWakeAutoStart: UISwitch = {
         let toggle = UISwitch(); toggle.isOn = false; return toggle
     }()
+    /// 投屏保持：每 30 秒重发一次「开始投屏」，把仪表从主页/熄屏拉回投屏页。
+    private let zeehoKeepMirrorSwitch: UISwitch = {
+        let toggle = UISwitch(); toggle.isOn = true; return toggle
+    }()
     private var currentWiFiName: String?
     private var instrumentWiFiProbeOK = false
     private var probingInstrumentWiFi = false
@@ -1320,6 +1324,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         AutoStartPolicy.shared.setReadinessCheck { [weak self] in self?.autoStartReadiness ?? false }
         zeehoWakeAutoStart.isOn = UserDefaults.standard.bool(forKey: "zeehoWakeAutoStart")
         zeehoWakeAutoStart.addTarget(self, action: #selector(zeehoWakeAutoChanged), for: .valueChanged)
+        zeehoKeepMirrorSwitch.isOn = (UserDefaults.standard.object(forKey: "zeehoKeepMirror") as? Bool) ?? true
+        zeehoKeepMirrorSwitch.addTarget(self, action: #selector(zeehoKeepMirrorChanged), for: .valueChanged)
         updateCurrentWiFiName()
         updateInstrumentWiFiProbe()
         loadWiFiPassword()
@@ -3665,9 +3671,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UserDefaults.standard.set(zeehoWakeAutoStart.isOn, forKey: "zeehoWakeAutoStart")
     }
 
+    @objc private func zeehoKeepMirrorChanged() {
+        UserDefaults.standard.set(zeehoKeepMirrorSwitch.isOn, forKey: "zeehoKeepMirror")
+        log(CWL("投屏保持：{1}", [zeehoKeepMirrorSwitch.isOn ? CWL("开启") : CWL("关闭")]))
+    }
+
     private func handleAutoStart(reason: String) {
         guard !running, !waitingForNetwork else {
-            log(CWL("自动启动（{1}）：已在运行或正在连接，忽略", [reason]))
+            if running, outputMode.zeehoProfile != nil {
+                // 已经投屏时又收到车机蓝牙事件：说明仪表可能刚回来，补发一次开始投屏把它拉回投屏页。
+                receiver.reassertZeeho(reason: CWL("自动启动触发"))
+                log(CWL("自动启动（{1}）：已在投屏，补发一次开始投屏", [reason]))
+            } else {
+                log(CWL("自动启动（{1}）：已在运行或正在连接，忽略", [reason]))
+            }
             return
         }
         guard identity != nil else {
@@ -4414,7 +4431,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
         // 1.5.8：回前台时若仪表已经很久没有拉帧（熄屏/关机），立刻只重连 PXC。
         if outputMode.zeehoProfile != nil, !testingCasting, !zeehoTestRunning {
-            receiver.nudgeZeehoIfStale(threshold: 2.5)
+            // 先补发一次开始投屏（把停在主页的仪表拉回投屏页），再按拉帧停滞决定是否重连。
+            receiver.reassertZeeho(reason: CWL("回前台"))
+            receiver.nudgeZeehoIfStale(threshold: 10)
         }
     }
     @objc private func backgrounded() {
@@ -6450,6 +6469,8 @@ extension ReceiverViewController {
                 }
                 var rows: [SettingsRow] = []
                 rows.append(.control(CWL("媒体格式"), icon: ("film", .systemTeal), zeehoFormatControl))
+                rows.append(.control(CWL("投屏保持（每 30 秒重发开始投屏）"), icon: ("arrow.clockwise.circle.fill", .systemTeal), zeehoKeepMirrorSwitch))
+                rows.append(.info(CWL("投屏保持说明"), CWL("仪表熄屏后再亮屏可能停在主页。开启后每 30 秒补发一次「开始投屏」，把它拉回投屏页；如果画面出现闪动可关闭。")))
                 rows.append(.control("自动查找仪表 IP", icon: ("network", .systemBlue), outputMode == .zeehoSEPlus ? zeehoSEPlusAutomaticSwitch : zeeho62AutomaticSwitch))
                 if outputMode == .zeehoSEPlus {
                     rows.append(.control(CWL("仪表目标帧率"), icon: ("gauge.with.dots.needle.67percent", .systemGreen), zeehoSEPlusFrameRateControl))

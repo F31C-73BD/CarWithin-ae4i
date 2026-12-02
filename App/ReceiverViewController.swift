@@ -1395,6 +1395,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if let locked = zeehoTestLockedSize {
                 // 测试投屏已完成识别：所有轮测都按锁定的尺寸走，车型/自动匹配不能再改。
                 size = carPlaySourceSize(locked)
+            } else if (testingCasting || zeehoTestRunning), zeehoSourcePreset == nil {
+                // 识别阶段还不知道仪表尺寸：先用安全画布，拿到 0x10 后立即锁定实际尺寸。
+                size = InstrumentFrameSize(width: 1024, height: 600)
             } else if let sourcePreset = zeehoSourcePreset {
                 size = sourcePreset
             } else {
@@ -1957,9 +1960,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let snapshot = VehicleAutoStartManager.shared.snapshot
             let bluetoothName = snapshot.boundBLEName ?? snapshot.boundClassicName
             let bluetoothConnected = snapshot.bleConnected || snapshot.classicConnected
-            overviewBluetoothValue.text = (bluetoothName ?? CWL("未绑定"))
-                + (bluetoothName == nil ? "" : " · " + (bluetoothConnected ? CWL("已连接") : CWL("未连接")))
-            overviewBluetoothValue.textColor = bluetoothConnected ? .systemGreen : .systemRed
+            let bluetoothNeeded = needsBluetoothForCasting
+            if bluetoothName == nil, !bluetoothNeeded {
+                overviewBluetoothValue.text = CWL("未绑定（可选）")
+                overviewBluetoothValue.textColor = .secondaryLabel
+            } else {
+                overviewBluetoothValue.text = (bluetoothName ?? CWL("未绑定"))
+                    + (bluetoothName == nil ? "" : " · " + (bluetoothConnected ? CWL("已连接") : CWL("未连接")))
+                overviewBluetoothValue.textColor = bluetoothConnected ? .systemGreen : .systemRed
+            }
             overviewAutoStartButton.isEnabled = true
             overviewAutoStartButton.configuration?.title = AutoStartPolicy.shared.masterEnabled ? CWL("打开") : CWL("关闭")
             overviewAutoStartButton.configuration?.baseForegroundColor = AutoStartPolicy.shared.masterEnabled ? .systemGreen : .secondaryLabel
@@ -2633,6 +2642,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         check(castPreflightTimer!)
     }
 
+    private var needsBluetoothForCasting: Bool {
+        AutoStartPolicy.shared.backgroundWakeEnabled
+            || (AutoStartPolicy.shared.masterEnabled && AutoStartPolicy.shared.requirement == .wifiAndBluetooth)
+    }
+
     private func beginCastConnect() {
         castTimeoutTask?.cancel()
         castStartedAt = Date()
@@ -2856,7 +2870,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stopTestPatternPreview()
             return
         }
-        let fallback = outputMode.zeehoProfile?.preferredSize ?? InstrumentFrameSize(width: 1024, height: 484)
+        let fallback = zeehoSourcePreset
+            ?? InstrumentFrameSize(width: 1024, height: 600)
         let full = zeehoTestLockedSize
             ?? meterSizeText.flatMap { text in
                 let parts = text.split(separator: "×")
@@ -3571,12 +3586,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let snapshot = VehicleAutoStartManager.shared.snapshot
             let bluetoothOK = snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil
             let bluetoothConnected = snapshot.bleConnected || snapshot.classicConnected
-            if !wifiOK || !bluetoothOK || !bluetoothConnected {
+            let needsBluetooth = needsBluetoothForCasting
+            if !wifiOK || (needsBluetooth && (!bluetoothOK || !bluetoothConnected)) {
                 var missing: [String] = []
                 if !wifiOK { missing.append(CWL("仪表 Wi-Fi 未连接")) }
-                if !bluetoothOK { missing.append(CWL("没有绑定仪表蓝牙预设")) }
-                else if !bluetoothConnected { missing.append(CWL("仪表蓝牙未连接")) }
-                alert(CWL("请检查连接状态"), missing.joined(separator: "\n") + "\n\n" + CWL("请在主界面确认 Wi-Fi/蓝牙状态，绑定蓝牙预设后再启动投屏。"))
+                if needsBluetooth {
+                    if !bluetoothOK { missing.append(CWL("需要自动启动/自动唤醒，但没有绑定仪表蓝牙预设")) }
+                    else if !bluetoothConnected { missing.append(CWL("需要自动启动/自动唤醒，但仪表蓝牙未连接")) }
+                }
+                alert(CWL("请检查连接状态"), missing.joined(separator: "\n") + "\n\n" + CWL("只投屏可以只连仪表 Wi-Fi；需要自动启动或自动唤醒时才必须绑定蓝牙。"))
                 refreshOverview()
                 return
             }
@@ -5268,7 +5286,7 @@ extension ReceiverViewController {
         }
         let prompt = UIAlertController(
             title: CWL("测试投屏"),
-            message: CWL("将先识别仪表（最多 3 组、约 30 秒），识别成功并锁定尺寸/车型后，再做 3 轮 × 3 组稳定性测试（9 次）。新栈组按 60 FPS / 15 Mbit 目标跑，用实测 FPS 反推推荐帧率；旧栈固定 25 FPS。请保持仪表停在「投屏导航」页，不要切走。"),
+            message: CWL("将先识别仪表（最多 3 组、约 24 秒），识别成功并锁定尺寸/车型后，再做 3 轮 × 3 组稳定性测试（9 次）。新栈 H.264 按 30 FPS / 15 Mbit，JPEG 按 60 FPS / 15 Mbit，旧栈固定 25 FPS；请保持仪表停在「投屏导航」页，不要切走。"),
             preferredStyle: .alert)
         prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         prompt.addAction(UIAlertAction(title: CWL("开始测试"), style: .default) { [weak self] _ in

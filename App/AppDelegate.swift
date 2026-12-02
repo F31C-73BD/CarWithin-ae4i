@@ -76,6 +76,7 @@ final class AutoStartPolicy: @unchecked Sendable {
     static let shared = AutoStartPolicy()
     private static let masterKey = "autoStartMasterEnabled"
     private static let requirementKey = "autoStartRequirement"
+    private static let backgroundWakeKey = "backgroundWakeEnabled"
     private static let migrationKey = "autoStartPolicyMigrated1402"
 
     private let lock = NSLock()
@@ -103,6 +104,22 @@ final class AutoStartPolicy: @unchecked Sendable {
             return value
         }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: Self.requirementKey) }
+    }
+
+    /// 允许车机蓝牙在 App 后台/系统恢复时唤醒启动；仍需总开关打开。
+    var backgroundWakeEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.backgroundWakeKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.backgroundWakeKey)
+            if newValue { VehicleAutoStartManager.shared.setEnabled(masterEnabled) }
+        }
+    }
+
+    var canBackgroundAutoStart: Bool {
+        let (enabled, wake, blocked) = lock.withLock {
+            (masterEnabled, backgroundWakeEnabled, blockedUntilManualStart)
+        }
+        return enabled && wake && !blocked
     }
 
     func setReadinessCheck(_ check: (() -> Bool)?) {
@@ -576,7 +593,8 @@ final class AutoStartCoordinator: @unchecked Sendable {
         }
         guard should else { return }
         VehicleAutoStartManager.shared.onTrigger = { [weak self] reason in
-            self?.requestStart(reason: reason)
+            let background = UIApplication.shared.applicationState != .active
+            self?.requestStart(reason: background ? "后台唤醒：" + reason : reason, background: background)
         }
         VehicleAutoStartManager.shared.setEnabled(AutoStartPolicy.shared.masterEnabled)
         VehicleAutoStartManager.shared.bootstrap()
@@ -603,8 +621,9 @@ final class AutoStartCoordinator: @unchecked Sendable {
         }
     }
 
-    func requestStart(reason: String, bypassCooldown: Bool = false) {
-        if !bypassCooldown, !AutoStartPolicy.shared.canAutoStart {
+    func requestStart(reason: String, bypassCooldown: Bool = false, background: Bool = false) {
+        let allowed = background ? AutoStartPolicy.shared.canBackgroundAutoStart : AutoStartPolicy.shared.canAutoStart
+        if !bypassCooldown, !allowed {
             print("自动启动被门禁拦截：\(reason)")
             return
         }
@@ -706,6 +725,20 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         tableView.reloadData()
     }
 
+    @objc private func backgroundWakeChanged(_ sender: UISwitch) {
+        if sender.isOn, snapshot.boundBLEUUID == nil && snapshot.boundClassicUID == nil {
+            sender.setOn(false, animated: true)
+            let alert = UIAlertController(title: CWL("还没有绑定车机蓝牙"),
+                                          message: CWL("请先在下面绑定 BLE 车机或经典蓝牙，再打开自动唤醒。"),
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
+            present(alert, animated: true)
+            return
+        }
+        AutoStartPolicy.shared.backgroundWakeEnabled = sender.isOn
+        tableView.reloadData()
+    }
+
     @objc private func scan() {
         if VehicleAutoStartManager.shared.snapshot.isScanning {
             VehicleAutoStartManager.shared.stopScan()
@@ -724,7 +757,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 2
+        case 0: return 3
         case 1: return 2 + snapshot.discovered.count
         case 2: return 1 + snapshot.classicDevices.count
         default: return 0
@@ -743,7 +776,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
         case 0:
-            return CWL("绑定后，车机蓝牙连上时自动启动 CarPlay。手动停止后 20 秒内不会自动重启。")
+            return CWL("绑定后，车机蓝牙连上时可自动启动 CarPlay；手动停止后 20 秒内不会自动重启。自动唤醒只负责后台 BLE 重连。")
         case 1:
             return CWL("适用于极核/春风等 BLE 车机。绑定后由系统在后台恢复连接；无需保持 App 前台。")
         case 2:
@@ -768,13 +801,21 @@ final class VehicleAutoStartSettingsController: UITableViewController {
                 toggle.isOn = AutoStartPolicy.shared.masterEnabled
                 toggle.addTarget(self, action: #selector(toggleChanged(_:)), for: .valueChanged)
                 cell.accessoryView = toggle
-            } else {
+            } else if indexPath.row == 1 {
                 cell.textLabel?.text = CWL("要求仪表蓝牙也连接")
                 cell.detailTextLabel?.text = AutoStartPolicy.shared.requirement == .wifiAndBluetooth
                     ? CWL("是 · Wi-Fi + 蓝牙都连才自动") : CWL("否 · 只认仪表 Wi-Fi")
                 let toggle = UISwitch()
                 toggle.isOn = AutoStartPolicy.shared.requirement == .wifiAndBluetooth
                 toggle.addTarget(self, action: #selector(requirementChanged(_:)), for: .valueChanged)
+                cell.accessoryView = toggle
+            } else {
+                cell.textLabel?.text = CWL("自动唤醒（车机蓝牙后台唤醒）")
+                cell.detailTextLabel?.text = AutoStartPolicy.shared.backgroundWakeEnabled
+                    ? CWL("已开启 · 后台 BLE 重连可尝试启动") : CWL("已关闭 · 不影响普通自动启动")
+                let toggle = UISwitch()
+                toggle.isOn = AutoStartPolicy.shared.backgroundWakeEnabled
+                toggle.addTarget(self, action: #selector(backgroundWakeChanged(_:)), for: .valueChanged)
                 cell.accessoryView = toggle
             }
         case 1:

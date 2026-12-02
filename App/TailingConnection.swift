@@ -582,6 +582,9 @@ final class TailingConnection: @unchecked Sendable {
         let shouldFail = !closed && failure == nil
         if shouldFail { failure = error }
         condition.unlock()
-        if shouldFail { close() }
+        if shouldFail {
+            log(CWL("仪表连接失败：{1}", [String(describing: error.localizedDescription)]))
+            close()
+        }
     }
 }

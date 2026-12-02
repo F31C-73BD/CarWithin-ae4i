@@ -360,6 +360,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else if zeehoStatsLabel.text?.hasPrefix(CWL("诊断：")) != true {
             zeehoStatsLabel.isHidden = true
         }
+        if !testingCasting, !zeehoTestRunning {
+            let failed = message.contains(CWL("连接失败"))
+                || message.contains(CWL("超时"))
+                || message.contains(CWL("没有响应"))
+                || message.contains(CWL("未就绪"))
+                || message.contains(CWL("会话已关闭"))
+            if failed, case .connecting = castPhase {
+                markCastFailed(CWL("仪表连接失败：") + message)
+            }
+        }
         zeehoStatus.text = message
         zeehoCardStatus.text = message
     }
@@ -688,6 +698,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var displayedVideo = false
     private var identity: AccessoryIdentity?
     private var running = false
+    enum CastPhase { case idle, connecting, streaming, failed(String) }
+    private var castPhase: CastPhase = .idle
+    private var castStartedAt: Date?
+    private var castTimeoutTask: DispatchWorkItem?
+    private var castPreflightInFlight = false
     private var checkingForUpdates = false
     private var updateCheckTask: Task<Void, Never>?
     private var updateTimer: Timer?
@@ -1215,7 +1230,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }
-        receiver.onFailure = { [weak self] in self?.stop() }
+        receiver.onFailure = { [weak self] in self?.failExternalOutput(CWL("仪表没有响应")) }
         bluetooth.onFailure = { [weak self] message in
             self?.stop()
             self?.statusLabel.text = message
@@ -1814,7 +1829,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func presentFailureSelfCheck() {
-        let text = CWL("先确认手机已连仪表 Wi-Fi 和蓝牙，再点「测试投屏」看看能不能出画面。\n能出画面：按测试结果应用，再点「启动投屏」，不用开官方 App。\n出不了画面，按 4 步操作：\n1 打开极核官方 App，进仪表「投屏导航」\n2 把官方 App 从后台划掉（不是只回桌面）\n3 关闭其他非车机蓝牙连接，关闭电池里面的读取保护板\n4 回到 CarWithin，再点「测试投屏」或「启动本机 CarPlay」\n不做第 1 步，仪表不会开放连接端口，会报「连接被拒绝」。\n长时间自适应投屏不成功，可在「关于」内保存并发送一键诊断包给改版作者。")
+        let text = CWL("先做一次干净重连，按顺序，不要跳步：\n1 完全退出 CarWithin\n2 退出极核官方 App\n3 断开旁边其他手机与仪表的连接\n4 仪表关机再开机\n5 在仪表打开「投屏导航」\n6 手机连接仪表 Wi-Fi\n7 打开 CarWithin，只点一次「启动投屏」，不要连续点停止/启动\n\n仍不出画面：\n- 回到 CarWithin 点「测试投屏」，看能否出测试画面。\n- 能出：按测试结果应用后再启动。\n- 不能出：到「关于」导出诊断包。\n\n提示：不做第 1–2 步，仪表可能还占着旧会话，表现为能连上但一直没画面。")
         let controller = UIViewController()
         controller.view.backgroundColor = .systemBackground
         controller.preferredContentSize = CGSize(width: 0, height: 500)
@@ -1869,17 +1884,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let runningState = running
         let waiting = waitingForNetwork
-        if runningState {
-            if outputConnected, displayedVideo {
-                homeStatusLabel.text = CWL("投屏中")
-                homeStatusLabel.textColor = .systemGreen
-            } else {
-                homeStatusLabel.text = CWL("正在连接仪表画面…")
-                homeStatusLabel.textColor = .systemOrange
-            }
-        } else {
-            homeStatusLabel.text = waiting ? CWL("连接中") : CWL("未启动")
-            homeStatusLabel.textColor = waiting ? .systemOrange : .secondaryLabel
+        switch castPhase {
+        case .streaming:
+            homeStatusLabel.text = CWL("投屏中")
+            homeStatusLabel.textColor = .systemGreen
+        case .connecting:
+            homeStatusLabel.text = CWL("正在连接仪表画面…")
+            homeStatusLabel.textColor = .systemOrange
+        case .failed(let message):
+            homeStatusLabel.text = message.contains(CWL("连接失败")) ? CWL("仪表连接失败") : message
+            homeStatusLabel.textColor = .systemRed
+        case .idle:
+            homeStatusLabel.text = runningState ? CWL("正在连接仪表画面…") : (waiting ? CWL("连接中") : CWL("未启动"))
+            homeStatusLabel.textColor = runningState ? .systemOrange : (waiting ? .systemOrange : .secondaryLabel)
         }
         homeStartButton.isEnabled = true
         homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
@@ -2562,7 +2579,64 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             displayedVideo = false
             videoSurface.isHidden = true
         }
+        if waitsForExternalOutput, !testingCasting, !zeehoTestRunning {
+            beginCastConnect()
+        }
         refreshInlinePreview()
+    }
+
+    private func beginCastConnect() {
+        castTimeoutTask?.cancel()
+        castStartedAt = Date()
+        castPhase = .connecting
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.running, !self.outputConnected else { return }
+            if let started = self.castStartedAt, Date().timeIntervalSince(started) < 29 { return }
+            self.log(CWL("仪表连接失败：30 秒内未出画面"))
+            self.markCastFailed(CWL("仪表连接失败：30 秒内未出画面，请确认仪表已亮屏并打开投屏"))
+        }
+        castTimeoutTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: task)
+    }
+
+    private func markCastConnected() {
+        castTimeoutTask?.cancel()
+        castTimeoutTask = nil
+        castStartedAt = nil
+        castPhase = .streaming
+        refreshHomeHeaderAndButtons()
+        refreshInlinePreview()
+    }
+
+    private func markCastFailed(_ message: String) {
+        guard running else { return }
+        switch castPhase {
+        case .connecting, .streaming: break
+        case .idle, .failed: return
+        }
+        castTimeoutTask?.cancel()
+        castTimeoutTask = nil
+        castStartedAt = nil
+        castPhase = .failed(message)
+        outputConnected = false
+        displayedVideo = false
+        videoSurface.isHidden = true
+        statusLabel.text = message
+        updateZeehoStatus(message)
+        log(message)
+        if running || waitingForNetwork { stop() }
+        refreshHomeHeaderAndButtons()
+        refreshInlinePreview()
+    }
+
+    private func failExternalOutput(_ message: String) {
+        if waitsForExternalOutput {
+            markCastFailed(CWL("仪表连接失败：") + message)
+        } else {
+            stop()
+            statusLabel.text = message
+        }
+    }
     }
 
     /// 协商已通过却迟迟没有首帧：自动落盘抓包。全系自适应按 10 秒推进组合，其余车型走 JPEG 回退。
@@ -2679,6 +2753,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoReconnectAttempts = 0
         awaitingOutputConnection = false
         outputConnected = true
+        markCastConnected()
         refreshInlinePreview()
         refreshHomeHeaderAndButtons()
         if outputMode == .zeehoAdaptive, zeehoTestGroupIndex == nil, !zeehoTestRunning {
@@ -2691,16 +2766,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let ready = !awaitingOutputConnection || outputConnected
         let home = showsUnifiedHome
         let testing = zeehoTestRunning || testingCasting
-        let showVideo = displayedVideo && ready
+        let streaming: Bool
+        switch castPhase {
+        case .streaming: streaming = true
+        default: streaming = false
+        }
+        let showVideo = displayedVideo && ready && (streaming || !waitsForExternalOutput)
         inlineVideoContainer.isHidden = home ? false : !showVideo
         videoSurface.isHidden = !showVideo
         homePreviewPlaceholder.isHidden = showVideo || testing
-        if running && !outputConnected {
+        switch castPhase {
+        case .connecting:
             homePreviewPlaceholder.text = CWL("正在连接仪表画面…")
-        } else if !running {
-            homePreviewPlaceholder.text = CWL("等待启动投屏")
-        } else {
+        case .failed:
+            homePreviewPlaceholder.text = CWL("仪表连接失败")
+        case .streaming:
             homePreviewPlaceholder.text = CWL("正在显示投屏画面…")
+        case .idle:
+            homePreviewPlaceholder.text = running ? CWL("正在连接仪表画面…") : CWL("等待启动投屏")
         }
         testPatternPreview.isHidden = !testing
         if showVideo { videoActions.isHidden = !ready } else { videoActions.isHidden = true }
@@ -3425,6 +3508,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func toggleReceiver() {
+        if castPreflightInFlight { return }
         if running || waitingForNetwork {
             AutoStartCoordinator.shared.recordManualStop()
             stop()
@@ -3449,6 +3533,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 refreshOverview()
                 return
             }
+        }
+        if !performingAutoStart, !restartingAutomatically, !castPreflightInFlight,
+           waitsForExternalOutput, outputMode.zeehoProfile != nil {
+            castPreflightInFlight = true
+            castPhase = .connecting
+            statusLabel.text = CWL("正在连接仪表 Wi-Fi…")
+            refreshHomeHeaderAndButtons()
+            log(CWL("启动前等待仪表 Wi-Fi 稳定"))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self, !self.running else { return }
+                self.castPreflightInFlight = false
+                self.refreshNetworkAddresses()
+                self.toggleReceiver()
+            }
+            return
         }
         if !performingAutoStart {
             AutoStartPolicy.shared.noteManualStart()
@@ -3741,6 +3840,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.stop(); keepAlive.stop(); locationKeepAlive.stop(); skippedLocalVideo = false
         hideFullscreen(); videoActions.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
+        castTimeoutTask?.cancel()
+        castTimeoutTask = nil
+        castStartedAt = nil
+        if case .failed = castPhase {
+            // 保留失败状态，直到用户重新启动。
+        } else {
+            castPhase = .idle
+        }
         currentZeehoFPS = nil
         currentZeehoBitrateBps = nil
         homePreviewCaption.isHidden = !showsUnifiedHome

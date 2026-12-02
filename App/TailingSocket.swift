@@ -170,6 +170,9 @@ final class TailingSocket: @unchecked Sendable {
         descriptor = -1
         lock.unlock()
         if fd >= 0 {
+            // 主动 RST：仪表侧旧会话走了，否则重连时会出现“10922 能连上没有 0x10”。
+            var reset = Darwin.linger(l_onoff: 1, l_linger: 0)
+            _ = setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, socklen_t(MemoryLayout<Darwin.linger>.size))
             _ = Darwin.shutdown(fd, SHUT_RDWR)
             Darwin.close(fd)
         }

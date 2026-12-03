@@ -464,6 +464,24 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
         lock.withLock { state.bleConnected = false }
     }
 
+    /// 只读诊断：系统层已连接的 BLE 外设（可能被别的 App 占着），用于区分「我们没连」和「真掉线」。
+    func logSystemConnected() {
+        queue.async { [weak self] in
+            guard let self, let central = self.central, central.state == .poweredOn else { return }
+            let connected = central.retrieveConnectedPeripherals(withServices: [])
+            let names = connected.map { "\($0.name ?? "未命名")(\($0.identifier.uuidString.prefix(8)))" }
+                .joined(separator: ", ")
+            self.log(CWL("[BLE-DIAG] 系统层已连接 {1} 个：{2}",
+                         [String(connected.count), names.isEmpty ? CWL("无") : names]))
+            if let bound = self.snapshot.boundBLEUUID {
+                let hit = connected.contains { $0.identifier == bound }
+                self.log(CWL("[BLE-DIAG] 绑定仪表在系统连接里：{1}；本 App 连接：{2}",
+                             [hit ? CWL("是") : CWL("否"),
+                              self.snapshot.bleConnected ? CWL("是") : CWL("否")]))
+            }
+        }
+    }
+
     /// BLE 唤醒要自己扫/连仪表 BLE；自动启动这边先让出连接，否则设备已被连上、扫不到。
     func releaseForWake() {
         queue.async { [weak self] in

@@ -98,6 +98,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoWakeStatus = UILabel()
     private let telemetryStatus = UILabel()
     private var telemetryProbe: ZeehoTelemetryProbe?
+    private var gattDump: ZeehoBleGattDump?
     private let zeehoWakeAutoStart: UISwitch = {
         let toggle = UISwitch(); toggle.isOn = false; return toggle
     }()
@@ -3208,6 +3209,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         awaitingOutputConnection = false
         outputConnected = true
         startVehicleStatusPolling()
+        startBLEDiagnostics()
         markCastConnected()
         refreshInlinePreview()
         refreshHomeHeaderAndButtons()
@@ -4232,8 +4234,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let result = CWL("通过 · 绑定的是这台仪表，支持 BLE 唤醒")
             self.log(CWL("[VERIFY] ") + result)
             UserDefaults.standard.set(result, forKey: "zeehoBindingVerifyResult")
-            self.zeehoBleWake?.stop()
+            // 不要在 BLE 回调里释放对象：延迟一拍再 stop，避免 use-after-free。
+            let pending = self.zeehoBleWake
             self.zeehoBleWake = nil
+            DispatchQueue.main.async { pending?.stop() }
             VehicleAutoStartManager.shared.resumeAfterWake()
             self.alert(CWL("验证通过"), result)
         }
@@ -4251,8 +4255,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             self.log(CWL("[VERIFY] ") + result)
             UserDefaults.standard.set(result, forKey: "zeehoBindingVerifyResult")
-            self.zeehoBleWake?.stop()
+            let pending = self.zeehoBleWake
             self.zeehoBleWake = nil
+            DispatchQueue.main.async { pending?.stop() }
             VehicleAutoStartManager.shared.resumeAfterWake()
             self.alert(CWL("验证结果"), result)
         }
@@ -4260,6 +4265,35 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var vehicleStatusTimer: Timer?
+    private var bleDiagTimer: Timer?
+
+    /// 每 30 秒记录一次 BLE 真实状态：本 App 连接 / 系统层连接 / 音频路由。
+    private func startBLEDiagnostics() {
+        guard bleDiagTimer == nil else { return }
+        logBLEDiagnostics()
+        bleDiagTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.logBLEDiagnostics()
+        }
+        RunLoop.main.add(bleDiagTimer!, forMode: .common)
+    }
+
+    private func stopBLEDiagnostics() {
+        bleDiagTimer?.invalidate()
+        bleDiagTimer = nil
+    }
+
+    private func logBLEDiagnostics() {
+        let snap = VehicleAutoStartManager.shared.snapshot
+        let route = AVAudioSession.sharedInstance().currentRoute.outputs
+            .map { "\($0.portName)[\($0.portType.rawValue)]" }
+            .joined(separator: ", ")
+        log("[BLE-DIAG] 本App=\(snap.bleConnected ? "已连" : "未连")"
+            + " 经典=\(snap.classicConnected ? "已连" : "未连")"
+            + " 绑定=\(snap.boundBLEName ?? "-")"
+            + " 状态=\(snap.bluetoothState.rawValue)"
+            + " 路由=\(route.isEmpty ? "无" : route)")
+        VehicleAutoStartManager.shared.logSystemConnected()
+    }
 
     /// 车况角标：投屏期间每 60 秒用账号接口取电量/续航，画一条小状态条。
     private func startVehicleStatusPolling() {
@@ -4682,6 +4716,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         carPlayMissingShown = false
         stopVehicleStatusPolling()
+        stopBLEDiagnostics()
         // BLE 唤醒连接在投屏结束时释放，并把仪表蓝牙交还自动启动。
         if zeehoBleWake != nil {
             zeehoBleWake?.stop()
@@ -6070,8 +6105,16 @@ extension ReceiverViewController {
                 .action(CWL("扫描遥测模块"), icon: ("waveform.path.ecg", .systemTeal)) { [unowned self] in
                     self.startTelemetryProbe()
                 },
+                .action(CWL("PXC 查询探测（只读）"), icon: ("questionmark.circle", .systemBlue)) { [unowned self] in
+                    self.receiver.probeZeehoControl()
+                    self.log("[PXC-PROBE] 已发候选查询，回包见控制通道日志")
+                },
+                .action(CWL("BLE 全服务枚举（只读）"), icon: ("list.bullet.rectangle", .systemIndigo)) { [unowned self] in
+                    self.startGattDump()
+                },
                 .action(CWL("停止"), icon: ("stop.circle", .systemRed)) { [unowned self] in
                     self.stopTelemetryProbe()
+                    self.stopGattDump()
                 },
                 .note(self.telemetryStatus)
             ])]
@@ -6090,6 +6133,28 @@ extension ReceiverViewController {
     private func stopTelemetryProbe() {
         telemetryProbe?.stop()
         telemetryProbe = nil
+    }
+
+    private func startGattDump() {
+        guard let id = VehicleAutoStartManager.shared.snapshot.boundBLEUUID else {
+            alert(CWL("还没有绑定 BLE 蓝牙"), CWL("请先在「蓝牙绑定」里绑定仪表蓝牙。"))
+            return
+        }
+        stopGattDump()
+        VehicleAutoStartManager.shared.releaseForWake()
+        let dump = ZeehoBleGattDump(identifier: id)
+        gattDump = dump
+        dump.onLog = { [weak self] message in self?.log("[GATT] " + message) }
+        dump.onFinish = { [weak self] in
+            self?.gattDump = nil
+            VehicleAutoStartManager.shared.resumeAfterWake()
+        }
+        dump.start()
+    }
+
+    private func stopGattDump() {
+        gattDump?.stop()
+        gattDump = nil
     }
 
     private func presentWiFiQRScanner() {
@@ -8535,25 +8600,31 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     }
 
     private func processFrames() {
-        while buffer.count >= 7 {
-            guard buffer[0] == 0xAB, buffer[1] == 0xCD else {
+        // 注意：Data 切片的 index 继承父 buffer，不能假设从 0 开始；
+        // 统一转成 [UInt8] + 显式 offset，避免 removeFirst 之后越界闪退。
+        let bytes = [UInt8](buffer)
+        var offset = 0
+        while bytes.count - offset >= 7 {
+            guard bytes[offset] == 0xAB, bytes[offset + 1] == 0xCD else {
                 buffer.removeAll(); return
             }
-            let length = Int(buffer[3]) | (Int(buffer[4]) << 8)
+            let length = Int(bytes[offset + 3]) | (Int(bytes[offset + 4]) << 8)
             let total = 7 + length
-            guard buffer.count >= total else { return }
-            let frame = buffer.prefix(total)
-            let cmd = frame[2]
-            let payload = frame.subdata(in: 5..<(5 + length))
-            var sum = Int(cmd) + Int(frame[3]) + Int(frame[4])
+            guard bytes.count - offset >= total else { break }
+            let cmd = bytes[offset + 2]
+            let payload = Data(bytes[(offset + 5)..<(offset + 5 + length)])
+            var sum = Int(cmd) + Int(bytes[offset + 3]) + Int(bytes[offset + 4])
             for byte in payload { sum += Int(byte) }
             let crc = UInt8(sum & 0xff)
-            guard frame[5 + length] == crc, frame[6 + length] == 0xCF else {
-                buffer.removeFirst(total); continue
+            guard bytes[offset + 5 + length] == crc, bytes[offset + 6 + length] == 0xCF else {
+                offset += total
+                continue
             }
-            buffer.removeFirst(total)
+            offset += total
             handle(cmd: cmd, payload: payload)
+            if finished { buffer.removeAll(); return }
         }
+        if offset > 0 { buffer = Data(bytes[offset...]) }
     }
 
     private func handle(cmd: UInt8, payload: Data) {
@@ -9594,5 +9665,112 @@ final class ZeehoTelemetryProbe: NSObject, CBCentralManagerDelegate, CBPeriphera
         }
         buffer = Data(bytes[min(i, bytes.count)...])
         if buffer.count > 4096 { buffer.removeAll(keepingCapacity: true) }
+    }
+}
+
+// MARK: - 绑定 BLE 全服务枚举（只读）
+
+/// 连接已绑定的仪表 BLE，枚举全部服务/特征，读取可读值、订阅通知几秒后退出。
+/// 只读，用于找「屏幕/电源状态」这类隐藏特征。
+final class ZeehoBleGattDump: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    private let identifier: UUID
+    private var central: CBCentralManager!
+    private var peripheral: CBPeripheral?
+    private var finished = false
+    private var timeout: DispatchWorkItem?
+    var onLog: ((String) -> Void)?
+    var onFinish: (() -> Void)?
+
+    init(identifier: UUID) {
+        self.identifier = identifier
+        super.init()
+        central = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    func start() {
+        let item = DispatchWorkItem { [weak self] in self?.finish("超时") }
+        timeout = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: item)
+        if central.state == .poweredOn { connect() }
+    }
+
+    func stop() { finish("已停止") }
+
+    private func connect() {
+        guard !finished else { return }
+        guard let peripheral = central.retrievePeripherals(withIdentifiers: [identifier]).first else {
+            finish("绑定的蓝牙不在系统里"); return
+        }
+        self.peripheral = peripheral
+        peripheral.delegate = self
+        onLog?("连接 \(peripheral.name ?? "设备")…")
+        central.connect(peripheral, options: nil)
+    }
+
+    private func finish(_ reason: String) {
+        guard !finished else { return }
+        finished = true
+        timeout?.cancel(); timeout = nil
+        central?.stopScan()
+        if let peripheral { central?.cancelPeripheralConnection(peripheral) }
+        peripheral = nil
+        onLog?("枚举结束（\(reason)）")
+        onFinish?()
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state == .poweredOn, peripheral == nil, !finished { connect() }
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        onLog?("已连接，枚举全部服务…")
+        peripheral.discoverServices(nil)
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        finish("连接失败：\(error?.localizedDescription ?? "未知")")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        finish("已断开")
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard error == nil, let services = peripheral.services, !services.isEmpty else {
+            finish("没有服务"); return
+        }
+        for service in services {
+            onLog?("服务 \(service.uuid.uuidString)")
+            peripheral.discoverCharacteristics(nil, for: service)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.finish("6 秒观察结束") }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard error == nil else { return }
+        for characteristic in service.characteristics ?? [] {
+            let props = characteristic.properties
+            var flags: [String] = []
+            if props.contains(.read) { flags.append("read") }
+            if props.contains(.write) { flags.append("write") }
+            if props.contains(.writeWithoutResponse) { flags.append("writeNR") }
+            if props.contains(.notify) { flags.append("notify") }
+            if props.contains(.indicate) { flags.append("indicate") }
+            onLog?("  特征 \(characteristic.uuid.uuidString) [\(flags.joined(separator: ","))]")
+            if props.contains(.read) { peripheral.readValue(for: characteristic) }
+            if props.contains(.notify) || props.contains(.indicate) {
+                peripheral.setNotifyValue(true, for: characteristic)
+            }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard let data = characteristic.value, !data.isEmpty else { return }
+        let hex = data.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
+        onLog?("  值 \(characteristic.uuid.uuidString) = \(hex)（\(data.count) 字节）")
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error { onLog?("  订阅失败 \(characteristic.uuid.uuidString)：\(error.localizedDescription)") }
     }
 }

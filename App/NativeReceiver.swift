@@ -373,6 +373,11 @@ final class NativeReceiver {
     func reassertZeeho(reason: String) {
         zeeho.reassertMirror(reason: reason)
     }
+
+    /// 只读探测：发候选 PXC 查询命令，回包写日志。
+    func probeZeehoControl() {
+        zeeho.probeControlCommands()
+    }
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint]) {

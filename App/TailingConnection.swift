@@ -526,6 +526,28 @@ final class TailingConnection: @unchecked Sendable {
         }
     }
 
+    /// 只读探测：给仪表发几个候选查询命令，回包由控制通道日志记录（不改变投屏状态）。
+    func probeControlCommands() {
+        guard isZeeho else { return }
+        condition.lock()
+        guard let socket = reverseControl, !closed else {
+            condition.unlock()
+            log(CWL("[PXC-PROBE] 控制通道未连接，先启动投屏再探测"))
+            return
+        }
+        condition.unlock()
+        for command in [UInt32(0x10020), 0x103a0, 0x10490, 0x20000] {
+            do {
+                let frame = try TailingProtocol.control(command, identifier: 6_500)
+                try socket.write(frame)
+                log(String(format: "[PXC-PROBE] 已发送 0x%08x（空载荷）", command))
+            } catch {
+                log(CWL("[PXC-PROBE] 发送 0x{1} 失败：{2}",
+                        [String(command, radix: 16), String(describing: error.localizedDescription)]))
+            }
+        }
+    }
+
     private func sendMirrorControl(_ socket: TailingSocket, start: Bool, identifier: UInt32,
                                    timeout: TimeInterval) throws {
         let payload = try TailingProtocol.json(["control": start ? 1 : 0])

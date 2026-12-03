@@ -82,6 +82,11 @@ final class ZeehoOutput {
         session?.reassertMirror(reason: reason)
     }
 
+    /// 只读探测：发候选查询命令，回包写日志。
+    func probeControlCommands() {
+        session?.probeControlCommands()
+    }
+
     private final class Session: @unchecked Sendable {
         let queue: DispatchQueue
         let onState: (String) -> Void
@@ -424,6 +429,10 @@ final class ZeehoOutput {
 
         func reassertMirror(reason: String) {
             connection.reassertMirror(reason: reason)
+        }
+
+        func probeControlCommands() {
+            connection.probeControlCommands()
         }
 
         /// 只重建 PXC 连接，不动 CarPlay/编码器。

@@ -157,6 +157,11 @@ final class TailingConnection: @unchecked Sendable {
                 if isZeeho, zeehoMirrorRequested, !auxiliaryConnected {
                     throw TailingError.timeout(CWL("仪表没有回连媒体通道（10711）：请确认仪表已亮屏并停在投屏页，再重新点启动"))
                 }
+                // 阶段日志：AE8 等仪表在 0x10 之后卡住时，能看出缺哪一步。
+                log(CWL("[PXC] 媒体会话未就绪：身份={1} 视频={2} 媒体开始={3} 10711={4} 已请求开始投屏={5}",
+                        [signedHUID != nil ? "是" : "否", video != nil ? "是" : "否",
+                         mediaStarted ? "是" : "否", auxiliaryConnected ? "是" : "否",
+                         zeehoMirrorRequested ? "是" : "否"]))
                 throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启仪表投屏"))
             }
         }

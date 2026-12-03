@@ -64,6 +64,8 @@ final class NativeReceiver {
     var onZeehoState: ((String) -> Void)?
     /// Main thread: 极核投屏的实测帧率与生效码率（约每 5 秒一次）。
     var onZeehoStats: ((Double, Int) -> Void)?
+    /// Main thread: CarPlay 源画面连续全黑（每会话最多一次），用于保底处理。
+    var onZeehoBlackFrames: (() -> Void)?
     /// Main thread: 测试投屏每发出一帧（只有测试会话会回调，用来实测 FPS）。
     var onZeehoFrameSent: (() -> Void)?
     private let ninebot = NinebotOutput()
@@ -170,6 +172,7 @@ final class NativeReceiver {
                         },
                         onFrameSent: testFrame,
                         onKeyEvent: { [weak translator] event in translator?.handle(event) },
+                        onBlackFrames: { [weak self] in DispatchQueue.main.async { self?.onZeehoBlackFrames?() } },
                         requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
                 }
             }

@@ -1,4 +1,4 @@
-import AVFoundation
+﻿import AVFoundation
 import CoreBluetooth
 import UIKit
 import UserNotifications
@@ -466,7 +466,12 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
         queue.async { [weak self] in
             guard let self else { return }
             guard self.connectedPeripheral != nil || self.pendingPeripheral != nil
-                    || self.snapshot.bleConnected else { return }
+                    || self.snapshot.bleConnected else {
+                self.log(CWL("BLE 唤醒：没有可让出的仪表连接（蓝牙={1} 已绑定={2}）",
+                             [self.snapshot.bleConnected ? CWL("已连接") : CWL("未连接"),
+                              self.snapshot.boundBLEName ?? CWL("无")]))
+                return
+            }
             self.userDisconnecting = true
             if let p = self.connectedPeripheral ?? self.pendingPeripheral {
                 self.central?.cancelPeripheralConnection(p)
@@ -835,7 +840,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         if sender.isOn, ZeehoWakeStore.load() == nil {
             sender.setOn(false, animated: true)
             let alert = UIAlertController(title: CWL("还没有账号资料"),
-                                          message: CWL("请先在「极核 BLE 唤醒」里登录极核账号并获取唤醒密钥，再打开自动唤醒。"),
+                                          message: CWL("请先在「唤醒设置」里登录极核账号并获取唤醒密钥，再打开自动唤醒。"),
                                           preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
             present(alert, animated: true)
@@ -868,22 +873,20 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         navigationItem.rightBarButtonItems?.last?.title = next ? CWL("弱信号开") : CWL("弱信号关")
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 4
-        case 1: return 2 + snapshot.discovered.count
-        case 2: return 1 + snapshot.classicDevices.count
+        case 0: return 2 + snapshot.discovered.count
+        case 1: return 1 + snapshot.classicDevices.count
         default: return 0
         }
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return CWL("车机蓝牙自动启动")
-        case 1: return CWL("BLE 车机")
-        case 2: return CWL("经典蓝牙（音频路由）")
+        case 0: return CWL("BLE 车机")
+        case 1: return CWL("经典蓝牙（音频路由）")
         default: return nil
         }
     }
@@ -891,10 +894,8 @@ final class VehicleAutoStartSettingsController: UITableViewController {
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
         case 0:
-            return CWL("绑定后，车机蓝牙连上时可自动启动 CarPlay；手动停止后 20 秒内不会自动重启。自动唤醒只负责后台 BLE 重连。")
+            return CWL("只负责扫描与绑定。自动重连、启动 App 自动投屏、蓝牙唤醒 App 在「唤醒设置」页。")
         case 1:
-            return CWL("适用于极核/春风等 BLE 车机。绑定后由系统在后台恢复连接；无需保持 App 前台。")
-        case 2:
             return CWL("仅当车机只暴露 A2DP/HFP/CarAudio 时使用；绑定当前音频设备即可。")
         default:
             return snapshot.lastTrigger.map { CWL("最近触发：{1}", [$0]) }
@@ -910,41 +911,6 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         switch indexPath.section {
         case 0:
             if indexPath.row == 0 {
-                cell.textLabel?.text = CWL("自动重连（使用中丢失后重新连上）")
-                cell.detailTextLabel?.text = AutoStartPolicy.shared.masterEnabled ? CWL("已开启") : CWL("已关闭")
-                let toggle = UISwitch()
-                toggle.isOn = AutoStartPolicy.shared.masterEnabled
-                toggle.addTarget(self, action: #selector(toggleChanged(_:)), for: .valueChanged)
-                cell.accessoryView = toggle
-            } else if indexPath.row == 1 {
-                cell.textLabel?.text = CWL("要求仪表蓝牙也连接")
-                cell.detailTextLabel?.text = AutoStartPolicy.shared.requirement == .wifiAndBluetooth
-                    ? CWL("是 · Wi-Fi + 蓝牙都连才自动") : CWL("否 · 只认仪表 Wi-Fi")
-                let toggle = UISwitch()
-                toggle.isOn = AutoStartPolicy.shared.requirement == .wifiAndBluetooth
-                toggle.addTarget(self, action: #selector(requirementChanged(_:)), for: .valueChanged)
-                cell.accessoryView = toggle
-            } else if indexPath.row == 2 {
-                cell.textLabel?.text = CWL("启动 App 自动投屏")
-                cell.detailTextLabel?.text = AutoStartPolicy.shared.autoStartOnLaunchEnabled
-                    ? CWL("已开启 · 打开 App 后自动开始投屏") : CWL("已关闭 · 打开 App 后手动点启动")
-                let toggle = UISwitch()
-                toggle.isOn = AutoStartPolicy.shared.autoStartOnLaunchEnabled
-                toggle.addTarget(self, action: #selector(autoStartOnLaunchChanged(_:)), for: .valueChanged)
-                cell.accessoryView = toggle
-            } else {
-                cell.textLabel?.text = CWL("蓝牙唤醒 App（车机蓝牙后台唤醒）")
-                cell.detailTextLabel?.text = ZeehoWakeStore.load() == nil
-                    ? CWL("未登录 · 请先获取唤醒密钥")
-                    : AutoStartPolicy.shared.backgroundWakeEnabled
-                        ? CWL("已开启 · 后台 BLE 重连可尝试启动") : CWL("已关闭 · 不影响普通自动启动")
-                let toggle = UISwitch()
-                toggle.isOn = AutoStartPolicy.shared.backgroundWakeEnabled && ZeehoWakeStore.load() != nil
-                toggle.addTarget(self, action: #selector(backgroundWakeChanged(_:)), for: .valueChanged)
-                cell.accessoryView = toggle
-            }
-        case 1:
-            if indexPath.row == 0 {
                 cell.textLabel?.text = snapshot.boundBLEName.map { CWL("已绑定：{1}", [$0]) } ?? CWL("未绑定 BLE 车机")
                 cell.detailTextLabel?.text = snapshot.bleConnected ? CWL("已连接") : CWL("等待连接")
                 cell.accessoryType = snapshot.boundBLEUUID == nil ? .none : .disclosureIndicator
@@ -957,7 +923,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
                 cell.detailTextLabel?.text = "\(device.id.uuidString) · \(device.rssi) dBm"
                 if snapshot.boundBLEUUID == device.id { cell.accessoryType = .checkmark }
             }
-        case 2:
+        case 1:
             if indexPath.row == 0 {
                 cell.textLabel?.text = snapshot.boundClassicName.map { CWL("已绑定：{1}", [$0]) } ?? CWL("绑定当前经典蓝牙")
                 cell.detailTextLabel?.text = snapshot.classicConnected ? CWL("已连接") : CWL("等待音频路由")
@@ -977,7 +943,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         switch indexPath.section {
-        case 1:
+        case 0:
             if indexPath.row == 0 {
                 if snapshot.boundBLEUUID != nil {
                     VehicleAutoStartManager.shared.unbindBLE()
@@ -991,7 +957,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
                 let device = snapshot.discovered[indexPath.row - 2]
                 VehicleAutoStartManager.shared.bindBLE(id: device.id, name: device.name)
             }
-        case 2:
+        case 1:
             if indexPath.row == 0 {
                 if snapshot.boundClassicUID != nil {
                     VehicleAutoStartManager.shared.unbindClassic()

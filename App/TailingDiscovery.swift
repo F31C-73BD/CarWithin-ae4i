@@ -85,6 +85,20 @@ enum TailingDiscovery {
         }
         let addresses = candidates(localIP: localIP, netmask: mask,
                                    previousIP: UserDefaults.standard.string(forKey: savedAddressKey))
+        // 快路径：上次地址 / 网关 .1 先单独试，命中就不做整段扫描。
+        // （AE4 Pro 日志里整段扫描要 28 秒，仪表明明就在 .1。）
+        for address in addresses.prefix(3) {
+            try check()
+            var socket: TailingSocket?
+            do {
+                let next = try track(TailingSocket.create())
+                socket = next
+                try next.connect(localIP: localIP, remoteIP: address, port: port, timeout: 0.5)
+                if let verify, !verify(next) { next.close(); continue }
+                UserDefaults.standard.set(address, forKey: savedAddressKey)
+                return (address, next)
+            } catch { socket?.close() }
+        }
         // Unicast TCP avoids relying on a multicast entitlement for discovery.
         // 仪表刚打开投屏、或热点刚连上时可能还没开始应答，多扫几轮（每轮约 0.5-1 秒，合计约 3 秒）。
         for round in 1...4 {

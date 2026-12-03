@@ -114,6 +114,8 @@ enum TailingDisplayProfile: Equatable, Sendable {
     /// 2026 款极核 AE4i Pro+ 这类新一代 6.2 寸仪表：面板像素 2048×968
     /// （1024×484 的 2 倍），媒体配置阶段就上报这个尺寸。
     case zeehoAE4i
+    /// 极核 AE5i Pro 6.2 寸：媒体协商上报 1024×600（上游 1.0.8 已实车验证）。
+    case zeehoAE5i
     /// 极核 AE4 MAX（2025 款）6.2 寸：上报 1024×600，走新协议栈。
     case zeehoAE4Max25
     /// 极核 AE8 MY25：面板 1280×675，H.264 编码高度取 676（CarPlay 要求偶数）。
@@ -129,6 +131,7 @@ enum TailingDisplayProfile: Equatable, Sendable {
         case .zeehoSEPlus: return InstrumentFrameSize(width: 800, height: 480)
         // 按面板像素向 CarPlay 请求画面，缩放时才能一比一，不白白放大 2 倍。
         case .zeehoAE4i: return InstrumentFrameSize(width: 2048, height: 968)
+        case .zeehoAE5i: return InstrumentFrameSize(width: 1024, height: 600)
         case .zeehoAE4Max25: return InstrumentFrameSize(width: 1024, height: 600)
         case .zeehoAE8: return InstrumentFrameSize(width: 1280, height: 676)
         }
@@ -139,6 +142,7 @@ enum TailingDisplayProfile: Equatable, Sendable {
     var bitrateScale: Double {
         switch self {
         case .zeehoAE4i: return 6
+        case .zeehoAE5i: return 1.5
         case .zeehoAE4Max25: return 3
         default: return 1
         }
@@ -181,6 +185,12 @@ enum TailingDisplayProfile: Equatable, Sendable {
             // 编码时补到 676；显示和仪表仍按 675 记录。
             guard reported.width == 1280, (675...676).contains(reported.height) else { return nil }
             return InstrumentFrameSize(width: 1280, height: 676)
+        case .zeehoAE5i:
+            // AE5i Pro 6.2 寸上报 1024×600；按上报尺寸原样编码。
+            guard (800...2048).contains(reported.width), (480...1080).contains(reported.height),
+                  reported.width >= reported.height, reported.width.isMultiple(of: 2),
+                  reported.height.isMultiple(of: 2) else { return nil }
+            return reported
         }
     }
 }

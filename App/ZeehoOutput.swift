@@ -17,6 +17,9 @@ final class ZeehoOutput {
         queue.async { current?.setBMSOverlay(image, configuration: configuration) }
     }
 
+    /// 黑屏检测：CarPlay 源画面连续全黑时回调一次（主线程由接收端处理）。
+    var onBlackFrames: (() -> Void)?
+
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
@@ -28,6 +31,7 @@ final class ZeehoOutput {
                onLog: @escaping (String) -> Void, onStats: ((Double, Int) -> Void)? = nil,
                onFrameSent: (() -> Void)? = nil,
                onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
+               onBlackFrames: (() -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
         stop()
         // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
@@ -45,6 +49,7 @@ final class ZeehoOutput {
                            testPattern: testPattern, testLabel: testLabel, intro: intro,
                            onState: onState, onLog: onLog, onStats: onStats,
                            onFrameSent: onFrameSent, onKeyEvent: onKeyEvent,
+                           onBlackFrames: onBlackFrames,
                            requestKeyframe: requestKeyframe)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
@@ -101,7 +106,10 @@ final class ZeehoOutput {
             get { connectionLock.withLock { _connection } }
             set { connectionLock.withLock { _connection = newValue } }
         }
-        private let frameRate: ZeehoFrameRate
+        private var frameRate: ZeehoFrameRate
+        private let onBlackFrames: (() -> Void)?
+        private var blackFrameRun = 0
+        private var blackReported = false
         private let sourceSize: InstrumentFrameSize
         private let bitrate: Int
         private let prioritizeQuality: Bool
@@ -160,9 +168,11 @@ final class ZeehoOutput {
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              onStats: ((Double, Int) -> Void)?, onFrameSent: (() -> Void)?,
              onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
+             onBlackFrames: (() -> Void)? = nil,
              requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.frameRate = frameRate
+            self.onBlackFrames = onBlackFrames
             self.sourceSize = sourceSize
             self.bitrate = bitrate
             self.prioritizeQuality = prioritizeQuality
@@ -322,12 +332,14 @@ final class ZeehoOutput {
                                     }
                                     guard let recovered else { throw TailingError.timeout(CWL("等待 H.264 编码画面")) }
                                     try connection.sendH264(recovered.data)
+                                    noteSentFrame(recovered.data.count, size: size)
                                     first = false
                                     reportFrameSent(size: size)
                                     onFrameSent?()
                                     return false
                                 }
                                 try connection.sendH264(result.data)
+                                noteSentFrame(result.data.count, size: size)
                                 first = false
                                 reportFrameSent(size: size)
                                 onFrameSent?()
@@ -644,6 +656,22 @@ final class ZeehoOutput {
             try canvas.fittedImage(image, width: size.width, height: size.height)
         }
 
+        private func noteSentFrame(_ bytes: Int, size: InstrumentFrameSize) {
+            // 全黑帧在 H.264 下只有 200~400 字节；正常画面至少几 KB。
+            let threshold = max(800, size.width * size.height / 400)
+            if bytes < threshold {
+                blackFrameRun += 1
+            } else {
+                blackFrameRun = 0
+                blackReported = false
+            }
+            guard blackFrameRun >= 45, !blackReported else { return }
+            blackReported = true
+            onLog(CWL("[BLACK] CarPlay 源画面疑似全黑（连续 {1} 帧，约 {2} 字节）",
+                      [String(blackFrameRun), String(bytes)]))
+            onBlackFrames?()
+        }
+
         private func reportFrameSent(size: InstrumentFrameSize) {
             let now = ProcessInfo.processInfo.systemUptime
             if !sentPicture {
@@ -663,6 +691,17 @@ final class ZeehoOutput {
                     onLog(String(format: "极核实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
                                  rate, frameRate.rawValue, duration, counter))
                     onStats?(rate, bitrate)
+                    // 目标帧率明显跑不动时自动降一档（50→30，30→25），避免一直高负载黑屏/卡顿。
+                    if rate < Double(frameRate.rawValue) * 0.5, frameRate.rawValue > 25,
+                       !testPattern, introSource == nil {
+                        let next: ZeehoFrameRate = frameRate.rawValue >= 45 ? .fps30 : .fps25
+                        onLog(String(format: "极核实测 %.1f FPS，低于目标 %d 的一半，降到 %d FPS 重试",
+                                     rate, frameRate.rawValue, next.rawValue))
+                        frameRate = next
+                        encoder?.invalidate()
+                        encoder = nil
+                        lastKeyframe = -.infinity
+                    }
                     if isRelaying {
                         relayCondition.lock()
                         let inputs = relayInputFrames

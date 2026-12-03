@@ -110,7 +110,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var currentWiFiName: String?
     private var instrumentWiFiProbeOK = false
     private var instrumentWiFiProbeSettled = false
+    private var lastProbeOK: Bool?
     private var castPreflightProbeRunning = false
+    private var castPreflightProbeTries = 0
     private var probingInstrumentWiFi = false
     private var lastInstrumentWiFiProbeAt = -Double.infinity
     private let driveControl = ChoiceMenu(items: [CWL("左舵"), CWL("右舵")])
@@ -166,6 +168,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoReconnectLastAttemptAt: TimeInterval = 0
     private var autoReconnectNetworkMisses = 0
     private var blackRestartAt: TimeInterval = 0
+    private var carPlayMissingShown = false
     private var autoReconnectStarting = false
     /// 自动停止（蓝牙断开）触发的 stop，不清等待状态。
     private var autoStoppingForLinkLoss = false
@@ -1359,6 +1362,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
         receiver.onZeehoBlackFrames = { [weak self] in self?.handleBlackCarPlayOnce() }
+        receiver.onZeehoCarPlayMissing = { [weak self] in self?.showCarPlayMissingOnce() }
         AutoStartCoordinator.shared.attach(
             onStart: { [weak self] reason in self?.handleAutoStart(reason: reason) },
             onStop: { [weak self] reason in self?.handleAutoStop(reason: reason) })
@@ -2141,9 +2145,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             overviewWiFiKeyLabel.text = CWL("仪表WiFi")
             overviewBluetoothKeyLabel.text = CWL("仪表蓝牙")
             let ssid = WiFiPresetStore.selected()?.ssid ?? ssidField.text ?? ""
+            // 用 SSID 尾号给扫描列表排序（如 ZEEHO-049908 → 049908）。
+            if let hint = ssid.split(separator: "-").last.map(String.init), hint.count >= 4 {
+                VehicleAutoStartManager.shared.expectedNameHint = hint
+            }
             let wifiStateText: String
             let wifiColor: UIColor
-            if let ip = localIP, instrumentWiFiProbeOK {
+            if running, localIP != nil {
+                // 投屏中 10930 被自己的会话占着，探测会误报；直接按“已连接”显示。
+                wifiStateText = CWL("已连接")
+                wifiColor = .systemGreen
+            } else if localIP != nil, instrumentWiFiProbeOK {
                 wifiStateText = CWL("已连接")
                 wifiColor = .systemGreen
             } else if let ip = localIP, instrumentWiFiProbeSettled {
@@ -2844,32 +2856,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 timer.invalidate()
                 self.castPreflightTimer = nil
                 self.log(CWL("已拿到 Wi-Fi 地址，探测 10930 验真仪表网络…"))
-                self.verifyInstrumentNetwork { [weak self] ok in
-                    guard let self else { return }
-                    self.castPreflightProbeRunning = false
-                    self.castPreflightInFlight = false
-                    self.castPreflightStartedAt = nil
-                    if ok {
-                        self.instrumentWiFiProbeOK = true
-                        self.instrumentWiFiProbeSettled = true
-                        self.castPreflightPassed = true
-                        self.log(CWL("仪表 Wi-Fi 验真通过，开始启动"))
-                        self.toggleReceiver()
-                    } else {
-                        self.instrumentWiFiProbeOK = false
-                        self.instrumentWiFiProbeSettled = true
-                        self.castPhase = .failed(CWL("当前 Wi-Fi 不是仪表网络"))
-                        self.statusLabel.text = CWL("当前 Wi-Fi 不是仪表 ZEEHO 热点，请切换后重试")
-                        self.log(CWL("仪表 Wi-Fi 验真失败：当前 Wi-Fi 不是仪表网络"))
-                        if self.autoReconnectStarting {
-                            self.autoReconnectStarting = false
-                            self.log(CWL("[RC] 启动前探测失败，5 秒后再试"))
-                            self.scheduleAutoReconnectRetry(after: 5)
-                        }
-                        self.refreshHomeHeaderAndButtons()
-                        self.refreshInlinePreview()
-                    }
-                }
+                self.castPreflightProbeTries = 0
+                self.runPreflightProbe()
             } else if !localOK, elapsed >= 1.2 {
                 timer.invalidate()
                 self.castPreflightTimer = nil
@@ -2890,6 +2878,50 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         castPreflightTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true, block: check)
         RunLoop.main.add(castPreflightTimer!, forMode: .common)
         check(castPreflightTimer!)
+    }
+
+    /// 预检探测：失败自动重试 2 次（共 3 次），仍失败才严格拦住。
+    private func runPreflightProbe() {
+        guard castPreflightInFlight, !castPreflightProbeRunning else { return }
+        castPreflightProbeRunning = true
+        verifyInstrumentNetwork { [weak self] ok in
+            guard let self else { return }
+            self.castPreflightProbeRunning = false
+            guard self.castPreflightInFlight else { return }
+            if ok {
+                self.castPreflightInFlight = false
+                self.castPreflightStartedAt = nil
+                self.instrumentWiFiProbeOK = true
+                self.instrumentWiFiProbeSettled = true
+                self.castPreflightPassed = true
+                self.log(CWL("仪表 Wi-Fi 验真通过，开始启动"))
+                self.toggleReceiver()
+                return
+            }
+            self.castPreflightProbeTries += 1
+            if self.castPreflightProbeTries < 3 {
+                self.log(CWL("仪表 Wi-Fi 验真未通过，重试 {1}/2", [String(self.castPreflightProbeTries)]))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    self?.runPreflightProbe()
+                }
+                return
+            }
+            self.castPreflightInFlight = false
+            self.castPreflightStartedAt = nil
+            self.instrumentWiFiProbeOK = false
+            self.instrumentWiFiProbeSettled = true
+            let target = ReceiverConfiguration.wifiIPv4Address().flatMap { self.instrumentTargetIP(local: $0) } ?? "?"
+            self.castPhase = .failed(CWL("当前 Wi-Fi 不是仪表网络"))
+            self.statusLabel.text = CWL("当前 Wi-Fi 不是仪表 ZEEHO 热点，请切换后重试")
+            self.log(CWL("仪表 Wi-Fi 验真失败：探测 {1}:10930 无应答", [target]))
+            if self.autoReconnectStarting {
+                self.autoReconnectStarting = false
+                self.log(CWL("[RC] 启动前探测失败，5 秒后再试"))
+                self.scheduleAutoReconnectRetry(after: 5)
+            }
+            self.refreshHomeHeaderAndButtons()
+            self.refreshInlinePreview()
+        }
     }
 
     private func cancelWiFiPreflight() {
@@ -3839,29 +3871,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// SSID 权限不稳定时，用 10930 的 PXC 探测确认当前 Wi-Fi 确实是仪表。
     private func updateInstrumentWiFiProbe() {
-        guard AutoStartPolicy.shared.masterEnabled,
+        guard AutoStartPolicy.shared.masterEnabled, !running,
               !probingInstrumentWiFi,
               ProcessInfo.processInfo.systemUptime - lastInstrumentWiFiProbeAt > 4,
-              let local = ReceiverConfiguration.wifiIPv4Address() else { return }
-        let explicit = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let target: String
-        if !usesAutomaticZeehoAddress, !explicit.isEmpty {
-            target = explicit
-        } else if let saved = UserDefaults.standard.string(forKey: TailingDiscovery.savedAddressKey), !saved.isEmpty {
-            target = saved
-        } else {
-            let parts = local.split(separator: ".")
-            target = parts.count == 4 ? parts[0...2].joined(separator: ".") + ".1" : ""
-        }
-        guard !target.isEmpty else { return }
+              let local = ReceiverConfiguration.wifiIPv4Address(),
+              let target = instrumentTargetIP(local: local) else { return }
         probingInstrumentWiFi = true
         lastInstrumentWiFiProbeAt = ProcessInfo.processInfo.systemUptime
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            let started = ProcessInfo.processInfo.systemUptime
             let ok = PxcAutoStartProbe.verify(localIP: local, targetIP: target)
+            let cost = ProcessInfo.processInfo.systemUptime - started
             DispatchQueue.main.async {
-                self?.probingInstrumentWiFi = false
-                self?.instrumentWiFiProbeOK = ok
-                self?.instrumentWiFiProbeSettled = true
+                guard let self else { return }
+                self.probingInstrumentWiFi = false
+                if self.lastProbeOK != ok {
+                    self.lastProbeOK = ok
+                    self.log(CWL("[PROBE] 10930 {1} → {2}（{3} ms）",
+                                 [target, ok ? CWL("通过") : CWL("未通过"),
+                                  String(format: "%.0f", cost * 1000)]))
+                }
+                self.instrumentWiFiProbeOK = ok
+                self.instrumentWiFiProbeSettled = true
             }
         }
     }
@@ -3870,12 +3901,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func instrumentTargetIP(local: String) -> String? {
         let explicit = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !usesAutomaticZeehoAddress, !explicit.isEmpty { return explicit }
-        if let saved = UserDefaults.standard.string(forKey: TailingDiscovery.savedAddressKey), !saved.isEmpty {
-            return saved
-        }
         let parts = local.split(separator: ".")
         guard parts.count == 4 else { return nil }
-        return parts[0...2].joined(separator: ".") + ".1"
+        let prefix = parts[0...2].joined(separator: ".")
+        // 上次保存的地址只在同网段时用，避免拿旧网络的 IP 去探测。
+        if let saved = UserDefaults.standard.string(forKey: TailingDiscovery.savedAddressKey), !saved.isEmpty {
+            let savedPrefix = saved.split(separator: ".").prefix(3).joined(separator: ".")
+            if savedPrefix == prefix { return saved }
+        }
+        return prefix + ".1"
     }
 
     /// 10930 真探测：确认当前 Wi-Fi 确实能连到仪表，而不只是“有个 IP”。
@@ -3886,8 +3920,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
+            let started = ProcessInfo.processInfo.systemUptime
             let ok = PxcAutoStartProbe.verify(localIP: local, targetIP: target)
-            DispatchQueue.main.async { completion(ok) }
+            let cost = ProcessInfo.processInfo.systemUptime - started
+            DispatchQueue.main.async {
+                self.log(CWL("[PROBE] 10930 {1} → {2}（{3} ms）",
+                             [target, ok ? CWL("通过") : CWL("未通过"),
+                              String(format: "%.0f", cost * 1000)]))
+                completion(ok)
+            }
         }
     }
 
@@ -4075,13 +4116,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 同一时刻只允许一个自动重连启动流程；探测/预检/启动期间忽略新的触发。
         guard !autoReconnectStarting, !castPreflightInFlight else { return }
         autoReconnectRetry?.cancel(); autoReconnectRetry = nil
-        guard onInstrumentNetwork() else {
-            log(CWL("[RC] 触发（{1}）：手机不在仪表网络，等待 Wi-Fi", [reason]))
-            autoReconnectNetworkMisses += 1
-            scheduleAutoReconnectRetry(after: nextNetworkBackoff())
-            return
-        }
-        // 10930 真探测：只是“有 IP”不算，必须真能连到仪表才启动 CarPlay。
+        // 不再比 IP 前缀：直接 10930 探测，探测不过才退避，避免旧地址把重连卡死。
         autoReconnectStarting = true
         verifyInstrumentNetwork { [weak self] ok in
             guard let self else { return }
@@ -4159,6 +4194,63 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.toggleReceiver()
             self.performingAutoStart = false
         }
+    }
+
+    private func showCarPlayMissingOnce() {
+        guard running, !carPlayMissingShown, outputMode.zeehoProfile != nil else { return }
+        carPlayMissingShown = true
+        log(CWL("[CARPLAY] 30 秒没有源画面，继续显示欢迎动画"))
+        alert(CWL("CarPlay 没有出画"),
+              CWL("仪表已连接，但 iPhone 的 CarPlay 画面没有送过来（常见于旧版 iOS）。欢迎动画会继续显示；可尝试重启 CarPlay 或手机后再试。"))
+    }
+
+    /// 验证绑定的蓝牙是不是这台仪表：有 B354 就用唤醒密钥握手，没有则提示不支持。
+    private func verifyBluetoothBinding() {
+        let snap = VehicleAutoStartManager.shared.snapshot
+        guard let id = snap.boundBLEUUID else {
+            alert(CWL("还没有绑定 BLE 蓝牙"), CWL("请先在「蓝牙绑定」里绑定仪表蓝牙。"))
+            return
+        }
+        guard let material = ZeehoWakeStore.load() else {
+            alert(CWL("还没有唤醒密钥"), CWL("验证绑定需要登录极核账号获取密钥，用来确认是不是这台车。"))
+            return
+        }
+        VehicleAutoStartManager.shared.releaseForWake()
+        zeehoBleWake?.stop()
+        let wake = ZeehoBleWake(token: material.token, key: material.key)
+        zeehoBleWake = wake
+        log(CWL("[VERIFY] 开始验证绑定蓝牙 \(snap.boundBLEName ?? "")"))
+        wake.onLog = { [weak self] message in self?.log(CWL("[VERIFY] ") + message) }
+        wake.onReady = { [weak self] in
+            guard let self else { return }
+            let result = CWL("通过 · 绑定的是这台仪表，支持 BLE 唤醒")
+            self.log(CWL("[VERIFY] ") + result)
+            UserDefaults.standard.set(result, forKey: "zeehoBindingVerifyResult")
+            self.zeehoBleWake?.stop()
+            self.zeehoBleWake = nil
+            VehicleAutoStartManager.shared.resumeAfterWake()
+            self.alert(CWL("验证通过"), result)
+        }
+        wake.onFailure = { [weak self] reason in
+            guard let self else { return }
+            let result: String
+            if reason.contains("B354") {
+                result = CWL("已连接 · 该车型不支持 BLE 唤醒")
+            } else if reason.contains("pairing") || reason.contains("配对") {
+                result = CWL("连接失败 · 配对异常，请在系统蓝牙里忽略设备后重新绑定")
+            } else if reason.contains("握手") || reason.contains("0x5") {
+                result = CWL("握手失败 · 可能绑定了别的仪表，或密钥不匹配")
+            } else {
+                result = CWL("失败 · ") + reason
+            }
+            self.log(CWL("[VERIFY] ") + result)
+            UserDefaults.standard.set(result, forKey: "zeehoBindingVerifyResult")
+            self.zeehoBleWake?.stop()
+            self.zeehoBleWake = nil
+            VehicleAutoStartManager.shared.resumeAfterWake()
+            self.alert(CWL("验证结果"), result)
+        }
+        wake.startBound(identifier: id, name: snap.boundBLEName)
     }
 
     private func beginAutoStartBackgroundTask() {
@@ -4496,6 +4588,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             autoReconnectSettleTask?.cancel(); autoReconnectSettleTask = nil
             autoReconnectExhaustedLogged = false
         }
+        carPlayMissingShown = false
         // BLE 唤醒连接在投屏结束时释放，并把仪表蓝牙交还自动启动。
         if zeehoBleWake != nil {
             zeehoBleWake?.stop()
@@ -6618,7 +6711,13 @@ extension ReceiverViewController {
                 .control(CWL("画中画（稳定）"), icon: ("pip.fill", .systemIndigo), self.pictureInPictureTiming),
                 .control(CWL("定位（耗电）"), icon: ("location.fill", .systemRed), self.locationKeepAliveSwitch)
             ])
-            return [automation, wake, keepAlive]
+            let verify = SettingsSection(footer: CWL("验证绑定会真的唤醒一次仪表：有 B354 服务时用密钥握手确认是不是这台车；没有 B354 会提示该车型不支持。"), [
+                .action(CWL("验证蓝牙绑定"), icon: ("checkmark.shield.fill", .systemBlue)) { [unowned self] in
+                    self.verifyBluetoothBinding()
+                },
+                .info(CWL("上次验证"), UserDefaults.standard.string(forKey: "zeehoBindingVerifyResult") ?? CWL("未验证"))
+            ])
+            return [automation, wake, verify, keepAlive]
         }
     }
 
@@ -8061,6 +8160,11 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     private var finished = false
     private var ready = false
     private var timeout: DispatchWorkItem?
+    private var phaseTimer: DispatchWorkItem?
+    private var scanPhase = -1
+    private var began = false
+    private var boundIdentifier: UUID?
+    private var boundName: String?
 
     var onLog: ((String) -> Void)?
     var onReady: (() -> Void)?
@@ -8077,16 +8181,45 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         guard !started, !finished else { return }
         started = true
         let item = DispatchWorkItem { [weak self] in
-            self?.fail("超时：没有扫到或连上仪表 BLE")
+            self?.fail(self?.boundIdentifier == nil
+                       ? "没有找到支持 BLE 唤醒的仪表（该车型可能不支持）"
+                       : "验证绑定超时：没有连上绑定的蓝牙")
         }
         timeout = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: item)
-        if central.state == .poweredOn { scan() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: item)
+        if central.state == .poweredOn { begin() }
+    }
+
+    /// 直接连已绑定的蓝牙做验证，不扫描（用于「验证绑定」）。
+    func startBound(identifier: UUID, name: String?) {
+        boundIdentifier = identifier
+        boundName = name
+        scanPhase = -2
+        start()
+    }
+
+    private func begin() {
+        guard !began, !finished else { return }
+        began = true
+        if let id = boundIdentifier { connectBound(id) } else { startPhase(0) }
+    }
+
+    private func connectBound(_ id: UUID) {
+        let list = central.retrievePeripherals(withIdentifiers: [id])
+        guard let p = list.first else {
+            fail("绑定的蓝牙不在系统里，请重新绑定")
+            return
+        }
+        peripheral = p
+        p.delegate = self
+        onLog?("验证绑定：连接 \(boundName ?? p.name ?? "设备")…")
+        central.connect(p, options: nil)
     }
 
     func stop() {
         finished = true
         timeout?.cancel(); timeout = nil
+        phaseTimer?.cancel(); phaseTimer = nil
         central?.stopScan()
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         peripheral = nil
@@ -8094,18 +8227,37 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         notifyChar = nil
     }
 
-    private func scan() {
-        guard central.state == .poweredOn else { return }
-        onLog?("扫描仪表 BLE（CFDL / CFMOTO / ZEEHO）…")
+    /// 两段式：先按 B354 服务过滤；扫不到再按名字扫，且只允许连一次。
+    private func startPhase(_ phase: Int) {
+        guard !finished, central.state == .poweredOn else { return }
+        scanPhase = phase
         central.stopScan()
-        central.scanForPeripherals(withServices: nil,
-                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        phaseTimer?.cancel()
+        if phase == 0 {
+            onLog?("扫描支持唤醒的仪表 BLE（B354）…")
+            central.scanForPeripherals(withServices: [Self.serviceUUID],
+                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        } else {
+            onLog?("没有扫到 B354，按名称再试一次（只连一次）…")
+            central.scanForPeripherals(withServices: nil,
+                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        }
+        let next = DispatchWorkItem { [weak self] in
+            guard let self, !self.finished, self.peripheral == nil else { return }
+            if phase == 0 {
+                self.startPhase(1)
+            } else {
+                self.fail("没有找到支持 BLE 唤醒的仪表（该车型可能不支持）")
+            }
+        }
+        phaseTimer = next
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: next)
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
-            if started { scan() }
+            if started { begin() }
         case .poweredOff:
             fail("蓝牙未打开")
         case .unauthorized:
@@ -8117,13 +8269,14 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard self.peripheral == nil else { return }
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
-        let upper = name.uppercased()
-        let services = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
-        let nameHit = ["CFDL", "CFMOTO", "ZEEHO", "GUV"].contains { upper.contains($0) }
-        let serviceHit = services.contains(Self.serviceUUID)
-        guard nameHit || serviceHit else { return }
+        if scanPhase == 1 {
+            let upper = name.uppercased()
+            guard ["CFDL", "CFMOTO", "ZEEHO", "GUV"].contains(where: { upper.contains($0) }) else { return }
+        }
         central.stopScan()
+        phaseTimer?.cancel(); phaseTimer = nil
         self.peripheral = peripheral
         peripheral.delegate = self
         onLog?("找到 \(name.isEmpty ? "未命名设备" : name)，连接中…")
@@ -8150,7 +8303,7 @@ final class ZeehoBleWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         if let error { fail("发现服务失败：\(error.localizedDescription)"); return }
         guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
-            fail("仪表没有 B354 服务"); return
+            fail("该车型不支持 BLE 唤醒（没有 B354 服务）"); return
         }
         peripheral.discoverCharacteristics([Self.writeUUID, Self.notifyUUID], for: service)
     }

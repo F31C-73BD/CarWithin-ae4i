@@ -1,4 +1,4 @@
-﻿import AVFoundation
+import AVFoundation
 import CoreBluetooth
 import UIKit
 import UserNotifications
@@ -187,6 +187,9 @@ final class AutoStartPolicy: @unchecked Sendable {
 /// 车机蓝牙自动唤醒：绑定 BLE 外设后挂一个待连接请求，iOS 会在车机开机时
 /// 把 App 拉起来；经典蓝牙只暴露音频时，用音频路由变化兜底。
 final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchecked Sendable {
+    /// 当前仪表名称提示（SSID 尾号）：扫描列表把匹配的设备排前面。
+    var expectedNameHint: String?
+
     struct DiscoveredDevice {
         let id: UUID
         let name: String
@@ -613,7 +616,13 @@ final class VehicleAutoStartManager: NSObject, CBCentralManagerDelegate, @unchec
             } else {
                 state.discovered.append(DiscoveredDevice(id: peripheral.identifier, name: name, rssi: rssi))
             }
-            state.discovered.sort { $0.rssi > $1.rssi }
+            state.discovered.sort { a, b in
+            let hint = expectedNameHint
+            let aHit = hint.map { !$0.isEmpty && a.name.contains($0) } ?? false
+            let bHit = hint.map { !$0.isEmpty && b.name.contains($0) } ?? false
+            if aHit != bHit { return aHit }
+            return a.rssi > b.rssi
+        }
         }
         emit()
     }
@@ -894,7 +903,12 @@ final class VehicleAutoStartSettingsController: UITableViewController {
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
         case 0:
-            return CWL("只负责扫描与绑定。自动重连、启动 App 自动投屏、蓝牙唤醒 App 在「唤醒设置」页。")
+            let base = CWL("只负责扫描与绑定。自动重连、启动 App 自动投屏、蓝牙唤醒 App 在「唤醒设置」页。")
+            if let hint = expectedNameHint, let bound = snapshot.boundBLEName, !hint.isEmpty,
+               !bound.contains(hint) {
+                return base + "\n⚠️ 绑定的「" + bound + "」与当前仪表名称不匹配，可能选错了设备。"
+            }
+            return base
         case 1:
             return CWL("仅当车机只暴露 A2DP/HFP/CarAudio 时使用；绑定当前音频设备即可。")
         default:

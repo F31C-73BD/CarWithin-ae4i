@@ -32,6 +32,7 @@ final class ZeehoOutput {
                onFrameSent: (() -> Void)? = nil,
                onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
                onBlackFrames: (() -> Void)? = nil,
+               onCarPlayMissing: (() -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
         stop()
         // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
@@ -49,7 +50,7 @@ final class ZeehoOutput {
                            testPattern: testPattern, testLabel: testLabel, intro: intro,
                            onState: onState, onLog: onLog, onStats: onStats,
                            onFrameSent: onFrameSent, onKeyEvent: onKeyEvent,
-                           onBlackFrames: onBlackFrames,
+                           onBlackFrames: onBlackFrames, onCarPlayMissing: onCarPlayMissing,
                            requestKeyframe: requestKeyframe)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
@@ -110,6 +111,9 @@ final class ZeehoOutput {
         private let onBlackFrames: (() -> Void)?
         private var blackFrameRun = 0
         private var blackReported = false
+        private var carPlayMissingLogged = false
+        private var carPlayMissingAlerted = false
+        private let onCarPlayMissing: (() -> Void)?
         private let sourceSize: InstrumentFrameSize
         private let bitrate: Int
         private let prioritizeQuality: Bool
@@ -169,10 +173,12 @@ final class ZeehoOutput {
              onStats: ((Double, Int) -> Void)?, onFrameSent: (() -> Void)?,
              onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
              onBlackFrames: (() -> Void)? = nil,
+             onCarPlayMissing: (() -> Void)? = nil,
              requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.frameRate = frameRate
             self.onBlackFrames = onBlackFrames
+            self.onCarPlayMissing = onCarPlayMissing
             self.sourceSize = sourceSize
             self.bitrate = bitrate
             self.prioritizeQuality = prioritizeQuality
@@ -273,10 +279,23 @@ final class ZeehoOutput {
                                 let elapsed = ProcessInfo.processInfo.systemUptime - introStartedAt
                                 let state = queue.sync { () -> (Bool, Bool) in
                                     let carPlayReady = latest != nil
-                                    let introActive = introSource.map {
-                                        !$0.canUseCarPlay(hasCarPlay: carPlayReady, elapsed: elapsed)
+                                    // 没出画就一直显示欢迎动画，不切黑。
+                                    let introActive = introSource.map { source -> Bool in
+                                        if !carPlayReady { return true }
+                                        return !source.canUseCarPlay(hasCarPlay: true, elapsed: elapsed)
                                     } ?? false
                                     return (carPlayReady, introActive)
+                                }
+                                if !state.0 {
+                                    if elapsed > 10, !carPlayMissingLogged {
+                                        carPlayMissingLogged = true
+                                        onLog(CWL("[CARPLAY] 10 秒没有源画面，继续显示欢迎动画"))
+                                    }
+                                    if elapsed > 30, !carPlayMissingAlerted {
+                                        carPlayMissingAlerted = true
+                                        onLog(CWL("[CARPLAY] 30 秒仍没有源画面，CarPlay 可能没有出画"))
+                                        onCarPlayMissing?()
+                                    }
                                 }
                                 let ready = testPattern || state.0 || state.1
                                 if !ready { Thread.sleep(forTimeInterval: 0.05); return false }

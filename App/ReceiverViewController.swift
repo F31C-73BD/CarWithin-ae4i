@@ -553,6 +553,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if name.contains("AE6") { return InstrumentFrameSize(width: 1024, height: 484) }
         if name.contains("AE8") { return InstrumentFrameSize(width: 1280, height: 675) }
         if name.contains("AE5i") { return InstrumentFrameSize(width: 1024, height: 600) }
+        if name.contains("AE4 SE+") { return InstrumentFrameSize(width: 1600, height: 770) }
         if name.contains("AE4 Pro") { return InstrumentFrameSize(width: 1024, height: 488) }
         if name.contains("AE4 MAX") { return InstrumentFrameSize(width: 1024, height: 600) }
         return nil
@@ -803,6 +804,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         super.viewDidAppear(animated)
         if !running { modeChanged() }
         maybeFirstAutoStartOnLaunch()
+        DiagnosticUploader.shared.retryPending()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -1990,8 +1992,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             CWL("3. 首页 WiFi/蓝牙都显示已连接后，点「启动投屏」。"),
             CWL("4. 画面在仪表显示；声音从 iPhone 或蓝牙输出，仪表无声音。"),
             CWL("5. 停止点「停止投屏」；失败可在「关于」导出诊断。"),
-            CWL("6. 车型显示未知、或切换后仍不匹配时，请到「关于」导出车辆信息，便于补充车型。"),
-            CWL("7. 自动重连、自动唤醒都依赖仪表蓝牙：请确认「蓝牙绑定」绑定的是这台仪表的蓝牙并保持开启。蓝牙断开时自动流程暂停，重新连上后自动继续；App 被上滑杀掉后无法自动拉起。")
+            CWL("6. 自动重连、自动唤醒依赖仪表蓝牙：确认「蓝牙绑定」绑的是这台仪表并保持开启；蓝牙断开时自动流程暂停，重连后自动继续；App 被上滑杀掉后无法自动拉起。"),
+            CWL("7. 车型显示未知、或切换后仍不匹配，或遇到不出画、黑屏、断连等问题：点下面「上传日志」，填写实际车型后提交，日志含界面事件和协议抓包。")
         ]
         for step in steps {
             let label = UILabel()
@@ -2002,6 +2004,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             label.adjustsFontForContentSizeCategory = true
             homeUsageCard.addArrangedSubview(label)
         }
+        let uploadLogButton = UIButton(type: .system)
+        uploadLogButton.configuration = .bordered()
+        uploadLogButton.configuration?.title = CWL("上传日志")
+        uploadLogButton.configuration?.baseForegroundColor = .systemBlue
+        uploadLogButton.configuration?.cornerStyle = .capsule
+        uploadLogButton.addAction(UIAction { [weak self] _ in self?.uploadDiagnosticLog() }, for: .touchUpInside)
+        homeUsageCard.addArrangedSubview(uploadLogButton)
         homeHeaderRow.isHidden = true
         homeActionRow.isHidden = true
         homeUsageCard.isHidden = true
@@ -2263,22 +2272,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let adaptive = UIAction(title: CWL("极核（兼容自适应，较慢）"), state: outputMode.zeehoProfile != nil && zeehoStartMode == .adaptive ? .on : .off) { [weak self] _ in
             self?.selectZeehoMode(.adaptive, model: nil)
         }
-        let models: [(String, String)] = [
-            ("极核 AE4i Pro+", "AE4i Pro+"),
-            ("极核 AE6", "AE6"),
-            ("极核 AE8 MY25", "AE8 MY25"),
-            ("极核 AE5i Pro", "AE5i Pro"),
-            ("极核 AE4 Pro", "AE4 Pro"),
-            ("极核 AE4 MAX", "AE4 MAX")
-        ]
-        let modelActions = models.map { item -> UIAction in
-            let title = item.0, value = item.1
-            return UIAction(title: title, state: outputMode.zeehoProfile != nil && zeehoStartMode == .model && zeehoDisplayModel == value ? .on : .off) { [weak self] _ in
-                self?.selectZeehoMode(.model, model: value)
+        let modelMenus: [UIMenu] = ZeehoModelCatalog.series.map { series in
+            let actions = series.variants.map { variant -> UIAction in
+                UIAction(title: variant,
+                         state: outputMode.zeehoProfile != nil && zeehoStartMode == .model && zeehoDisplayModel == variant ? .on : .off) { [weak self] _ in
+                    self?.selectZeehoMode(.model, model: variant)
+                }
             }
+            return UIMenu(title: series.title, children: actions)
         }
         let directSection = UIMenu(title: CWL("直接输出"), options: .displayInline, children: direct)
-        let zeehoSection = UIMenu(title: "", options: .displayInline, children: [auto, adaptive] + modelActions)
+        let zeehoSection = UIMenu(title: "", options: .displayInline, children: [auto, adaptive] + modelMenus)
         return UIMenu(title: CWL("车型"), children: [directSection, zeehoSection])
     }
 
@@ -5609,7 +5613,14 @@ extension ReceiverViewController {
                 .guide(CWL("画面与声音"), icon: ("speaker.wave.2.fill", .systemBlue),
                        CWL("画面在仪表显示；声音从 iPhone 或当前蓝牙音频输出播放，仪表视频通道没有声音。")),
                 .guide(CWL("停止与排查"), icon: ("stop.circle.fill", .systemOrange),
-                       CWL("要停止时点「停止投屏」；Wi-Fi/蓝牙未连接时不会启动，失败可在「关于」导出一键诊断。")),
+                       CWL("要停止时点「停止投屏」；Wi-Fi/蓝牙未连接时不会启动，失败可在「关于」导出诊断。")),
+                .guide(CWL("自动重连与自动唤醒"), icon: ("arrow.triangle.2.circlepath", .systemGreen),
+                       CWL("两者都依赖仪表蓝牙：确认绑定的是这台仪表的蓝牙并保持开启；蓝牙断开时自动流程暂停，重连后自动继续；App 被上滑杀掉后无法自动拉起。")),
+                .guide(CWL("车型不匹配或遇到问题"), icon: ("ladybug.fill", .systemRed),
+                       CWL("车型显示未知、或切换后仍不匹配，或遇到不出画、黑屏、断连等问题：点下面「上传日志」，填写实际车型后提交，日志含界面事件和协议抓包。")),
+                .action(CWL("上传日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                    self.uploadDiagnosticLog()
+                },
                 .action(CWL("失败自查"), icon: ("exclamationmark.magnifyingglass", .systemOrange)) { [unowned self] in
                     self.presentFailureSelfCheck()
                 }
@@ -7737,36 +7748,7 @@ extension ReceiverViewController {
     }
 
     fileprivate func exportOneClickDiagnostics() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
-        let device = Self.hardwareIdentifier()
-        let model = recognizedZeehoModel ?? meterName ?? "-"
-        let size = meterSizeText ?? "-"
-        let traceURL = ProtocolTrace.shared.saveNow(CWL("一键导出诊断"))
-        let traceText: String
-        if let traceURL, let raw = try? String(contentsOf: traceURL, encoding: .utf8) {
-            traceText = Self.redactedDiagnosticText(raw)
-        } else {
-            traceText = CWL("（没有可用的协议抓包）")
-        }
-        let head = """
-        ===== CarWithin 一键诊断 =====
-        版本：\(version)（\(build)）
-        系统：\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) · \(device)
-        输出：\(headUnitOutput.selectedTitle)
-        仪表：\(model) · \(size)
-        识别：\(recognizedZeehoModel ?? "-")
-        本次启动：\(castAttemptSummary ?? "-")
-        Wi-Fi：\(ssidField.text ?? "-")
-        MFi：\(identity != nil ? CWL("已载入") : CWL("未载入"))
-        唤醒密钥：\(ZeehoWakeStore.load() != nil ? CWL("已保存") : CWL("未保存"))
-        生成时间：\(ISO8601DateFormatter().string(from: Date()))
-        说明：已自动隐藏 FTP 密码；HUID/HUName/IP 保留用于定位车型。
-
-        """
-        let content = head
-            + "\n===== 诊断日志 =====\n" + lines.joined(separator: "\n")
-            + "\n\n===== 最近一次协议抓包 =====\n" + traceText
+        let content = makeDiagnosticText(userModel: "", issue: "").text
         let stamp = DateFormatter()
         stamp.dateFormat = "yyyyMMdd-HHmmss"
         let url = FileManager.default.temporaryDirectory
@@ -7783,6 +7765,134 @@ extension ReceiverViewController {
         var presenter: UIViewController = self
         while let next = presenter.presentedViewController { presenter = next }
         presenter.present(sheet, animated: true)
+    }
+
+    /// 一键诊断正文：设备信息 + 界面事件日志 + 内嵌协议抓包。
+    /// 上传时额外带上用户车型和问题现象。
+    private func makeDiagnosticText(userModel: String, issue: String) -> (text: String, trace: String) {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
+        let device = Self.hardwareIdentifier()
+        let model = recognizedZeehoModel ?? meterName ?? "-"
+        let size = meterSizeText ?? "-"
+        let traceURL = ProtocolTrace.shared.saveNow(CWL("一键导出诊断"))
+        let traceText: String
+        if let traceURL, let raw = try? String(contentsOf: traceURL, encoding: .utf8) {
+            traceText = Self.redactedDiagnosticText(raw)
+        } else {
+            traceText = CWL("（没有可用的协议抓包）")
+        }
+        var extra = ""
+        if !userModel.isEmpty { extra += "用户车型：\(userModel)\n" }
+        if !issue.isEmpty { extra += "问题现象：\(issue)\n" }
+        let head = """
+        ===== CarWithin 一键诊断 =====
+        版本：\(version)（\(build)）
+        系统：\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) · \(device)
+        输出：\(headUnitOutput.selectedTitle)
+        仪表：\(model) · \(size)
+        识别：\(recognizedZeehoModel ?? "-")
+        本次启动：\(castAttemptSummary ?? "-")
+        Wi-Fi：\(ssidField.text ?? "-")
+        MFi：\(identity != nil ? CWL("已载入") : CWL("未载入"))
+        唤醒密钥：\(ZeehoWakeStore.load() != nil ? CWL("已保存") : CWL("未保存"))
+        \(extra)生成时间：\(ISO8601DateFormatter().string(from: Date()))
+        说明：已自动隐藏 FTP 密码；HUID/HUName/IP 保留用于定位车型。
+
+        """
+        let content = head
+            + "\n===== 诊断日志 =====\n" + lines.joined(separator: "\n")
+            + "\n\n===== 最近一次协议抓包 =====\n" + traceText
+        return (content, traceText)
+    }
+
+    // MARK: - 上传诊断日志（1.5.22）
+
+    fileprivate func uploadDiagnosticLog() {
+        let picker = ZeehoModelPickerController(selected: zeehoDisplayModel)
+        picker.onPick = { [weak self] variant in
+            guard let self else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.promptDiagnosticIssue(model: variant)
+            }
+        }
+        let nav = UINavigationController(rootViewController: picker)
+        (settingsNavigation ?? self).present(nav, animated: true)
+    }
+
+    private func promptDiagnosticIssue(model: String) {
+        let alert = UIAlertController(
+            title: CWL("上传诊断日志"),
+            message: CWL("车型：") + ZeehoModelCatalog.display(model) + "\n" + CWL("可填写问题现象（选填）"),
+            preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = CWL("例如：启动后仪表黑屏"); $0.clearButtonMode = .whileEditing }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("上传"), style: .default) { [weak self, weak alert] _ in
+            let issue = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            self?.performDiagnosticUpload(model: model, issue: issue)
+        })
+        (settingsNavigation ?? self).present(alert, animated: true)
+    }
+
+    private func performDiagnosticUpload(model: String, issue: String) {
+        let progress = UIAlertController(title: CWL("正在打包诊断…"), message: nil, preferredStyle: .alert)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        progress.view.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: progress.view.centerXAnchor),
+            spinner.bottomAnchor.constraint(equalTo: progress.view.bottomAnchor, constant: -22)
+        ])
+        var host: UIViewController = settingsNavigation ?? self
+        while let next = host.presentedViewController { host = next }
+        host.present(progress, animated: true)
+
+        // 诊断正文和 meta 都在主线程取，后台只做压缩和上传。
+        let payload = makeDiagnosticText(userModel: ZeehoModelCatalog.display(model), issue: issue)
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let time = stamp.string(from: Date())
+        let safeModel = model.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "/", with: "-")
+        let name = "CarWithin-\(version)-\(safeModel)-\(time).zip"
+        let meta: [String: Any] = [
+            "version": version,
+            "build": build,
+            "userModel": ZeehoModelCatalog.display(model),
+            "issue": issue,
+            "device": Self.hardwareIdentifier(),
+            "output": headUnitOutput.selectedTitle,
+            "generatedAt": ISO8601DateFormatter().string(from: Date())
+        ]
+        let metaData = (try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted])) ?? Data()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let zip = SimpleZip.archive(entries: [
+                ("diagnostic.txt", Data(payload.text.utf8)),
+                ("trace.txt", Data(payload.trace.utf8)),
+                ("meta.json", metaData)
+            ])
+
+            DispatchQueue.main.async {
+                progress.title = CWL("正在上传…")
+                DiagnosticUploader.shared.upload(zipName: name, zip: zip) { [weak self] result in
+                    progress.dismiss(animated: true) {
+                        guard let self else { return }
+                        switch result {
+                        case .success(let id):
+                            self.alert(CWL("上传成功"), CWL("单号：") + id + "\n" + CWL("感谢反馈，日志已收到。"))
+                        case .failure(let error):
+                            DiagnosticUploader.shared.savePending(zipName: name, zip: zip)
+                            self.alert(CWL("上传失败，已保存"),
+                                       CWL("错误：") + error.localizedDescription + "\n"
+                                       + CWL("日志已保存在本机，联网后打开 App 会自动重试。"))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static func redactedDiagnosticText(_ text: String) -> String {
@@ -9774,3 +9884,287 @@ final class ZeehoBleGattDump: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         if let error { onLog?("  订阅失败 \(characteristic.uuid.uuidString)：\(error.localizedDescription)") }
     }
 }
+
+// MARK: - 诊断上传（1.5.22）
+
+// MARK: - 极核车型目录（系列 → 型号）
+
+enum ZeehoModelCatalog {
+    struct Series {
+        let title: String
+        let variants: [String]
+    }
+
+    /// 用户可选的彩屏仪表车型；没有实测分辨率的先走自适应。
+    static let series: [Series] = [
+        .init(title: "AE8", variants: ["AE8 S+ MY25", "AE8 S+ MY24"]),
+        .init(title: "AE7", variants: ["AE7", "AE7 Pro"]),
+        .init(title: "AE6", variants: ["AE6", "AE6 Ultra"]),
+        .init(title: "AE5", variants: ["AE5i Pro"]),
+        .init(title: "AE4", variants: ["AE4", "AE4 SE", "AE4 SE+", "AE4 Pro", "AE4 MAX", "AE4 MAX2", "AE4 MY25"]),
+        .init(title: "AE3", variants: ["AE3", "AE3 Pro"]),
+        .init(title: "AE2", variants: ["AE2", "AE2 Pro"]),
+        .init(title: "EZ", variants: ["EZ3"])
+    ]
+
+    static var allVariants: [String] {
+        series.flatMap(\.variants)
+    }
+
+    static func display(_ variant: String) -> String {
+        "极核 " + variant
+    }
+
+    static func seriesTitle(for variant: String) -> String? {
+        series.first { $0.variants.contains(variant) }?.title
+    }
+
+    // 上传服务器（百度云 106.13.205.116）
+    static let uploadURL = URL(string: "http://106.13.205.116:8787/upload")!
+    static let uploadToken = "cwx7z5zokjda1yqr4o9g96infutsnmcy"
+}
+
+// MARK: - 最小 ZIP 写入（store，不压缩）
+
+enum SimpleZip {
+    static func archive(entries: [(name: String, data: Data)]) -> Data {
+        var out = Data()
+        var central = Data()
+        let (dosTime, dosDate) = dosStamp(Date())
+
+        for entry in entries {
+            let name = Data(entry.name.utf8)
+            let crc = crc32(entry.data)
+            let offset = UInt32(out.count)
+            let size = UInt32(entry.data.count)
+
+            out.append(le32(0x0403_4b50))
+            out.append(le16(20))
+            out.append(le16(0x0800))          // UTF-8 文件名
+            out.append(le16(0))               // store
+            out.append(le16(dosTime))
+            out.append(le16(dosDate))
+            out.append(le32(crc))
+            out.append(le32(size))
+            out.append(le32(size))
+            out.append(le16(UInt16(name.count)))
+            out.append(le16(0))
+            out.append(name)
+            out.append(entry.data)
+
+            central.append(le32(0x0201_4b50))
+            central.append(le16(20))
+            central.append(le16(20))
+            central.append(le16(0x0800))
+            central.append(le16(0))
+            central.append(le16(dosTime))
+            central.append(le16(dosDate))
+            central.append(le32(crc))
+            central.append(le32(size))
+            central.append(le32(size))
+            central.append(le16(UInt16(name.count)))
+            central.append(le16(0))
+            central.append(le16(0))
+            central.append(le16(0))
+            central.append(le16(0))
+            central.append(le32(0))
+            central.append(le32(offset))
+            central.append(name)
+        }
+
+        let centralOffset = UInt32(out.count)
+        out.append(central)
+        out.append(le32(0x0605_4b50))
+        out.append(le16(0))
+        out.append(le16(0))
+        out.append(le16(UInt16(entries.count)))
+        out.append(le16(UInt16(entries.count)))
+        out.append(le32(UInt32(central.count)))
+        out.append(le32(centralOffset))
+        out.append(le16(0))
+        return out
+    }
+
+    private static func dosStamp(_ date: Date) -> (UInt16, UInt16) {
+        let comps = Calendar(identifier: .gregorian).dateComponents(in: .current, from: date)
+        let year = max(1980, comps.year ?? 1980)
+        let time = UInt16((comps.hour ?? 0) << 11 | (comps.minute ?? 0) << 5 | (comps.second ?? 0) / 2)
+        let day = UInt16((year - 1980) << 9 | (comps.month ?? 1) << 5 | (comps.day ?? 1))
+        return (time, day)
+    }
+
+    private static func le16(_ value: UInt16) -> Data {
+        Data([UInt8(value & 0xff), UInt8((value >> 8) & 0xff)])
+    }
+
+    private static func le32(_ value: UInt32) -> Data {
+        Data([UInt8(value & 0xff), UInt8((value >> 8) & 0xff),
+              UInt8((value >> 16) & 0xff), UInt8((value >> 24) & 0xff)])
+    }
+
+    private static let crcTable: [UInt32] = (0..<256).map { index in
+        var value = UInt32(index)
+        for _ in 0..<8 {
+            value = (value & 1) != 0 ? (0xedb8_8320 ^ (value >> 1)) : (value >> 1)
+        }
+        return value
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xffff_ffff
+        for byte in data {
+            crc = (crc >> 8) ^ crcTable[Int((crc ^ UInt32(byte)) & 0xff)]
+        }
+        return crc ^ 0xffff_ffff
+    }
+}
+
+// MARK: - 上传（失败落盘，联网后重试）
+
+final class DiagnosticUploader {
+    static let shared = DiagnosticUploader()
+
+    private let pendingDir: URL
+    private let queue = DispatchQueue(label: "carwithin.diagnostic.upload")
+    private var uploading = false
+
+    private init() {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        pendingDir = base.appendingPathComponent("DiagnosticUploads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: pendingDir, withIntermediateDirectories: true)
+    }
+
+    var pendingCount: Int {
+        (try? FileManager.default.contentsOfDirectory(at: pendingDir, includingPropertiesForKeys: nil))?.count ?? 0
+    }
+
+    func savePending(zipName: String, zip: Data) {
+        let url = pendingDir.appendingPathComponent(zipName)
+        try? zip.write(to: url)
+    }
+
+    func upload(zipName: String, zip: Data, completion: @escaping (Result<String, Error>) -> Void) {
+        var request = URLRequest(url: ZeehoModelCatalog.uploadURL)
+        request.httpMethod = "PUT"
+        request.setValue(ZeehoModelCatalog.uploadToken, forHTTPHeaderField: "X-Token")
+        request.setValue("application/zip", forHTTPHeaderField: "Content-Type")
+        let query = zipName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? zipName
+        request.url = URL(string: ZeehoModelCatalog.uploadURL.absoluteString + "?name=" + query)
+        request.timeoutInterval = 60
+
+        let task = URLSession.shared.uploadTask(with: request, from: zip) { data, response, error in
+            if let error {
+                completion(.failure(error)); return
+            }
+            guard let http = response as? HTTPURLResponse else {
+                completion(.failure(NSError(domain: "CarWithin", code: -1,
+                                            userInfo: [NSLocalizedDescriptionKey: "没有服务器响应"])))
+                return
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                completion(.failure(NSError(domain: "CarWithin", code: http.statusCode,
+                                            userInfo: [NSLocalizedDescriptionKey: "服务器返回 \(http.statusCode)"])))
+                return
+            }
+            let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let id = Self.identifier(from: body)
+            completion(.success(id))
+        }
+        task.resume()
+    }
+
+    private static func identifier(from json: String) -> String {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = object["id"] as? String else {
+            return String(json.prefix(8))
+        }
+        return id
+    }
+
+    /// 启动或回到前台时调用：把保存过的诊断包按时间顺序补传。
+    func retryPending() {
+        queue.async { [weak self] in
+            guard let self, !self.uploading else { return }
+            guard let files = try? FileManager.default.contentsOfDirectory(at: self.pendingDir,
+                                                                           includingPropertiesForKeys: nil) else { return }
+            let zips = files.filter { $0.pathExtension == "zip" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            guard !zips.isEmpty else { return }
+            self.uploading = true
+            self.uploadNext(zips, index: 0)
+        }
+    }
+
+    private func uploadNext(_ files: [URL], index: Int) {
+        guard index < files.count else {
+            uploading = false
+            return
+        }
+        let url = files[index]
+        guard let data = try? Data(contentsOf: url) else {
+            try? FileManager.default.removeItem(at: url)
+            uploadNext(files, index: index + 1)
+            return
+        }
+        upload(zipName: url.lastPathComponent, zip: data) { [weak self] result in
+            guard let self else { return }
+            if case .success = result {
+                try? FileManager.default.removeItem(at: url)
+            }
+            self.uploadNext(files, index: index + 1)
+        }
+    }
+}
+
+// MARK: - 车型选择（系列 → 型号）
+
+final class ZeehoModelPickerController: UITableViewController {
+    var onPick: ((String) -> Void)?
+    var selected: String?
+
+    init(selected: String?) {
+        self.selected = selected
+        super.init(style: .insetGrouped)
+        title = CWL("选择车型")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: CWL("取消"), style: .plain,
+                                                           target: self, action: #selector(cancel))
+    }
+
+    @objc private func cancel() {
+        dismiss(animated: true)
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        ZeehoModelCatalog.series.count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        ZeehoModelCatalog.series[section].title
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        ZeehoModelCatalog.series[section].variants.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        let variant = ZeehoModelCatalog.series[indexPath.section].variants[indexPath.row]
+        cell.textLabel?.text = ZeehoModelCatalog.display(variant)
+        cell.accessoryType = variant == selected ? .checkmark : .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        let variant = ZeehoModelCatalog.series[indexPath.section].variants[indexPath.row]
+        onPick?(variant)
+        dismiss(animated: true)
+    }
+}
+

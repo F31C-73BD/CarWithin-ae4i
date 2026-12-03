@@ -3206,6 +3206,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoReconnectExhaustedLogged = false
         awaitingOutputConnection = false
         outputConnected = true
+        startVehicleStatusPolling()
         markCastConnected()
         refreshInlinePreview()
         refreshHomeHeaderAndButtons()
@@ -4253,6 +4254,92 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         wake.startBound(identifier: id, name: snap.boundBLEName)
     }
 
+    private var vehicleStatusTimer: Timer?
+
+    /// 车况角标：投屏期间每 60 秒用账号接口取电量/续航，画一条小状态条。
+    private func startVehicleStatusPolling() {
+        guard vehicleStatusTimer == nil else { return }
+        refreshVehicleStatus()
+        vehicleStatusTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.refreshVehicleStatus()
+        }
+        RunLoop.main.add(vehicleStatusTimer!, forMode: .common)
+    }
+
+    private func stopVehicleStatusPolling() {
+        vehicleStatusTimer?.invalidate()
+        vehicleStatusTimer = nil
+        receiver.setBMSOverlay(nil, configuration: ANTBMSCardConfiguration())
+    }
+
+    private func refreshVehicleStatus() {
+        guard running, outputMode.zeehoProfile != nil else { return }
+        let token = UserDefaults.standard.string(forKey: "zeehoManualAccessToken") ?? ""
+        let userId = UserDefaults.standard.string(forKey: "zeehoLoginUserId") ?? ""
+        let vin = UserDefaults.standard.string(forKey: "zeehoVehicleVin") ?? ""
+        guard !token.isEmpty, !vin.isEmpty else { return }
+        ZeehoNativeLoginAPI.detail(token: token, userId: userId, vin: vin) { [weak self] result in
+            guard let self, case .success(let data) = result else { return }
+            let soc = Self.firstNumber(data, keys: ["soc", "batterySoc", "electricQuantity", "batteryPercent", "powerPercent"])
+            let range = Self.firstNumber(data, keys: ["remainingMileage", "remainRange", "range", "endurance", "canRunMileage"])
+            let charging = Self.chargingFlag(data)
+            DispatchQueue.main.async {
+                self.updateVehicleOverlay(soc: soc, range: range, charging: charging)
+            }
+        }
+    }
+
+    private static func firstNumber(_ dictionary: [String: Any], keys: [String]) -> Double? {
+        for key in keys {
+            if let value = dictionary[key] as? NSNumber { return value.doubleValue }
+            if let value = dictionary[key] as? String, let number = Double(value) { return number }
+        }
+        for nestedKey in ["data", "vehicle", "vehicleInfo", "carInfo"] {
+            if let nested = dictionary[nestedKey] as? [String: Any],
+               let value = firstNumber(nested, keys: keys) { return value }
+        }
+        return nil
+    }
+
+    private static func chargingFlag(_ dictionary: [String: Any]) -> Bool {
+        for key in ["charging", "isCharging", "chargeStatus", "chargeState"] {
+            if let value = dictionary[key] as? Bool { return value }
+            if let value = dictionary[key] as? NSNumber { return value.intValue != 0 }
+            if let value = dictionary[key] as? String {
+                return value == "1" || value.lowercased().contains("charg")
+            }
+        }
+        return false
+    }
+
+    private func updateVehicleOverlay(soc: Double?, range: Double?, charging: Bool) {
+        guard soc != nil || range != nil else { return }
+        let size = CGSize(width: 620, height: 150)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            UIColor.black.withAlphaComponent(0.62).setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 30).fill()
+            let text = NSMutableAttributedString()
+            if let soc {
+                text.append(NSAttributedString(string: String(format: "%.0f%%", soc), attributes: [
+                    .font: UIFont.systemFont(ofSize: 64, weight: .bold),
+                    .foregroundColor: soc < 20 ? UIColor.systemOrange : UIColor.white]))
+            }
+            if let range {
+                if text.length > 0 { text.append(NSAttributedString(string: "   ")) }
+                text.append(NSAttributedString(string: String(format: "%.0f km", range), attributes: [
+                    .font: UIFont.systemFont(ofSize: 52, weight: .semibold), .foregroundColor: UIColor.white]))
+            }
+            if charging {
+                text.append(NSAttributedString(string: "  充电中", attributes: [
+                    .font: UIFont.systemFont(ofSize: 40, weight: .semibold), .foregroundColor: UIColor.systemGreen]))
+            }
+            text.draw(at: CGPoint(x: 28, y: 38))
+        }
+        receiver.setBMSOverlay(image.cgImage, configuration: ANTBMSCardConfiguration())
+        log("[车况] " + (soc.map { String(format: "电量 %.0f%%", $0) } ?? "")
+            + (range.map { String(format: " · 续航 %.0f km", $0) } ?? "") + (charging ? " · 充电中" : ""))
+    }
+
     private func beginAutoStartBackgroundTask() {
         guard autoStartBackgroundTask == .invalid else { return }
         autoStartBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "CarWithin.AutoStart") { [weak self] in
@@ -4589,6 +4676,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             autoReconnectExhaustedLogged = false
         }
         carPlayMissingShown = false
+        stopVehicleStatusPolling()
         // BLE 唤醒连接在投屏结束时释放，并把仪表蓝牙交还自动启动。
         if zeehoBleWake != nil {
             zeehoBleWake?.stop()
@@ -5964,6 +6052,55 @@ extension ReceiverViewController {
     }
 
     /// Select, edit or remove a saved Wi-Fi preset.
+    private func presentWiFiQRScanner() {
+        let scanner = WiFiQRScannerController()
+        let nav = UINavigationController(rootViewController: scanner)
+        scanner.onCode = { [weak self, weak scanner] code in
+            guard let self else { return }
+            scanner?.dismiss(animated: true)
+            guard let credentials = WiFiJoin.parse(code) else {
+                self.alert(CWL("二维码不认识"), CWL("没有从二维码里解析出 Wi-Fi 名称和密码。"))
+                return
+            }
+            WiFiPresetStore.upsert(ssid: credentials.ssid, channel: 36, isOpen: credentials.password.isEmpty)
+            WiFiPresetStore.select(credentials.ssid)
+            if !credentials.password.isEmpty {
+                try? WiFiCredentials.save(credentials.password, for: credentials.ssid)
+            }
+            self.ssidField.text = credentials.ssid
+            self.passwordField.text = credentials.password
+            self.log(CWL("扫码解析到仪表热点 {1}", [credentials.ssid]))
+            self.joinWiFi(credentials: credentials)
+        }
+        (settingsNavigation ?? self).present(nav, animated: true)
+    }
+
+    private func joinSelectedWiFiPreset() {
+        guard let preset = WiFiPresetStore.selected() else {
+            alert(CWL("还没有选择热点"), CWL("先添加或扫码一个 Wi-Fi 预设。"))
+            return
+        }
+        let password = (try? WiFiCredentials.password(for: preset.ssid)) ?? passwordField.text ?? ""
+        joinWiFi(credentials: WiFiJoin.Credentials(ssid: preset.ssid, password: password))
+    }
+
+    private func joinWiFi(credentials: WiFiJoin.Credentials) {
+        log(CWL("[WiFi] 正在加入 {1}…", [credentials.ssid]))
+        Task { @MainActor [weak self] in
+            let (ok, message) = await WiFiJoin.join(credentials)
+            guard let self else { return }
+            self.log("[WiFi] " + message)
+            if ok {
+                self.alert(CWL("已加入仪表热点"), message)
+            } else {
+                self.alert(CWL("一键加入失败"),
+                           message + "\n" + CWL("SSID：{1}\n密码：{2}\n可在系统「设置 → Wi-Fi」里手动加入。",
+                                                [credentials.ssid,
+                                                 credentials.password.isEmpty ? CWL("（无密码）") : credentials.password]))
+            }
+        }
+    }
+
     fileprivate func presetsPage() -> SettingsPageController {
         page(CWL("Wi-Fi 与网络")) { [unowned self] in
             let presets = WiFiPresetStore.presets()
@@ -5998,6 +6135,15 @@ extension ReceiverViewController {
             if editable {
                 sections.append(SettingsSection([.page(CWL("编辑当前预设"), icon: ("pencil", .systemBlue)) { [unowned self] in self.wifiPage() }]))
             }
+            let quick = SettingsSection(footer: CWL("扫仪表投屏页的二维码，或直接加入已选热点。一键加入失败时会显示 SSID/密码，可到系统 Wi-Fi 手动连接。"), [
+                .action(CWL("扫描仪表二维码"), icon: ("qrcode.viewfinder", .systemBlue)) { [unowned self] in
+                    self.presentWiFiQRScanner()
+                },
+                .action(CWL("一键加入当前热点"), icon: ("wifi", .systemGreen)) { [unowned self] in
+                    self.joinSelectedWiFiPreset()
+                }
+            ])
+            sections.insert(quick, at: 0)
             return sections
         }
     }
@@ -6779,6 +6925,7 @@ extension ReceiverViewController {
                     case .success(let session):
                         UserDefaults.standard.set(session.userId, forKey: "zeehoLoginUserId")
                         self.zeehoWakeStatus.text = CWL("登录成功，正在读取车辆…")
+                        UserDefaults.standard.set(session.token, forKey: "zeehoManualAccessToken")
                         self.loadZeehoVehicles(token: session.token, userId: session.userId)
                     case .failure(let error):
                         self.log(CWL("极核登录失败：") + error.localizedDescription)
@@ -6847,6 +6994,8 @@ extension ReceiverViewController {
         }
         let pick: (ZeehoNativeLoginAPI.Vehicle) -> Void = { [weak self] vehicle in
             guard let self else { return }
+            UserDefaults.standard.set(vehicle.vin, forKey: "zeehoVehicleVin")
+            UserDefaults.standard.set(vehicle.name, forKey: "zeehoVehicleName")
             self.zeehoWakeStatus.text = CWL("正在读取 {1} 的唤醒密钥…", [vehicle.name])
             ZeehoNativeLoginAPI.detail(token: session.token, userId: session.userId, vin: vehicle.vin) { result in
                 DispatchQueue.main.async {
@@ -9138,3 +9287,125 @@ private enum ZeehoNativeLoginAPI {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 }
+
+// MARK: - Wi-Fi 二维码 / 一键加入
+import AVFoundation
+import Foundation
+import NetworkExtension
+import UIKit
+
+/// 仪表热点：从投屏二维码里解析 SSID/密码，并尝试一键加入。
+/// 解析兼容标准 WIFI: 二维码和 Carbit/MotoPlay 链接（?ssid=…&pwd=…）。
+enum WiFiJoin {
+    struct Credentials: Equatable {
+        var ssid: String
+        var password: String
+    }
+
+    static func parse(_ raw: String) -> Credentials? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.uppercased().hasPrefix("WIFI:") {
+            var ssid = "", pwd = ""
+            for part in text.dropFirst(5).components(separatedBy: ";") {
+                if part.hasPrefix("S:") { ssid = String(part.dropFirst(2)) }
+                if part.hasPrefix("P:") { pwd = String(part.dropFirst(2)) }
+            }
+            return ssid.isEmpty ? nil : Credentials(ssid: ssid, password: pwd)
+        }
+        let query: String
+        if let q = URLComponents(string: text)?.percentEncodedQuery { query = q }
+        else if let i = text.firstIndex(of: "?") { query = String(text[text.index(after: i)...]) }
+        else { query = text }
+        var map: [String: String] = [:]
+        for pair in query.components(separatedBy: "&") {
+            let kv = pair.components(separatedBy: "=")
+            guard kv.count >= 2 else { continue }
+            let value = kv.dropFirst().joined(separator: "=")
+            map[kv[0].lowercased()] = value.removingPercentEncoding ?? value
+        }
+        let ssid = map["ssid"] ?? map["s"] ?? map["name"] ?? map["wifi"] ?? ""
+        let pwd = map["pwd"] ?? map["password"] ?? map["pass"] ?? map["p"] ?? ""
+        return ssid.isEmpty ? nil : Credentials(ssid: ssid, password: pwd)
+    }
+
+    static func currentSSID() async -> String? {
+        await withCheckedContinuation { continuation in
+            NEHotspotNetwork.fetchCurrent { continuation.resume(returning: $0?.ssid) }
+        }
+    }
+
+    /// 返回 (是否成功, 给用户看的说明)。没有 Hotspot entitlement 时返回失败+兜底文案。
+    static func join(_ credentials: Credentials) async -> (Bool, String) {
+        if let current = await currentSSID(), current == credentials.ssid {
+            return (true, CWL("已连接仪表热点 {1}", [credentials.ssid]))
+        }
+        let configuration = credentials.password.isEmpty
+            ? NEHotspotConfiguration(ssid: credentials.ssid)
+            : NEHotspotConfiguration(ssid: credentials.ssid, passphrase: credentials.password, isWEP: false)
+        configuration.joinOnce = false
+        let error: Error? = await withCheckedContinuation { continuation in
+            NEHotspotConfigurationManager.shared.apply(configuration) { continuation.resume(returning: $0) }
+        }
+        if let error = error as NSError?,
+           !(error.domain == NEHotspotConfigurationErrorDomain
+             && error.code == NEHotspotConfigurationError.alreadyAssociated.rawValue) {
+            return (false, CWL("一键加入失败：{1}（可到系统 Wi-Fi 里手动加入 {2}）",
+                               [error.localizedDescription, credentials.ssid]))
+        }
+        for _ in 0..<20 {
+            if let current = await currentSSID(), current == credentials.ssid { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        return (true, CWL("已连接仪表热点 {1}", [credentials.ssid]))
+    }
+}
+
+/// 扫仪表投屏页的二维码。
+final class WiFiQRScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    var onCode: ((String) -> Void)?
+    private let session = AVCaptureSession()
+    private var preview: AVCaptureVideoPreviewLayer?
+    private var handled = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = CWL("扫仪表二维码")
+        view.backgroundColor = .black
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: CWL("取消"), style: .plain, target: self, action: #selector(cancel))
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else { return }
+        session.addInput(input)
+        let output = AVCaptureMetadataOutput()
+        guard session.canAddOutput(output) else { return }
+        session.addOutput(output)
+        output.setMetadataObjectsDelegate(self, queue: .main)
+        output.metadataObjectTypes = [.qr]
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(layer)
+        preview = layer
+        DispatchQueue.global(qos: .userInitiated).async { [session] in session.startRunning() }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        preview?.frame = view.bounds
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        session.stopRunning()
+    }
+
+    @objc private func cancel() { dismiss(animated: true) }
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        guard !handled, let text = (objects.first as? AVMetadataMachineReadableCodeObject)?.stringValue else { return }
+        handled = true
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        onCode?(text)
+    }
+}
+

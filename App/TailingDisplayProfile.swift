@@ -186,11 +186,10 @@ enum TailingDisplayProfile: Equatable, Sendable {
             guard reported.width == 1280, (675...676).contains(reported.height) else { return nil }
             return InstrumentFrameSize(width: 1280, height: 676)
         case .zeehoAE5i:
-            // AE5i Pro 6.2 寸上报 1024×600；按上报尺寸原样编码。
+            // AE5i Pro 原厂可视区可能报 480/488；按 1024×600 满屏编码，避免上下黑边。
             guard (800...2048).contains(reported.width), (480...1080).contains(reported.height),
-                  reported.width >= reported.height, reported.width.isMultiple(of: 2),
-                  reported.height.isMultiple(of: 2) else { return nil }
-            return reported
+                  reported.width >= reported.height else { return nil }
+            return InstrumentFrameSize(width: 1024, height: 600)
         }
     }
 }

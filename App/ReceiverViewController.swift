@@ -9988,8 +9988,13 @@ enum SimpleZip {
     private static func dosStamp(_ date: Date) -> (UInt16, UInt16) {
         let comps = Calendar(identifier: .gregorian).dateComponents(in: .current, from: date)
         let year = max(1980, comps.year ?? 1980)
-        let time = UInt16((comps.hour ?? 0) << 11 | (comps.minute ?? 0) << 5 | (comps.second ?? 0) / 2)
-        let day = UInt16((year - 1980) << 9 | (comps.month ?? 1) << 5 | (comps.day ?? 1))
+        let hour = comps.hour ?? 0
+        let minute = comps.minute ?? 0
+        let second = comps.second ?? 0
+        let month = comps.month ?? 1
+        let dayValue = comps.day ?? 1
+        let time = UInt16((hour << 11) | (minute << 5) | (second / 2))
+        let day = UInt16(((year - 1980) << 9) | (month << 5) | dayValue)
         return (time, day)
     }
 

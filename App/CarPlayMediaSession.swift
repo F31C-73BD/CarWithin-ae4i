@@ -74,6 +74,9 @@ final class CarPlayMediaSession {
                 let listener = try MediaTCPListener(queue: queue, peerAddress: peerAddress); videoListener = listener
                 listener.onConnection = { [weak self] connection in
                     guard let self, self.video == nil else { connection.stop(); return }
+                    // 新视频连接必须清零统计，否则重连后会被误判“已有帧”而不再请求关键帧。
+                    self.videoPackets = 0
+                    self.videoBytes = 0
                     self.video = connection; self.onLog?(CWL("视频 TCP 通道已连接"))
                     connection.onBytes = { [weak self] bytes in
                         guard let self, let screen = self.screen else { return }
@@ -90,7 +93,7 @@ final class CarPlayMediaSession {
                     }
                     connection.onClose = { [weak self] in self?.video = nil; self?.onLog?(CWL("视频通道已关闭")) }
                     connection.start()
-                    self.recoverFirstVideoUnit(on: connection, attempt: 1)
+                    self.armFirstVideoRecovery()
                 }
                 replies.append(["type": 110, "dataPort": listener.port])
                 onLog?(CWL("视频监听器已在端口 {1} 就绪", [String(describing: listener.port)]))
@@ -111,6 +114,11 @@ final class CarPlayMediaSession {
             onLog?(CWL("事件/时钟同步监听器已就绪：{1}/{2}", [String(describing: listener.port), String(describing: timing!.port)]))
         }
         return try PropertyListSerialization.data(fromPropertyList: response, format: .binary, options: 0)
+    }
+
+    private func armFirstVideoRecovery() {
+        guard let video, videoPackets == 0 else { return }
+        recoverFirstVideoUnit(on: video, attempt: 1)
     }
 
     private func recoverFirstVideoUnit(on connection: MediaTCPConnection, attempt: Int) {
@@ -141,6 +149,8 @@ final class CarPlayMediaSession {
         connection.onClose = { [weak self] in self?.event = nil; self?.eventCipher = nil; self?.onLog?(CWL("事件通道已关闭")) }
         connection.start()
         flushNightMode()
+        // 事件通道后到：首帧恢复要补一次，否则只按视频连接时启动的那次会错过。
+        armFirstVideoRecovery()
     }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.

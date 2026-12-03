@@ -96,6 +96,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let pictureInPictureButton = UIButton(type: .system)
     private var zeehoBleWake: ZeehoBleWake?
     private let zeehoWakeStatus = UILabel()
+    private let telemetryStatus = UILabel()
+    private var telemetryProbe: ZeehoTelemetryProbe?
     private let zeehoWakeAutoStart: UISwitch = {
         let toggle = UISwitch(); toggle.isOn = false; return toggle
     }()
@@ -3881,7 +3883,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         lastInstrumentWiFiProbeAt = ProcessInfo.processInfo.systemUptime
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let started = ProcessInfo.processInfo.systemUptime
-            let ok = PxcAutoStartProbe.verify(localIP: local, targetIP: target)
+            let ok = PxcAutoStartProbe.verify(localIP: local, targetIP: target, phoneType: .iOS)
             let cost = ProcessInfo.processInfo.systemUptime - started
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -3922,7 +3924,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let started = ProcessInfo.processInfo.systemUptime
-            let ok = PxcAutoStartProbe.verify(localIP: local, targetIP: target)
+            // 上游 1.0.9：极核探测用 phoneType=iOS；失败再回落 Android 兼容旧固件。
+            var ok = PxcAutoStartProbe.verify(localIP: local, targetIP: target, phoneType: .iOS)
+            if !ok {
+                ok = PxcAutoStartProbe.verify(localIP: local, targetIP: target, phoneType: .android)
+            }
             let cost = ProcessInfo.processInfo.systemUptime - started
             DispatchQueue.main.async {
                 self.log(CWL("[PROBE] 10930 {1} → {2}（{3} ms）",
@@ -5692,6 +5698,7 @@ extension ReceiverViewController {
                 })
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("唤醒设置"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
+            connection.append(.page(CWL("极核遥测（实验）"), icon: ("waveform.path.ecg", .systemTeal)) { [unowned self] in self.zeehoTelemetryPage() })
             connection.append(.page(CWL("把件按键"), icon: ("dpad.fill", .systemPurple), detail: { CWL("上下/确认/返回/*") }) { ZeehoKeySettingsController() })
             connection.append(.page(CWL("屏幕启动诊断"), icon: ("waveform.path.ecg", .systemRed)) { [unowned self] in self.zeehoScreenProbePage() })
             if outputMode == .browser {
@@ -6052,6 +6059,40 @@ extension ReceiverViewController {
     }
 
     /// Select, edit or remove a saved Wi-Fi preset.
+    fileprivate func zeehoTelemetryPage() -> SettingsPageController {
+        page(CWL("极核遥测（实验）")) { [unowned self] in
+            self.telemetryStatus.font = .preferredFont(forTextStyle: .footnote)
+            self.telemetryStatus.textColor = .secondaryLabel
+            self.telemetryStatus.numberOfLines = 0
+            if self.telemetryStatus.text?.isEmpty != false {
+                self.telemetryStatus.text = CWL("扫描车上的 FFE0 遥测模块（I6328A）。原厂车通常没有，扫不到是正常的。")
+            }
+            return [SettingsSection(footer: CWL("只读：扫描 FFE0 服务，连上后订阅 FFE2，解析 CF 帧并写日志；不会写任何数据、不影响投屏。"), [
+                .action(CWL("扫描遥测模块"), icon: ("waveform.path.ecg", .systemTeal)) { [unowned self] in
+                    self.startTelemetryProbe()
+                },
+                .action(CWL("停止"), icon: ("stop.circle", .systemRed)) { [unowned self] in
+                    self.stopTelemetryProbe()
+                },
+                .note(self.telemetryStatus)
+            ])]
+        }
+    }
+
+    private func startTelemetryProbe() {
+        stopTelemetryProbe()
+        let probe = ZeehoTelemetryProbe()
+        telemetryProbe = probe
+        probe.onLog = { [weak self] message in self?.log(message) }
+        probe.onState = { [weak self] state in self?.telemetryStatus.text = state }
+        probe.start()
+    }
+
+    private func stopTelemetryProbe() {
+        telemetryProbe?.stop()
+        telemetryProbe = nil
+    }
+
     private func presentWiFiQRScanner() {
         let scanner = WiFiQRScannerController()
         let nav = UINavigationController(rootViewController: scanner)
@@ -9409,3 +9450,150 @@ final class WiFiQRScannerController: UIViewController, AVCaptureMetadataOutputOb
     }
 }
 
+
+// MARK: - 极核 FFE0 遥测探测（只读）
+
+/// 扫描极核 I6328A BLE-485 透传模块（FFE0/FFE1/FFE2），订阅 FFE2 并解析 CF 帧。
+/// 只读：不写 FFE1，不影响投屏。原厂车通常没有这个模块，扫不到是正常的。
+final class ZeehoTelemetryProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    static let serviceUUID = CBUUID(string: "FFE0")
+    static let writeUUID = CBUUID(string: "FFE1")
+    static let notifyUUID = CBUUID(string: "FFE2")
+
+    var onLog: ((String) -> Void)?
+    var onState: ((String) -> Void)?
+
+    private var central: CBCentralManager!
+    private var peripheral: CBPeripheral?
+    private var buffer = Data()
+    private var frames = 0
+    private var finished = false
+    private var timeout: DispatchWorkItem?
+
+    override init() {
+        super.init()
+        central = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    func start() {
+        finished = false
+        frames = 0
+        buffer.removeAll()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.finished, self.peripheral == nil else { return }
+            self.finished = true
+            self.central.stopScan()
+            self.onState?(CWL("12 秒内没有扫到 FFE0 遥测模块（原厂车通常没有）"))
+        }
+        timeout = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: item)
+        if central.state == .poweredOn { scan() }
+    }
+
+    func stop() {
+        finished = true
+        timeout?.cancel(); timeout = nil
+        central?.stopScan()
+        if let peripheral { central?.cancelPeripheralConnection(peripheral) }
+        peripheral = nil
+        onState?(CWL("已停止"))
+    }
+
+    private func scan() {
+        central.stopScan()
+        onLog?(CWL("[FFE0] 扫描遥测模块…"))
+        onState?(CWL("正在扫描 FFE0…"))
+        central.scanForPeripherals(withServices: [Self.serviceUUID],
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        switch central.state {
+        case .poweredOn:
+            if !finished, timeout != nil { scan() }
+        case .poweredOff:
+            onState?(CWL("蓝牙未打开"))
+        case .unauthorized:
+            onState?(CWL("蓝牙权限被拒绝"))
+        default:
+            break
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard self.peripheral == nil else { return }
+        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "未命名"
+        onLog?(CWL("[FFE0] 找到 {1}（{2} dBm），连接中…", [name, String(RSSI.intValue)]))
+        onState?(CWL("找到 ") + name + CWL("，连接中…"))
+        central.stopScan()
+        timeout?.cancel(); timeout = nil
+        self.peripheral = peripheral
+        peripheral.delegate = self
+        central.connect(peripheral, options: nil)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        onLog?(CWL("[FFE0] 已连接，发现服务…"))
+        peripheral.discoverServices([Self.serviceUUID])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        onState?(CWL("连接失败：") + (error?.localizedDescription ?? CWL("未知")))
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        if !finished { onState?(CWL("遥测模块已断开")) }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard error == nil,
+              let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+            onState?(CWL("没有 FFE0 服务"))
+            return
+        }
+        peripheral.discoverCharacteristics([Self.writeUUID, Self.notifyUUID], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard error == nil,
+              let notify = service.characteristics?.first(where: { $0.uuid == Self.notifyUUID }) else {
+            onState?(CWL("没有 FFE2 通知特征"))
+            return
+        }
+        peripheral.setNotifyValue(true, for: notify)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil, characteristic.isNotifying else {
+            onState?(CWL("订阅通知失败"))
+            return
+        }
+        onState?(CWL("已订阅 FFE2，等待 CF 帧…"))
+        onLog?(CWL("[FFE0] 通知已开启"))
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil, let value = characteristic.value, !value.isEmpty else { return }
+        buffer.append(value)
+        let bytes = [UInt8](buffer)
+        var i = 0
+        while i + 7 <= bytes.count {
+            guard bytes[i] == 0x43, bytes[i + 1] == 0x46 else { i += 1; continue }
+            let length = Int(bytes[i + 3])
+            let total = 7 + length
+            guard i + total <= bytes.count else { break }
+            guard bytes[i + total - 2] == 0x45, bytes[i + total - 1] == 0x44 else { i += 1; continue }
+            frames += 1
+            let addr = bytes[i + 2]
+            if frames <= 10 || frames % 50 == 0 {
+                let payload = bytes[i..<min(i + 48, i + total)].map { String(format: "%02x", $0) }.joined(separator: " ")
+                onLog?(CWL("[FFE0] #{1} addr=0x{2} len={3} {4}",
+                            [String(frames), String(format: "%02X", addr), String(length), payload]))
+            }
+            i += total
+        }
+        buffer = Data(bytes[min(i, bytes.count)...])
+        if buffer.count > 4096 { buffer.removeAll(keepingCapacity: true) }
+    }
+}

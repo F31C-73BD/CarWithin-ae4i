@@ -904,7 +904,7 @@ final class VehicleAutoStartSettingsController: UITableViewController {
         switch section {
         case 0:
             let base = CWL("只负责扫描与绑定。自动重连、启动 App 自动投屏、蓝牙唤醒 App 在「唤醒设置」页。")
-            if let hint = expectedNameHint, let bound = snapshot.boundBLEName, !hint.isEmpty,
+            if let hint = VehicleAutoStartManager.shared.expectedNameHint, let bound = snapshot.boundBLEName, !hint.isEmpty,
                !bound.contains(hint) {
                 return base + "\n⚠️ 绑定的「" + bound + "」与当前仪表名称不匹配，可能选错了设备。"
             }

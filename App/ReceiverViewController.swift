@@ -2854,7 +2854,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // 不再用 SSID 名称做放行条件：iOS 部分系统/权限下 currentWiFiName 不可靠。
             // 有 IP 也不代表是仪表网络：再用 10930 探测验真，避免在别的 Wi-Fi 上白启 CarPlay。
             if localOK, elapsed >= 1.0, !self.castPreflightProbeRunning {
-                self.castPreflightProbeRunning = true
                 timer.invalidate()
                 self.castPreflightTimer = nil
                 self.log(CWL("已拿到 Wi-Fi 地址，探测 10930 验真仪表网络…"))

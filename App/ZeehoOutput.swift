@@ -26,7 +26,7 @@ final class ZeehoOutput {
                frameRate: ZeehoFrameRate = .fps25,
                bitrateOverride: Int? = nil, encodeProfile: ZeehoEncodeProfile = .baseline,
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
-               testPattern: Bool = false, testLabel: String? = nil, intro: Bool = false,
+               testPattern: Bool = false, testLabel: String? = nil, intro: Bool = false, introStatic: Bool = false,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, onStats: ((Double, Int) -> Void)? = nil,
                onFrameSent: (() -> Void)? = nil,
@@ -47,7 +47,7 @@ final class ZeehoOutput {
                            sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
-                           testPattern: testPattern, testLabel: testLabel, intro: intro,
+                           testPattern: testPattern, testLabel: testLabel, intro: intro, introStatic: introStatic,
                            onState: onState, onLog: onLog, onStats: onStats,
                            onFrameSent: onFrameSent, onKeyEvent: onKeyEvent,
                            onBlackFrames: onBlackFrames, onCarPlayMissing: onCarPlayMissing,
@@ -129,6 +129,8 @@ final class ZeehoOutput {
         private let testLabel: String?
         /// 启动开场动画/说明图：先推 boot.mp4 和说明画布，CarPlay 就绪后在同一会话切过去。
         private let intro: Bool
+        private let introStatic: Bool
+        private var wasIntroActive = false
         private var introSource: ZeehoIntroSource?
         private var introStartedAt = ProcessInfo.processInfo.systemUptime
         /// 本次会话已经播过开场动画：断开重连后不再重播。
@@ -173,7 +175,7 @@ final class ZeehoOutput {
              videoMode: ZeehoVideoMode, sourceSize: InstrumentFrameSize, bitrate: Int,
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
              phone: TailingPhoneInfo, testPattern: Bool = false,
-             testLabel: String? = nil, intro: Bool = false,
+             testLabel: String? = nil, intro: Bool = false, introStatic: Bool = false,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              onStats: ((Double, Int) -> Void)?, onFrameSent: (() -> Void)?,
              onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
@@ -195,6 +197,7 @@ final class ZeehoOutput {
             self.testPattern = testPattern
             self.testLabel = testLabel
             self.intro = intro
+            self.introStatic = introStatic
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.displayProfile = profile
@@ -252,9 +255,9 @@ final class ZeehoOutput {
                         if intro && !testPattern && !introAttempted {
                             introAttempted = true
                             introStartedAt = ProcessInfo.processInfo.systemUptime
-                        queue.sync { introSource = ZeehoIntroSource(size: size) }
+                        queue.sync { introSource = ZeehoIntroSource(size: size, staticOnly: introStatic) }
                         introSource?.startAudio()
-                        report("仪表已连接 · \(size)，播放开场动画…")
+                        report(introStatic ? "仪表已连接 · \(size)，显示等待提示…" : "仪表已连接 · \(size)，播放开场动画…")
                     } else {
                         report("仪表已连接 · \(size)，等待 CarPlay 画面…")
                     }
@@ -290,6 +293,20 @@ final class ZeehoOutput {
                                         return !source.canUseCarPlay(hasCarPlay: true, elapsed: elapsed)
                                     } ?? false
                                     return (carPlayReady, introActive)
+                                }
+                                if wasIntroActive && !state.1 {
+                                    wasIntroActive = false
+                                    queue.sync {
+                                        introSource?.stopAudio()
+                                        introSource = nil
+                                        encoder?.invalidate()
+                                        encoder = nil
+                                    }
+                                    first = true
+                                    requestKeyframe()
+                                    onLog(CWL("开场动画结束，切换到 CarPlay 画面并重建编码器"))
+                                } else if state.1 {
+                                    wasIntroActive = true
                                 }
                                 if !state.0 {
                                     if elapsed > 10, !carPlayMissingLogged {
@@ -804,13 +821,24 @@ final class ZeehoIntroSource {
     private let reader: AVAssetReader?
     private let output: AVAssetReaderTrackOutput?
     private let url: URL
+    private let staticOnly: Bool
     private var audioPlayer: AVAudioPlayer?
     private var current: CVPixelBuffer?
     private var currentPTS: Double = -1
     private var ended = false
     private let instruction: CVPixelBuffer?
 
-    init?(size: InstrumentFrameSize) {
+    init?(size: InstrumentFrameSize, staticOnly: Bool = false) {
+        self.size = size
+        self.staticOnly = staticOnly
+        self.instruction = Self.makeInstruction(size: size)
+        if staticOnly {
+            self.duration = 0
+            self.reader = nil
+            self.output = nil
+            self.url = URL(fileURLWithPath: "/dev/null")
+            return
+        }
         guard let data = NSDataAsset(name: "ZeehoBoot")?.data else { return nil }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("carwithin-zeeho-boot-\(UUID().uuidString).mp4")
@@ -828,11 +856,9 @@ final class ZeehoIntroSource {
         guard let reader, reader.canAdd(output) else { return nil }
         do { try reader.add(output) } catch { return nil }
         reader.startReading()
-        self.size = size
         self.duration = CMTimeGetSeconds(asset.duration)
         self.reader = reader
         self.output = output
-        self.instruction = Self.makeInstruction(size: size)
     }
 
     deinit {
@@ -842,6 +868,7 @@ final class ZeehoIntroSource {
 
     /// 开场动画的声音：8 秒 AAC 音轨，走手机/当前音频路由；结束或切 CarPlay 时停止。
     func startAudio() {
+        guard !staticOnly else { return }
         stopAudio()
         OpeningAnimationSettings.markStarted()
         do {
@@ -864,12 +891,15 @@ final class ZeehoIntroSource {
         audioPlayer = nil
     }
 
-    /// 动画 + 至少 2 秒说明图之后，且 CarPlay 已有帧，才允许切走。
+    /// 静态等待页：CarPlay 一有帧就切；动画页：至少显示 2 秒，避免切过去就冻住。
     func canUseCarPlay(hasCarPlay: Bool, elapsed: Double) -> Bool {
-        hasCarPlay && elapsed >= duration + 2.0
+        guard hasCarPlay else { return false }
+        if staticOnly { return true }
+        return elapsed >= 2.0
     }
 
     func frame(elapsed: Double) -> CVPixelBuffer? {
+        if staticOnly { return instruction }
         guard elapsed < duration else { return instruction }
         advance(to: elapsed)
         return current ?? instruction

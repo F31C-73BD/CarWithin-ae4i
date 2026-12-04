@@ -30,6 +30,13 @@ jobs:
           xcode-select -p
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Regression tests (CastFlowState)
+        run: |
+          set -o pipefail
+          swiftc Sources/TDSCarKitCore/CastFlowState.swift Tools/CastFlowStateCheck.swift \
+            -o "$RUNNER_TEMP/castflowcheck"
+          "$RUNNER_TEMP/castflowcheck"
+
       - name: Fetch accessory identity from the public 1.0.4 release
         run: |
           set -euo pipefail

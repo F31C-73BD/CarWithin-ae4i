@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 import Network
 import CoreGraphics
 
@@ -152,7 +152,7 @@ final class NativeReceiver {
                     self.zeeho62.start(localAddress: configuration.address,
                         targetAddress: configuration.zeehoAutomaticAddress ? "" : target, phone: legacyPhone,
                         testPattern: configuration.zeehoTestPattern, testLabel: configuration.zeehoTestLabel,
-                        intro: configuration.zeehoIntro,
+                        intro: configuration.zeehoIntro, introStatic: configuration.zeehoIntroStatic,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
                         onFrameSent: testFrame,
@@ -166,7 +166,7 @@ final class NativeReceiver {
                         videoMode: configuration.zeehoVideoMode,
                         sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
                         testPattern: configuration.zeehoTestPattern, testLabel: configuration.zeehoTestLabel,
-                        intro: configuration.zeehoIntro, phone: phone,
+                        intro: configuration.zeehoIntro, introStatic: configuration.zeehoIntroStatic, phone: phone,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
                         onStats: { [weak self] fps, bps in

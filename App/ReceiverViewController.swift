@@ -111,6 +111,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStartOnLaunchSwitch = UISwitch()
     private let bluetoothWakeSwitch = UISwitch()
     private var currentWiFiName: String?
+    /// SSID 看起来是仪表网络（ZEEHO-xxxx 或已选预设）：即使暂时没 IPv4，也不该显示“未连接”。
+    private var wifiSSIDLooksInstrument: Bool {
+        let candidates = [currentWiFiName, WiFiPresetStore.selected()?.ssid]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for ssid in candidates {
+            if ssid.uppercased().hasPrefix("ZEEHO") { return true }
+            if let selected = WiFiPresetStore.selected()?.ssid,
+               selected.caseInsensitiveCompare(ssid) == .orderedSame { return true }
+        }
+        return false
+    }
     private var instrumentWiFiProbeOK = false
     private var instrumentWiFiProbeSettled = false
     private var lastProbeOK: Bool?
@@ -1844,7 +1856,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         didFirstAutoStart = true
         guard showsUnifiedHome, outputMode.zeehoProfile != nil else { return }
         guard AutoStartPolicy.shared.autoStartOnLaunchEnabled, !running, !waitingForNetwork else { return }
-        let wifiOK = ReceiverConfiguration.wifiIPv4Address() != nil
+        let wifiOK = ReceiverConfiguration.wifiIPv4Address() != nil || wifiSSIDLooksInstrument
         let snapshot = VehicleAutoStartManager.shared.snapshot
         let bleOK = snapshot.bleConnected || snapshot.classicConnected
         guard wifiOK else {
@@ -2180,6 +2192,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 wifiColor = .systemOrange
             } else if localIP != nil {
                 wifiStateText = CWL("已连接（验真中）")
+                wifiColor = .systemOrange
+            } else if wifiSSIDLooksInstrument {
+                wifiStateText = CWL("已连接 · 无 IP")
                 wifiColor = .systemOrange
             } else {
                 wifiStateText = CWL("未连接")
@@ -2870,7 +2885,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.log(CWL("已拿到 Wi-Fi 地址，探测 10930 验真仪表网络…"))
                 self.castPreflightProbeTries = 0
                 self.runPreflightProbe()
-            } else if !localOK, elapsed >= 1.2 {
+            } else if !localOK, elapsed >= (self.wifiSSIDLooksInstrument ? 8.0 : 1.2) {
                 timer.invalidate()
                 self.castPreflightTimer = nil
                 self.castPreflightInFlight = false
@@ -4440,7 +4455,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if outputMode.zeehoProfile != nil {
-            let wifiOK = ReceiverConfiguration.wifiIPv4Address() != nil
+            let wifiOK = ReceiverConfiguration.wifiIPv4Address() != nil || wifiSSIDLooksInstrument
             let snapshot = VehicleAutoStartManager.shared.snapshot
             let bluetoothOK = snapshot.boundBLEUUID != nil || snapshot.boundClassicUID != nil
             let bluetoothConnected = snapshot.bleConnected || snapshot.classicConnected
@@ -4562,8 +4577,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             configureDisplay(&config)
             config.zeehoTestPattern = testPatternMode
             config.zeehoIntro = !testPatternMode && !testingCasting
-                && !OpeningAnimationSettings.failedThisLaunch
-                && (OpeningAnimationSettings.everyStart || !OpeningAnimationSettings.hasStartedThisLaunch)
+                && (OpeningAnimationSettings.shouldAnimate || OpeningAnimationSettings.showsWaitingPage)
+            config.zeehoIntroStatic = !testPatternMode && !testingCasting
+                && OpeningAnimationSettings.showsWaitingPage
             if testPatternMode, let index = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(index) {
                 let combo = ZeehoAdaptiveCombo.allCases[index]
                 if zeehoTestPhase == .identifying {
@@ -5772,17 +5788,8 @@ extension ReceiverViewController {
     }
 
     private func showVersionHistory() {
-        let history = ReleaseHistoryView(installed: installedAppVersion, canDownload: { [weak self] in
-            self?.running == false && UIApplication.shared.applicationState == .active
-        })
-        let controller = UIHostingController(rootView: NavigationStack {
-            history.toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(CWL("完成")) { [weak self] in self?.updateSheet?.dismiss(animated: true) }
-                }
-            }
-        })
-        presentReleaseController(controller, automatic: false)
+        let controller = VersionHistoryViewController()
+        (settingsNavigation ?? self).present(UINavigationController(rootViewController: controller), animated: true)
     }
 
     private func showVersionDetails(_ release: AppRelease, automatic: Bool) {
@@ -7366,7 +7373,7 @@ extension ReceiverViewController {
     private func openingAnimationSection() -> SettingsSection {
         SettingsSection([
             .page(CWL("开场动画"), icon: ("film.fill", .systemPink),
-                  detail: { OpeningAnimationSettings.everyStart ? CWL("开启（每次都播）") : CWL("关闭（仅 App 首次）") }) {
+                  detail: { OpeningAnimationSettings.mode.title }) {
                 OpeningAnimationSettingsController()
             }
         ])
@@ -7893,7 +7900,8 @@ extension ReceiverViewController {
         let content = head
             + "\n===== 诊断日志 =====\n" + Self.condensedLog(lines).joined(separator: "\n")
             + "\n\n===== 最近一次协议抓包 =====\n" + traceText
-        return (content, traceText)
+        // 整份文本都脱敏：界面日志里也可能带 FTP 账号、token。
+        return (Self.redactedDiagnosticText(content), Self.redactedDiagnosticText(traceText))
     }
 
     /// 连续相同的日志合并为一条，避免刷屏和体积膨胀。
@@ -8082,11 +8090,22 @@ extension ReceiverViewController {
     }
 
     private static func redactedDiagnosticText(_ text: String) -> String {
-        let pattern = "\"pwd\"\\s*:\\s*\"[^\"]*\""
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return expression.stringByReplacingMatches(in: text, range: range,
-                                                   withTemplate: "\"pwd\":\"***\"")
+        // 覆盖 FTP 账号、密码、token、key 等常见字段。
+        let patterns: [(String, String)] = [
+            ("\"pwd\"\\s*:\\s*\"[^\"]*\"", "\"pwd\":\"***\""),
+            ("\"userName\"\\s*:\\s*\"[^\"]*\"", "\"userName\":\"***\""),
+            ("\"username\"\\s*:\\s*\"[^\"]*\"", "\"username\":\"***\""),
+            ("\"token\"\\s*:\\s*\"[^\"]*\"", "\"token\":\"***\""),
+            ("\"key\"\\s*:\\s*\"[^\"]*\"", "\"key\":\"***\""),
+            ("\"encryptValue\"\\s*:\\s*\"[^\"]*\"", "\"encryptValue\":\"***\"")
+        ]
+        var result = text
+        for (pattern, replacement) in patterns {
+            guard let expression = try? NSRegularExpression(pattern: pattern) else { continue }
+            let range = NSRange(result.startIndex..., in: result)
+            result = expression.stringByReplacingMatches(in: result, range: range, withTemplate: replacement)
+        }
+        return result
     }
 
     fileprivate func logPage() -> SettingsPageController {        let controller = page(CWL("日志")) { [unowned self] in
@@ -10626,5 +10645,85 @@ enum CarWithinUpdateService {
         }
         let notes = object["notes"] as? String ?? ""
         return CarWithinRelease(version: version, build: build, notes: notes, ipa: ipa)
+    }
+}
+
+// MARK: - 自有版本记录
+
+struct CarWithinHistoryEntry {
+    let version: String
+    let date: String
+    let notes: String
+}
+
+final class VersionHistoryViewController: UITableViewController {
+    private var entries: [CarWithinHistoryEntry] = []
+    private let spinner = UIActivityIndicatorView(style: .medium)
+
+    init() {
+        super.init(style: .insetGrouped)
+        title = CWL("版本记录")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("完成"), style: .done,
+                                                            target: self, action: #selector(close))
+        spinner.startAnimating()
+        tableView.backgroundView = spinner
+        load()
+    }
+
+    @objc private func close() { dismiss(animated: true) }
+
+    private func load() {
+        guard let url = URL(string: "http://106.13.205.116:8787/history.json") else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            var parsed: [CarWithinHistoryEntry] = []
+            if let data,
+               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                parsed = list.compactMap { item in
+                    guard let version = item["version"] as? String else { return nil }
+                    let date = item["date"] as? String ?? ""
+                    let notes = item["notes"] as? String ?? ""
+                    return CarWithinHistoryEntry(version: version, date: date, notes: notes)
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.entries = parsed
+                self.tableView.backgroundView = parsed.isEmpty ? self.makeEmptyLabel() : nil
+                self.tableView.reloadData()
+            }
+        }.resume()
+    }
+
+    private func makeEmptyLabel() -> UILabel {
+        let label = UILabel()
+        label.text = CWL("暂时拿不到版本记录，请检查网络")
+        label.textColor = .secondaryLabel
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        return label
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 1 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { entries.count }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let entry = entries[indexPath.row]
+        cell.textLabel?.text = entry.version + (entry.date.isEmpty ? "" : " · " + entry.date)
+        cell.detailTextLabel?.text = entry.notes
+        cell.detailTextLabel?.numberOfLines = 0
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.selectionStyle = .none
+        return cell
     }
 }

@@ -383,18 +383,67 @@ final class ZeehoKeyTranslator: @unchecked Sendable {
     }
 }
 
-/// 开场动画开关：
-/// - everyStart = true：每次点启动 CarPlay 都播；
-/// - everyStart = false：每次重开 App 后只播第一次，同一次运行后续启动不播。
+/// 开场动画三态：
+/// - every：每次启动投屏都播；
+/// - never：不播动画，只显示静态等待提示页；
+/// - once：每次重开 App 后只播第一次（默认）。
+enum OpeningAnimationMode: String, CaseIterable {
+    case every
+    case never
+    case once
+
+    var title: String {
+        switch self {
+        case .every: return CWL("开启")
+        case .never: return CWL("关闭")
+        case .once: return CWL("仅首次")
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .every: return CWL("每次点「启动本机 CarPlay」都播放动画和声音")
+        case .never: return CWL("不播动画，只显示「正在连接 CarPlay」等待页")
+        case .once: return CWL("每次重开 App 后，第一次投屏播放；后续启动不播")
+        }
+    }
+}
+
 enum OpeningAnimationSettings {
-    private static let key = "zeehoOpeningAnimationEveryStart"
+    private static let key = "zeehoOpeningAnimationMode"
+    private static let legacyKey = "zeehoOpeningAnimationEveryStart"
     private(set) static var hasStartedThisLaunch = false
-    /// 本次运行里开场动画编码失败过：后续启动直接跳过，避免再触发 -12905 拖慢出画。
+    /// 本次运行里开场动画编码失败过：后续启动直接跳过动画，改走静态等待页。
     private(set) static var failedThisLaunch = false
 
-    static var everyStart: Bool {
-        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: key) }
+    static var mode: OpeningAnimationMode {
+        get {
+            if let raw = UserDefaults.standard.string(forKey: key),
+               let value = OpeningAnimationMode(rawValue: raw) {
+                return value
+            }
+            // 迁移旧设置：旧「开启」= every，旧「关闭」实际是仅首次 = once。
+            if let old = UserDefaults.standard.object(forKey: legacyKey) as? Bool {
+                return old ? .every : .once
+            }
+            return .once
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+
+    /// 本次启动是否播动画。
+    static var shouldAnimate: Bool {
+        guard !failedThisLaunch else { return false }
+        switch mode {
+        case .every: return true
+        case .never: return false
+        case .once: return !hasStartedThisLaunch
+        }
+    }
+
+    /// 本次启动是否显示静态等待页（关闭动画或动画失败时）。
+    static var showsWaitingPage: Bool {
+        mode == .never || failedThisLaunch
     }
 
     static func markStarted() {
@@ -406,22 +455,9 @@ enum OpeningAnimationSettings {
     }
 }
 
-/// 开场动画菜单：开启/关闭，各自带说明。
+/// 开场动画菜单：开启 / 关闭 / 仅首次。
 final class OpeningAnimationSettingsController: UITableViewController {
-    private struct Option {
-        let title: String
-        let detail: String
-        let everyStart: Bool
-    }
-
-    private let options = [
-        Option(title: CWL("开启"),
-               detail: CWL("每次点「启动本机 CarPlay」都播放动画和声音"),
-               everyStart: true),
-        Option(title: CWL("关闭"),
-               detail: CWL("每次重开 App 后，第一次启动投屏播放；同一次运行里后续启动不播"),
-               everyStart: false)
-    ]
+    private let options = OpeningAnimationMode.allCases
 
     init() { super.init(style: .insetGrouped) }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -437,7 +473,7 @@ final class OpeningAnimationSettingsController: UITableViewController {
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { options.count }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        CWL("动画在仪表上播放 8 秒，声音从 iPhone / 当前音频路由输出；投屏自适应等待时间由它覆盖。")
+        CWL("动画在仪表上播放，声音从 iPhone / 当前音频路由输出；CarPlay 首帧就绪后会尽快切过去。")
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -448,13 +484,13 @@ final class OpeningAnimationSettingsController: UITableViewController {
         cell.detailTextLabel?.text = option.detail
         cell.detailTextLabel?.numberOfLines = 0
         cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.accessoryType = OpeningAnimationSettings.everyStart == option.everyStart ? .checkmark : .none
+        cell.accessoryType = OpeningAnimationSettings.mode == option ? .checkmark : .none
         return cell
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        OpeningAnimationSettings.everyStart = options[indexPath.row].everyStart
+        OpeningAnimationSettings.mode = options[indexPath.row]
         tableView.reloadData()
     }
 }

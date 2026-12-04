@@ -364,8 +364,11 @@ final class TailingConnection: @unchecked Sendable {
                 log("极核切回前台 0x10490")
                 onKeyEvent?(.switchFront)
                 break
-            case 0x103b0 where isZeeho, 0x103a0 where isZeeho,
-                 0x10470 where isZeeho, 0x104a0 where isZeeho:
+            case 0x103a0 where isZeeho:
+                // 内容是 FTP 账号密码，事件日志不落原文，只记收到。
+                log(CWL("收到 FTP 配置通知 0x103a0（内容已隐藏）"))
+                break
+            case 0x103b0 where isZeeho, 0x10470 where isZeeho, 0x104a0 where isZeeho:
                 // AE6 等新表会发这些通知（如 0x10350 {"code":..,"type":..}）：记日志 + 空 ack，不中断会话。
                 logInput(String(format: "会话控制 0x%08x", request.command), request.payload)
                 break

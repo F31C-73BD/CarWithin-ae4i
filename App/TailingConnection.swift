@@ -311,6 +311,12 @@ final class TailingConnection: @unchecked Sendable {
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\t", with: " ")
         let extra = (text?.isEmpty == false) ? " | \(text!)" : ""
+        StructuredEventLog.shared.record("pxc.rx", [
+            "name": name,
+            "bytes": payload.count,
+            "hex": String(head.prefix(160)),
+            "text": String((text ?? "").prefix(200))
+        ])
         log("[输入诊断] \(name) \(payload.count) 字节: \(head)\(payload.count > limit ? " …" : "")\(extra)")
     }
 
@@ -382,6 +388,12 @@ final class TailingConnection: @unchecked Sendable {
                 continue
             case 0x10020 where isZeeho:
                 logInput(CWL("会话能力 0x00010020"), request.payload)
+                if let object = try? TailingProtocol.object(request.payload) {
+                    StructuredEventLog.shared.record("pxc.capability", [
+                        "keys": object.keys.sorted().joined(separator: ","),
+                        "bytes": request.payload.count
+                    ])
+                }
                 if UserDefaults.standard.bool(forKey: "zeehoExpAckMedia") {
                     try replyControl(socket, request, payload: Data())
                     log(CWL("[EXP] 已显式 ACK 0x10021"))

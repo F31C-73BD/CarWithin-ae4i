@@ -3070,6 +3070,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func markCastFailed(_ message: String) {
         guard running else { return }
+        StructuredEventLog.shared.exportIncident(message)
         // 已经排好自动重连时，忽略迟到的重复失败通知，避免把重连任务自己取消掉。
         guard castAutoRetryTask == nil else { return }
         switch castPhase {
@@ -8063,10 +8064,19 @@ extension ReceiverViewController {
         let metaData = (try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted])) ?? Data()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let summary = """
+            CarWithin \(version)（\(build)）
+            用户车型：\(ZeehoModelCatalog.display(model))
+            问题：\(issue)
+            仪表上报：\(meterSizeText ?? "-")
+            输出尺寸：\(zeehoSourcePreset?.description ?? "-")
+            最后错误：\(lastError)
+            """
             let zip = SimpleZip.archive(entries: [
                 ("diagnostic.txt", Data(payload.text.utf8)),
                 ("trace.txt", Data(payload.trace.utf8)),
                 ("events.jsonl", StructuredEventLog.shared.snapshotData()),
+                ("summary.txt", Data(summary.utf8)),
                 ("meta.json", metaData)
             ])
 
@@ -10783,6 +10793,16 @@ final class StructuredEventLog {
             flushLocked()
             return Data((events.joined(separator: "\n") + "\n").utf8)
         }
+    }
+
+    /// 失败时把最近事件另存一份，便于事后定位。
+    func exportIncident(_ reason: String) {
+        record("incident", ["reason": reason])
+        let data = snapshotData()
+        let directory = fileURL.deletingLastPathComponent()
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let url = directory.appendingPathComponent("incident-\(stamp).jsonl")
+        try? data.write(to: url, options: .atomic)
     }
 
     private func flushLocked() {

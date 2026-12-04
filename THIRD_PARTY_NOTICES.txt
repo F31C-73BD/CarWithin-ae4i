@@ -1,4 +1,4 @@
-MFiSAP.swift and Pairing.swift adapt the accessory authentication message layout and cryptographic
+﻿MFiSAP.swift and Pairing.swift adapt the accessory authentication message layout and cryptographic
 construction from PlayPort's MfiSapAuthSetup.kt, PairVerify.kt and ControlCipher.kt, originating in DiPlay/xcertplay:
 https://github.com/youcci/playport
 https://github.com/shihabal3amri/DiPlay

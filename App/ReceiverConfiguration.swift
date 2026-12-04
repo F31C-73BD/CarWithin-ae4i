@@ -127,6 +127,21 @@ struct ReceiverConfiguration {
         localIPv4Addresses(interface: "en0").first
     }
 
+    /// 目标 IP 必须是当前网段内的单播地址，且不能是本机自己。
+    static func isValidInstrumentTarget(_ target: String, local: String) -> Bool {
+        let targetParts = target.split(separator: ".", omittingEmptySubsequences: false)
+        let localParts = local.split(separator: ".", omittingEmptySubsequences: false)
+        guard targetParts.count == 4, localParts.count == 4,
+              let last = Int(targetParts[3]), last > 0, last < 255,
+              let third = Int(targetParts[2]), third >= 0, third < 255,
+              let second = Int(targetParts[1]), second >= 0, second < 255,
+              let first = Int(targetParts[0]), first > 0, first < 255 else { return false }
+        guard target != local else { return false }
+        return targetParts[0] == localParts[0]
+            && targetParts[1] == localParts[1]
+            && targetParts[2] == localParts[2]
+    }
+
     static func localIPv4Addresses(interface: String? = nil) -> [String] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0 else { return [] }

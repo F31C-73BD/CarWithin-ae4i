@@ -566,6 +566,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func noteCastFlow(_ transition: CastTransition?) {
         guard let transition else { return }
+        StructuredEventLog.shared.record("state.transition",
+                                         ["from": transition.from.rawValue,
+                                          "to": transition.to.rawValue,
+                                          "reason": transition.reason])
         log("[STATE] \(transition.from.rawValue) → \(transition.to.rawValue)：\(transition.reason)")
     }
 
@@ -589,6 +593,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static func size(forHUName name: String) -> InstrumentFrameSize? {
         if name.hasPrefix("ZEEHO-220500") { return InstrumentFrameSize(width: 1280, height: 676) }
         if name.hasPrefix("ZEEHO-1953e4") { return InstrumentFrameSize(width: 1024, height: 488) }
+        if name.hasPrefix("ZEEHO-d53115") { return InstrumentFrameSize(width: 1024, height: 488) }
         return nil
     }
 
@@ -2980,10 +2985,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.instrumentWiFiProbeOK = false
             self.instrumentWiFiProbeSettled = true
             let target = ReceiverConfiguration.wifiIPv4Address().flatMap { self.instrumentTargetIP(local: $0) } ?? "?"
-            self.castPhase = .failed(CWL("当前 Wi-Fi 不是仪表网络"))
+            self.castPhase = .failed(CWL("仪表投屏端口未打开"))
             noteCastFlow(self.castFlow.preflightFailed(reason: CWL("预检失败"), retryLeft: false))
-            self.statusLabel.text = CWL("当前 Wi-Fi 不是仪表 ZEEHO 热点，请切换后重试")
-            self.log(CWL("仪表 Wi-Fi 验真失败：探测 {1}:10930 无应答", [target]))
+            self.statusLabel.text = CWL("仪表 10930 无应答：先在极核官方 App 打开「投屏导航」，再划掉重试")
+            self.log(CWL("仪表 10930 验真失败：探测 {1} 无应答（Wi-Fi 已连接，不是网段问题）", [target]))
             if self.autoReconnectStarting {
                 self.autoReconnectStarting = false
                 self.log(CWL("[RC] 启动前探测失败，5 秒后再试"))
@@ -3976,14 +3981,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 仪表目标 IP：手动地址优先，其次上次发现的地址，最后同网段 .1。
     private func instrumentTargetIP(local: String) -> String? {
         let explicit = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !usesAutomaticZeehoAddress, !explicit.isEmpty { return explicit }
+        if !usesAutomaticZeehoAddress, !explicit.isEmpty {
+            if ReceiverConfiguration.isValidInstrumentTarget(explicit, local: local) {
+                return explicit
+            }
+            log(CWL("[WIFI] 手动 IP {1} 与当前网段 {2} 不符，改用自动", [explicit, local]))
+        }
         let parts = local.split(separator: ".")
         guard parts.count == 4 else { return nil }
         let prefix = parts[0...2].joined(separator: ".")
         // 上次保存的地址只在同网段时用，避免拿旧网络的 IP 去探测。
-        if let saved = UserDefaults.standard.string(forKey: TailingDiscovery.savedAddressKey), !saved.isEmpty {
-            let savedPrefix = saved.split(separator: ".").prefix(3).joined(separator: ".")
-            if savedPrefix == prefix { return saved }
+        if let saved = UserDefaults.standard.string(forKey: TailingDiscovery.savedAddressKey), !saved.isEmpty,
+           ReceiverConfiguration.isValidInstrumentTarget(saved, local: local) {
+            return saved
         }
         return prefix + ".1"
     }
@@ -5179,6 +5189,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func log(_ message: String) {
         let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         lines.append("\(timestamp)  \(message)"); if lines.count > 5000 { lines.removeFirst(lines.count - 5000) }
+        StructuredEventLog.shared.record("app.log", ["message": message])
         if logView.window != nil {
             logView.text = lines.joined(separator: "\n")
             if !logView.text.isEmpty { logView.scrollRangeToVisible(NSRange(location: logView.text.utf16.count - 1, length: 1)) }
@@ -5840,7 +5851,6 @@ extension ReceiverViewController {
             connection.append(.page(CWL("唤醒设置"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
             connection.append(.page(CWL("极核遥测（实验）"), icon: ("waveform.path.ecg", .systemTeal)) { [unowned self] in self.zeehoTelemetryPage() })
             connection.append(.page(CWL("把件按键"), icon: ("dpad.fill", .systemPurple), detail: { CWL("上下/确认/返回/*") }) { ZeehoKeySettingsController() })
-            connection.append(.page(CWL("屏幕启动诊断"), icon: ("waveform.path.ecg", .systemRed)) { [unowned self] in self.zeehoScreenProbePage() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
             }
@@ -8006,6 +8016,7 @@ extension ReceiverViewController {
             let zip = SimpleZip.archive(entries: [
                 ("diagnostic.txt", Data(payload.text.utf8)),
                 ("trace.txt", Data(payload.trace.utf8)),
+                ("events.jsonl", StructuredEventLog.shared.snapshotData()),
                 ("meta.json", metaData)
             ])
 
@@ -10653,5 +10664,56 @@ final class VersionHistoryViewController: UITableViewController {
         cell.detailTextLabel?.textColor = .secondaryLabel
         cell.selectionStyle = .none
         return cell
+    }
+}
+
+// MARK: - 结构化事件日志（1.5.29）
+
+/// 固定字段的 JSONL 事件环形缓冲；上传诊断时导出 events.jsonl。
+final class StructuredEventLog {
+    static let shared = StructuredEventLog()
+
+    private let queue = DispatchQueue(label: "CarWithin.structured.events")
+    private let session = UUID().uuidString
+    private var events: [String] = []
+    private var seq = 0
+    private let maximum = 10_000
+    private let fileURL: URL
+
+    private init() {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Diagnostics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        fileURL = directory.appendingPathComponent("events-\(session).jsonl")
+    }
+
+    func record(_ name: String, _ fields: [String: Any] = [:]) {
+        queue.async {
+            self.seq += 1
+            var object = fields
+            object["event"] = name
+            object["seq"] = self.seq
+            object["session"] = self.session
+            object["t"] = Date().timeIntervalSince1970
+            guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+                  let text = String(data: data, encoding: .utf8) else { return }
+            self.events.append(text)
+            if self.events.count > self.maximum {
+                self.events.removeFirst(self.events.count - self.maximum)
+            }
+            if self.seq % 50 == 0 { self.flushLocked() }
+        }
+    }
+
+    func snapshotData() -> Data {
+        queue.sync {
+            flushLocked()
+            return Data((events.joined(separator: "\n") + "\n").utf8)
+        }
+    }
+
+    private func flushLocked() {
+        let text = events.joined(separator: "\n") + "\n"
+        try? text.data(using: .utf8)?.write(to: fileURL, options: .atomic)
     }
 }

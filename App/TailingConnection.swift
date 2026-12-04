@@ -76,6 +76,14 @@ final class TailingConnection: @unchecked Sendable {
     func start() throws -> InstrumentFrameSize {
         let loaded = try identityProvider()
         condition.lock(); identity = loaded; condition.unlock()
+        if !targetIP.isEmpty, !ReceiverConfiguration.isValidInstrumentTarget(targetIP, local: localIP) {
+            if isZeeho {
+                log(CWL("[WIFI] 目标 {1} 与当前网段 {2} 不符，改为自动发现", [targetIP, localIP]))
+                targetIP = ""
+            } else {
+                throw TailingError.protocolFailure(CWL("仪表 IP 与本机不在同一网段"))
+            }
+        }
         var discoveredSocket: TailingSocket?
         if targetIP.isEmpty && isZeeho {
             log("极核正在自动查找仪表 IP，本机 Wi-Fi 地址 \(localIP)")

@@ -367,7 +367,18 @@ final class TailingConnection: @unchecked Sendable {
             case 0x103a0 where isZeeho:
                 // 内容是 FTP 账号密码，事件日志不落原文，只记收到。
                 log(CWL("收到 FTP 配置通知 0x103a0（内容已隐藏）"))
-                break
+                if UserDefaults.standard.bool(forKey: "zeehoExpAckMedia") {
+                    try replyControl(socket, request, payload: Data())
+                    log(CWL("[EXP] 已显式 ACK 0x103a1"))
+                }
+                continue
+            case 0x10020 where isZeeho:
+                logInput(CWL("会话能力 0x00010020"), request.payload)
+                if UserDefaults.standard.bool(forKey: "zeehoExpAckMedia") {
+                    try replyControl(socket, request, payload: Data())
+                    log(CWL("[EXP] 已显式 ACK 0x10021"))
+                }
+                continue
             case 0x103b0 where isZeeho, 0x10470 where isZeeho, 0x104a0 where isZeeho:
                 // AE6 等新表会发这些通知（如 0x10350 {"code":..,"type":..}）：记日志 + 空 ack，不中断会话。
                 logInput(String(format: "会话控制 0x%08x", request.command), request.payload)
@@ -496,14 +507,18 @@ final class TailingConnection: @unchecked Sendable {
         if needed { mirrorRetryScheduled = true }
         condition.unlock()
         guard needed else { return }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.9) { [weak self, weak socket] in
+        let singleStartExperiment = UserDefaults.standard.bool(forKey: "zeehoExpSingleStart")
+        let delay: TimeInterval = singleStartExperiment ? 2.0 : 0.9
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) { [weak self, weak socket] in
             guard let self, let socket else { return }
             self.condition.lock()
             let stillNeeded = !self.auxiliaryConnected && !self.closed && self.failure == nil
             self.mirrorRetryScheduled = false
             self.condition.unlock()
             guard stillNeeded else { return }
-            self.log(CWL("0.9 秒内没有收到媒体通道回连，补发一次开始投屏"))
+            self.log(singleStartExperiment
+                     ? CWL("[EXP] 2 秒内没有媒体回连，只补发一次开始投屏")
+                     : CWL("0.9 秒内没有收到媒体通道回连，补发一次开始投屏"))
             do {
                 try self.sendMirrorControl(socket, start: true, identifier: 6_001, timeout: 0.25)
             } catch {

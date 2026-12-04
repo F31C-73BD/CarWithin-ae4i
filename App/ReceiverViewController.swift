@@ -456,6 +456,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let cfmotoStatus = StatusLabel()
     private let cfmotoAddressField = UITextField()
     private let instrumentAutoStartSwitch = UISwitch()
+    private let zeehoExpAckMediaSwitch = UISwitch()
+    private let zeehoExpSingleStartSwitch = UISwitch()
+    private let zeehoExpAE8CanvasSwitch = UISwitch()
+    private let followReportedSizeSwitch = UISwitch()
     private var instrumentAutoStartTimer: Timer?
     private var instrumentAutoStartProbing = false
     private var instrumentAutoStartSuppressed: String?
@@ -573,7 +577,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static func fixedSize(forModel name: String) -> InstrumentFrameSize? {
         if name.contains("AE4i") { return InstrumentFrameSize(width: 2048, height: 968) }
         if name.contains("AE6") { return InstrumentFrameSize(width: 1024, height: 484) }
-        if name.contains("AE8") { return InstrumentFrameSize(width: 1280, height: 675) }
+        if name.contains("AE8") {
+            if UserDefaults.standard.bool(forKey: "zeehoExpAE8Canvas720") {
+                return InstrumentFrameSize(width: 1280, height: 720)
+            }
+            return InstrumentFrameSize(width: 1280, height: 675)
+        }
         if name.contains("AE5i") { return InstrumentFrameSize(width: 1024, height: 600) }
         if name.contains("AE4 SE+") { return InstrumentFrameSize(width: 1600, height: 770) }
         if name.contains("AE4 Pro") { return InstrumentFrameSize(width: 1024, height: 488) }
@@ -588,7 +597,40 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return nil
     }
 
+    private static let zeehoReportedSizesKey = "zeehoReportedSizesByHUName"
+
+    static func rememberReportedSize(_ text: String, huName: String?) {
+        guard let huName, !huName.isEmpty else { return }
+        var map = UserDefaults.standard.dictionary(forKey: zeehoReportedSizesKey) as? [String: String] ?? [:]
+        guard map[huName] != text else { return }
+        map[huName] = text
+        UserDefaults.standard.set(map, forKey: zeehoReportedSizesKey)
+    }
+
+    static func lastReportedSize(huName: String?) -> InstrumentFrameSize? {
+        guard let huName,
+              let map = UserDefaults.standard.dictionary(forKey: zeehoReportedSizesKey) as? [String: String],
+              let text = map[huName] else { return nil }
+        return parseFrameSize(text)
+    }
+
+    static func isPlausibleReportedSize(_ size: InstrumentFrameSize) -> Bool {
+        guard size.width >= 480, size.width <= 2048,
+              size.height >= 272, size.height <= 1080,
+              size.width % 2 == 0, size.height % 2 == 0 else { return false }
+        let aspect = Double(size.width) / Double(size.height)
+        return aspect >= 1.2 && aspect <= 3.6
+    }
+
     private var effectiveZeehoPreset: InstrumentFrameSize? {
+        if zeehoStartMode == .model,
+           (UserDefaults.standard.object(forKey: "zeehoFollowReportedSize") as? Bool ?? true),
+           let model = zeehoDisplayModel,
+           ["AE5i", "AE4", "AE8"].contains(where: { model.contains($0) }),
+           let reported = Self.lastReportedSize(huName: UserDefaults.standard.string(forKey: "zeehoLastMeterHUName")),
+           Self.isPlausibleReportedSize(reported) {
+            return reported
+        }
         if let name = zeehoDisplayModel, let size = Self.fixedSize(forModel: name) { return size }
         if let name = recognizedZeehoModel, let size = Self.fixedSize(forModel: name) { return size }
         if let raw = UserDefaults.standard.string(forKey: "zeehoLastMeterHUName"),
@@ -2736,6 +2778,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if text != meterSizeText {
                     meterSizeText = text
                     changed = true
+                    Self.rememberReportedSize(text, huName: meterName)
+                    log(CWL("[SCREEN] 上报={1} 输出={2} 车型={3} HUName={4}",
+                            [text, zeehoSourcePreset?.description ?? "-",
+                             zeehoDisplayModel ?? recognizedZeehoModel ?? "-",
+                             meterName ?? "-"]))
                     if testingCasting {
                         log(CWL("测试投屏：仪表上报 {1}", [text]))
                     }
@@ -4866,6 +4913,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         instrumentAutoStartSuppressed = nil
         ensureInstrumentAutoStartTimer()
     }
+
+    @objc private func zeehoExperimentChanged() {
+        let defaults = UserDefaults.standard
+        defaults.set(zeehoExpAckMediaSwitch.isOn, forKey: "zeehoExpAckMedia")
+        defaults.set(zeehoExpSingleStartSwitch.isOn, forKey: "zeehoExpSingleStart")
+        defaults.set(zeehoExpAE8CanvasSwitch.isOn, forKey: "zeehoExpAE8Canvas720")
+        log(CWL("[EXP] 极核实验：ACK={1} 单次开始={2} AE8-720={3}",
+                [onOffText(zeehoExpAckMediaSwitch.isOn), onOffText(zeehoExpSingleStartSwitch.isOn),
+                 onOffText(zeehoExpAE8CanvasSwitch.isOn)]))
+    }
+
+    @objc private func followReportedSizeChanged() {
+        UserDefaults.standard.set(followReportedSizeSwitch.isOn, forKey: "zeehoFollowReportedSize")
+        log(CWL("[SCREEN] 跟随仪表上报尺寸：{1}", [onOffText(followReportedSizeSwitch.isOn)]))
+        refreshOverview()
+    }
+
+    private func onOffText(_ value: Bool) -> String { value ? CWL("开") : CWL("关") }
     private func ensureInstrumentAutoStartTimer() {
         guard instrumentAutoStartSwitch.isOn, UIApplication.shared.applicationState == .active else {
             instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
@@ -5218,6 +5283,14 @@ extension ReceiverViewController {
 
         instrumentAutoStartSwitch.isOn = UserDefaults.standard.bool(forKey: "experimentalInstrumentAutoStart")
         instrumentAutoStartSwitch.addTarget(self, action: #selector(instrumentAutoStartChanged), for: .valueChanged)
+        zeehoExpAckMediaSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpAckMedia")
+        zeehoExpAckMediaSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
+        zeehoExpSingleStartSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpSingleStart")
+        zeehoExpSingleStartSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
+        zeehoExpAE8CanvasSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpAE8Canvas720")
+        zeehoExpAE8CanvasSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
+        followReportedSizeSwitch.isOn = (UserDefaults.standard.object(forKey: "zeehoFollowReportedSize") as? Bool) ?? true
+        followReportedSizeSwitch.addTarget(self, action: #selector(followReportedSizeChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "didApplyDefaultBaselineProfile") {
             // 统一默认编码档位为 Baseline：删掉旧选择，让默认值生效（仍可手动改成 Main）。
@@ -5904,6 +5977,10 @@ extension ReceiverViewController {
                 let size = profile != .zeeho62 ? "跟随仪表上报尺寸" : profile.preferredSize.description
                 return [
                     SettingsSection(headUnitOutput.selectedTitle, [.info(CWL("仪表画面"), "\(size) · H.264 · 目标 \(selectedZeehoFrameRate.rawValue) FPS")]),
+                    SettingsSection(CWL("屏幕"), footer: CWL("开启后优先用仪表上报的宽高；超出合理范围或还没上报过，就回落到车型固定档。"), [
+                        .control(CWL("跟随仪表上报尺寸"), icon: ("arrow.up.left.and.arrow.down.right", .systemTeal), followReportedSizeSwitch),
+                        .info(CWL("上次上报"), meterSizeText ?? CWL("未获取"))
+                    ]),
                     SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
                 ]
             }
@@ -8055,6 +8132,11 @@ extension ReceiverViewController {
             "lastError": lastError,
             "logLines": lines.count,
             "installId": installId,
+            "reportedSize": meterSizeText ?? "",
+            "outputSize": zeehoSourcePreset?.description ?? "",
+            "huName": meterName ?? "",
+            "selectedModel": zeehoDisplayModel ?? "",
+            "followReportedSize": (UserDefaults.standard.object(forKey: "zeehoFollowReportedSize") as? Bool ?? true),
             "generatedAt": ISO8601DateFormatter().string(from: Date())
         ]
         let metaData = (try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted])) ?? Data()
@@ -8130,7 +8212,12 @@ extension ReceiverViewController {
         let automatic = SettingsSection(CWL("仪表自动启动（实验）"), footer: CWL("默认关闭。当前仅支持春风 5/6.2 寸：App 在前台、未运行且不在设置页面时，核对 PXC 投屏探测应答后启动。需先加入仪表 Wi-Fi 并填好本机 CarPlay 网络设置；不是后台唤醒。手动停止后，当前地址不再自动启动，可关闭再开启此开关重试。"), [
             .control(CWL("检测到春风仪表自动启动"), icon: ("bolt.car.fill", .systemOrange), instrumentAutoStartSwitch)
         ])
-        var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
+        let zeehoLabs = SettingsSection(CWL("极核实验"), footer: CWL("默认全部关闭；每次只开一个，测完上传日志，没改善就关掉。只影响极核投屏，不改其他车型。"), [
+            .control(CWL("显式 ACK 媒体通知"), icon: ("checkmark.bubble.fill", .systemTeal), zeehoExpAckMediaSwitch),
+            .control(CWL("开始投屏只发一次"), icon: ("arrow.up.circle.fill", .systemBlue), zeehoExpSingleStartSwitch),
+            .control(CWL("AE8 用 1280×720"), icon: ("rectangle.on.rectangle", .systemIndigo), zeehoExpAE8CanvasSwitch)
+        ])
+        var sections = [automatic, zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
             }
@@ -8156,6 +8243,7 @@ extension ReceiverViewController {
             .action(CWL("最近一次协议抓包"), icon: ("doc.text.magnifyingglass", .systemTeal)) { [unowned self] in self.openLatestProtocolTrace() },
             .action(CWL("保存当前抓包"), icon: ("square.and.arrow.down", .systemBlue)) { [unowned self] in self.saveCurrentTrace() },
             .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in self.exportDiagnosticLog() },
+            .info(CWL("本机仪表上报"), meterSizeText ?? CWL("未获取")),
             .info(CWL("浏览器页面"), BrowserReceiverPage.version),
             .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
             .info(CWL("MFi 身份"), identity != nil ? CWL("已载入") : CWL("未载入"))

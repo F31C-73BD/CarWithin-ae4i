@@ -8064,12 +8064,13 @@ extension ReceiverViewController {
         let metaData = (try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted])) ?? Data()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
             let summary = """
             CarWithin \(version)（\(build)）
             用户车型：\(ZeehoModelCatalog.display(model))
             问题：\(issue)
-            仪表上报：\(meterSizeText ?? "-")
-            输出尺寸：\(zeehoSourcePreset?.description ?? "-")
+            仪表上报：\(self.meterSizeText ?? "-")
+            输出尺寸：\(self.zeehoSourcePreset?.description ?? "-")
             最后错误：\(lastError)
             """
             let zip = SimpleZip.archive(entries: [

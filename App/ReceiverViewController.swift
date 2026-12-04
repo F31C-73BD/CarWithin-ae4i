@@ -530,6 +530,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let homeAboutButton = UIButton(type: .system)
     private let homeSettingsButton = UIButton(type: .system)
     private let homeUsageCard = UIStackView()
+    private let homeScroll = UIScrollView()
+    private let bugReportButton = UIButton(type: .system)
     private let homePreviewCaption = UILabel()
     private let testPatternPreview = UIImageView()
     private let testPatternCanvas = TestPatternCanvas()
@@ -1178,7 +1180,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
         transportProbeButton.addTarget(self, action: #selector(testSameDeviceTransport), for: .touchUpInside)
         stack.axis = .vertical; stack.spacing = 12; stack.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = UIScrollView(); scroll.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = homeScroll
+        scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive
         scroll.panGestureRecognizer.require(toFail: videoSurface.touchOwnershipGestureRecognizer)
         view.addSubview(scroll); scroll.addSubview(stack)
@@ -1193,6 +1196,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             preferredWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -48),
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
         ])
+        setupBugReportButton()
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
         receiver.onVideo = { [weak self] data, codec in
@@ -2001,7 +2005,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             CWL("4. 画面在仪表显示；声音从 iPhone 或蓝牙输出，仪表无声音。"),
             CWL("5. 停止点「停止投屏」；失败可在「关于」导出诊断。"),
             CWL("6. 自动重连、自动唤醒依赖仪表蓝牙：确认「蓝牙绑定」绑的是这台仪表并保持开启；蓝牙断开时自动流程暂停，重连后自动继续；App 被上滑杀掉后无法自动拉起。"),
-            CWL("7. 车型显示未知、或切换后仍不匹配，或遇到不出画、黑屏、断连等问题：点下面「上传日志」，填写实际车型后提交，日志含界面事件和协议抓包。")
+            CWL("7. 车型显示未知、或切换后仍不匹配，或遇到不出画、黑屏、断连等问题：点底部「一键提交BUG和建议」，填写实际车型和问题后提交，日志含界面事件和协议抓包。")
         ]
         for step in steps {
             let label = UILabel()
@@ -2012,13 +2016,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             label.adjustsFontForContentSizeCategory = true
             homeUsageCard.addArrangedSubview(label)
         }
-        let uploadLogButton = UIButton(type: .system)
-        uploadLogButton.configuration = .bordered()
-        uploadLogButton.configuration?.title = CWL("上传日志")
-        uploadLogButton.configuration?.baseForegroundColor = .systemBlue
-        uploadLogButton.configuration?.cornerStyle = .capsule
-        uploadLogButton.addAction(UIAction { [weak self] _ in self?.uploadDiagnosticLog() }, for: .touchUpInside)
-        homeUsageCard.addArrangedSubview(uploadLogButton)
         homeHeaderRow.isHidden = true
         homeActionRow.isHidden = true
         homeUsageCard.isHidden = true
@@ -3394,6 +3391,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeStartRow.isHidden = !isHome
         homeActionRow.isHidden = !isHome
         homeUsageCard.isHidden = !isHome
+        bugReportButton.isHidden = !isHome
+        homeScroll.contentInset.bottom = isHome ? 84 : 0
+        homeScroll.verticalScrollIndicatorInsets.bottom = isHome ? 84 : 0
         overviewContainer.isHidden = !isHome
         homePreviewCaption.isHidden = !isHome
         inlineVideoContainer.isHidden = !isHome && !displayedVideo
@@ -5631,8 +5631,8 @@ extension ReceiverViewController {
                        CWL("两者都依赖仪表蓝牙：确认绑定的是这台仪表的蓝牙并保持开启；蓝牙断开时自动流程暂停，重连后自动继续；App 被上滑杀掉后无法自动拉起。")),
                 .guide(CWL("车型不匹配或遇到问题"), icon: ("ladybug.fill", .systemRed),
                        CWL("车型显示未知、或切换后仍不匹配，或遇到不出画、黑屏、断连等问题：点下面「上传日志」，填写实际车型后提交，日志含界面事件和协议抓包。")),
-                .action(CWL("上传日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
-                    self.uploadDiagnosticLog()
+                .action(CWL("一键提交BUG和建议"), icon: ("ladybug.fill", .systemRed)) { [unowned self] in
+                    self.presentBugReport()
                 },
                 .action(CWL("失败自查"), icon: ("exclamationmark.magnifyingglass", .systemOrange)) { [unowned self] in
                     self.presentFailureSelfCheck()
@@ -5675,19 +5675,15 @@ extension ReceiverViewController {
                 self.reloadVisibleSettings()
             }
             do {
-                let release = try await AppReleaseService().latest()
+                let release = try await CarWithinUpdateService.latest()
                 try Task.checkCancellation()
                 guard UIApplication.shared.applicationState == .active else { return }
-                if manual {
-                    guard self.settingsNavigation?.viewIfLoaded?.window != nil else { return }
-                    AppUpdatePolicy().succeeded()
-                    self.showVersionDetails(release, automatic: false)
-                } else {
-                    guard self.canAutomaticallyCheckUpdates else { return }
-                    AppUpdatePolicy().succeeded()
-                    if AppUpdatePolicy().shouldOffer(release, installedBuild: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0) {
-                        self.showVersionDetails(release, automatic: true)
-                    }
+                AppUpdatePolicy().succeeded()
+                let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+                if release.build > installed {
+                    self.presentUpdate(release)
+                } else if manual {
+                    self.alert(CWL("已是最新"), CWL("当前版本 ") + self.installedAppVersion + "（\(installed)）")
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -5697,6 +5693,82 @@ extension ReceiverViewController {
                 }
             }
         }
+    }
+
+    private func presentUpdate(_ release: CarWithinRelease) {
+        let notes = release.notes.isEmpty ? CWL("包含问题修复和体验改进。") : release.notes
+        let alert = UIAlertController(
+            title: CWL("发现新版本 ") + release.version,
+            message: notes,
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("稍后"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("下载"), style: .default) { [weak self] _ in
+            self?.downloadUpdate(release)
+        })
+        var host: UIViewController = settingsNavigation ?? self
+        while let next = host.presentedViewController { host = next }
+        host.present(alert, animated: true)
+    }
+
+    private func downloadUpdate(_ release: CarWithinRelease) {
+        let progress = UIAlertController(title: CWL("正在下载 ") + release.version + "…", message: nil, preferredStyle: .alert)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        progress.view.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: progress.view.centerXAnchor),
+            spinner.bottomAnchor.constraint(equalTo: progress.view.bottomAnchor, constant: -22)
+        ])
+        var host: UIViewController = settingsNavigation ?? self
+        while let next = host.presentedViewController { host = next }
+        host.present(progress, animated: true)
+
+        let task = URLSession.shared.downloadTask(with: release.ipa) { [weak self] temporary, _, error in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                progress.dismiss(animated: true) {
+                    guard error == nil, let temporary else {
+                        self.alert(CWL("下载失败"), error?.localizedDescription ?? CWL("没有拿到文件"))
+                        return
+                    }
+                    let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                        .appendingPathComponent("Updates", isDirectory: true)
+                    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let destination = directory.appendingPathComponent("CarWithin-\(release.version).ipa")
+                    try? FileManager.default.removeItem(at: destination)
+                    do {
+                        try FileManager.default.moveItem(at: temporary, to: destination)
+                        self.presentDownloadedUpdate(destination, release: release)
+                    } catch {
+                        self.alert(CWL("保存失败"), error.localizedDescription)
+                    }
+                }
+            }
+        }
+        task.resume()
+    }
+
+    private func presentDownloadedUpdate(_ url: URL, release: CarWithinRelease) {
+        let sheet = UIAlertController(title: CWL("已下载 ") + release.version,
+                                      message: CWL("选择保存位置，或用全能签导入安装。"),
+                                      preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: CWL("存储到文件"), style: .default) { [weak self] _ in
+            guard let self else { return }
+            let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+            (self.settingsNavigation ?? self).present(picker, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: CWL("分享 / 用全能签打开"), style: .default) { [weak self] _ in
+            guard let self else { return }
+            let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            (self.settingsNavigation ?? self).present(share, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        (settingsNavigation ?? self).present(sheet, animated: true)
     }
 
     private func showVersionHistory() {
@@ -7819,9 +7891,65 @@ extension ReceiverViewController {
 
         """
         let content = head
-            + "\n===== 诊断日志 =====\n" + lines.joined(separator: "\n")
+            + "\n===== 诊断日志 =====\n" + Self.condensedLog(lines).joined(separator: "\n")
             + "\n\n===== 最近一次协议抓包 =====\n" + traceText
         return (content, traceText)
+    }
+
+    /// 连续相同的日志合并为一条，避免刷屏和体积膨胀。
+    private static func condensedLog(_ lines: [String]) -> [String] {
+        var out: [String] = []
+        var previous: String?
+        var repeatCount = 0
+        func flush() {
+            guard let previous else { return }
+            out.append(repeatCount > 1 ? "\(previous)（重复 \(repeatCount) 次）" : previous)
+        }
+        for line in lines {
+            if line == previous {
+                repeatCount += 1
+            } else {
+                flush()
+                previous = line
+                repeatCount = 1
+            }
+        }
+        flush()
+        return out
+    }
+
+    // MARK: - 一键提交 BUG 和建议（1.5.25）
+
+    private func setupBugReportButton() {
+        var config = UIButton.Configuration.filled()
+        config.title = CWL("一键提交BUG和建议")
+        config.image = UIImage(systemName: "ladybug.fill")
+        config.imagePadding = 8
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = .systemRed
+        config.baseForegroundColor = .white
+        bugReportButton.configuration = config
+        bugReportButton.translatesAutoresizingMaskIntoConstraints = false
+        bugReportButton.isHidden = true
+        bugReportButton.addTarget(self, action: #selector(presentBugReport), for: .touchUpInside)
+        view.addSubview(bugReportButton)
+        NSLayoutConstraint.activate([
+            bugReportButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bugReportButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            bugReportButton.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            bugReportButton.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+            bugReportButton.heightAnchor.constraint(equalToConstant: 48)
+        ])
+    }
+
+    @objc private func presentBugReport() {
+        let controller = BugReportViewController(selected: zeehoDisplayModel)
+        controller.onSubmit = { [weak self] model, issue in
+            self?.performDiagnosticUpload(model: model, issue: issue)
+        }
+        let nav = UINavigationController(rootViewController: controller)
+        nav.modalPresentationStyle = .pageSheet
+        (settingsNavigation ?? self).present(nav, animated: true)
     }
 
     // MARK: - 上传诊断日志（1.5.22）
@@ -7855,7 +7983,20 @@ extension ReceiverViewController {
         (settingsNavigation ?? self).present(alert, animated: true)
     }
 
-    private func performDiagnosticUpload(model: String, issue: String) {
+    private func performDiagnosticUpload(model: String, issue: String, force: Bool = false) {
+        if !force, lines.count < 15 {
+            let alert = UIAlertController(title: CWL("日志内容很少"),
+                                          message: CWL("当前事件日志只有 \(lines.count) 条，建议先复现问题再提交。仍要现在提交吗？"),
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+            alert.addAction(UIAlertAction(title: CWL("继续提交"), style: .default) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    self?.performDiagnosticUpload(model: model, issue: issue, force: true)
+                }
+            })
+            (settingsNavigation ?? self).present(alert, animated: true)
+            return
+        }
         let host: UIViewController = settingsNavigation ?? self
         guard host.presentedViewController == nil else {
             host.dismiss(animated: false) { [weak self] in
@@ -7883,6 +8024,15 @@ extension ReceiverViewController {
         let time = stamp.string(from: Date())
         let safeModel = model.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "/", with: "-")
         let name = "CarWithin-\(version)-\(safeModel)-\(time).zip"
+        let localIP = ReceiverConfiguration.wifiIPv4Address()
+        let gateway = localIP.flatMap { instrumentTargetIP(local: $0) }
+        let installId: String = {
+            if let saved = UserDefaults.standard.string(forKey: "cwInstallId") { return saved }
+            let value = UUID().uuidString
+            UserDefaults.standard.set(value, forKey: "cwInstallId")
+            return value
+        }()
+        let lastError = lines.last { $0.contains("失败") || $0.contains("错误") } ?? ""
         let meta: [String: Any] = [
             "version": version,
             "build": build,
@@ -7890,6 +8040,13 @@ extension ReceiverViewController {
             "issue": issue,
             "device": Self.hardwareIdentifier(),
             "output": headUnitOutput.selectedTitle,
+            "ssid": ssidField.text ?? "",
+            "ipv4": localIP ?? "",
+            "gateway": gateway ?? "",
+            "casting": running,
+            "lastError": lastError,
+            "logLines": lines.count,
+            "installId": installId,
             "generatedAt": ISO8601DateFormatter().string(from: Date())
         ]
         let metaData = (try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted])) ?? Data()
@@ -10319,3 +10476,155 @@ public final class CastFlowState {
     }
 }
 
+
+// MARK: - 一键提交 BUG 和建议
+
+final class BugReportViewController: UIViewController, UITextViewDelegate {
+    var onSubmit: ((String, String) -> Void)?
+
+    private var selectedModel: String?
+    private let modelButton = UIButton(type: .system)
+    private let textView = UITextView()
+    private let placeholder = UILabel()
+    private let submitButton = UIButton(type: .system)
+
+    init(selected: String?) {
+        self.selectedModel = selected
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = CWL("一键提交BUG和建议")
+        view.backgroundColor = .systemGroupedBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: CWL("取消"), style: .plain,
+                                                           target: self, action: #selector(cancel))
+
+        let modelLabel = UILabel()
+        modelLabel.text = CWL("车型（必选）")
+        modelLabel.font = .preferredFont(forTextStyle: .subheadline)
+        modelLabel.textColor = .secondaryLabel
+
+        modelButton.contentHorizontalAlignment = .leading
+        var config = UIButton.Configuration.gray()
+        config.title = selectedModel.map(ZeehoModelCatalog.display) ?? CWL("点击选择车型")
+        config.image = UIImage(systemName: "chevron.right")
+        config.imagePlacement = .trailing
+        config.imagePadding = 8
+        config.cornerStyle = .medium
+        modelButton.configuration = config
+        modelButton.addTarget(self, action: #selector(chooseModel), for: .touchUpInside)
+
+        let issueLabel = UILabel()
+        issueLabel.text = CWL("问题描述（必填）")
+        issueLabel.font = .preferredFont(forTextStyle: .subheadline)
+        issueLabel.textColor = .secondaryLabel
+
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.backgroundColor = .secondarySystemGroupedBackground
+        textView.layer.cornerRadius = 12
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        textView.delegate = self
+        textView.heightAnchor.constraint(equalToConstant: 150).isActive = true
+
+        placeholder.text = CWL("例如：启动后仪表黑屏；或希望增加的功能")
+        placeholder.font = .preferredFont(forTextStyle: .body)
+        placeholder.textColor = .placeholderText
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        textView.addSubview(placeholder)
+        NSLayoutConstraint.activate([
+            placeholder.topAnchor.constraint(equalTo: textView.topAnchor, constant: 14),
+            placeholder.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 14),
+            placeholder.trailingAnchor.constraint(equalTo: textView.trailingAnchor, constant: -12)
+        ])
+
+        submitButton.setTitle(CWL("提交"), for: .normal)
+        submitButton.configuration = .filled()
+        submitButton.configuration?.cornerStyle = .large
+        submitButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20)
+        submitButton.addTarget(self, action: #selector(submit), for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [modelLabel, modelButton, issueLabel, textView, submitButton])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+        ])
+    }
+
+    @objc private func cancel() { dismiss(animated: true) }
+
+    @objc private func chooseModel() {
+        let picker = ZeehoModelPickerController(selected: selectedModel)
+        picker.onPick = { [weak self] variant in
+            guard let self else { return }
+            self.selectedModel = variant
+            self.modelButton.configuration?.title = ZeehoModelCatalog.display(variant)
+        }
+        present(UINavigationController(rootViewController: picker), animated: true)
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        placeholder.isHidden = !textView.text.isEmpty
+    }
+
+    @objc private func submit() {
+        guard let model = selectedModel else {
+            let alert = UIAlertController(title: CWL("请选择车型"), message: CWL("车型是必选项。"), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
+            present(alert, animated: true)
+            return
+        }
+        let issue = textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !issue.isEmpty else {
+            let alert = UIAlertController(title: CWL("请填写问题描述"), message: CWL("简单写一句现象即可。"), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
+            present(alert, animated: true)
+            return
+        }
+        dismiss(animated: true) { [weak self] in
+            self?.onSubmit?(model, issue)
+        }
+    }
+}
+
+// MARK: - 应用更新（自有服务器）
+
+struct CarWithinRelease {
+    let version: String
+    let build: Int
+    let notes: String
+    let ipa: URL
+}
+
+enum CarWithinUpdateService {
+    static let manifestURL = URL(string: "http://106.13.205.116:8787/version.json")!
+
+    static func latest() async throws -> CarWithinRelease {
+        var request = URLRequest(url: manifestURL)
+        request.timeoutInterval = 10
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "CarWithin", code: -1,
+                          userInfo: [NSLocalizedDescriptionKey: CWL("更新服务返回异常")])
+        }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = object["version"] as? String,
+              let build = object["build"] as? Int,
+              let ipaText = object["ipa"] as? String,
+              let ipa = URL(string: ipaText) else {
+            throw NSError(domain: "CarWithin", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey: CWL("更新信息格式不对")])
+        }
+        let notes = object["notes"] as? String ?? ""
+        return CarWithinRelease(version: version, build: build, notes: notes, ipa: ipa)
+    }
+}

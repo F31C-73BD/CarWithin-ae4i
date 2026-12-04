@@ -455,15 +455,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let cfmotoCardStatus = UILabel()
     private let cfmotoStatus = StatusLabel()
     private let cfmotoAddressField = UITextField()
-    private let instrumentAutoStartSwitch = UISwitch()
     private let zeehoExpAckMediaSwitch = UISwitch()
     private let zeehoExpSingleStartSwitch = UISwitch()
     private let zeehoExpAE8CanvasSwitch = UISwitch()
     private let followReportedSizeSwitch = UISwitch()
-    private var instrumentAutoStartTimer: Timer?
-    private var instrumentAutoStartProbing = false
-    private var instrumentAutoStartSuppressed: String?
-    private var instrumentAutoStartGeneration = UUID()
     private var pendingAutoStartReason: String?
     private var performingAutoStart = false
     private var autoWakeStartPending = false
@@ -1472,7 +1467,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     deinit {
-        instrumentAutoStartTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
     }
@@ -4821,8 +4815,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log(CWL("测试投屏已停止"))
         }
         ReceiverConfiguration.zeehoJPEGSessionOverride = nil
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
         if !keepVehicleNavigation {
             antBMS.setReceiving(false)
         }
@@ -4901,77 +4893,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHintTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
     }
-    private func instrumentAutoStartEndpoint() -> (local: String, target: String, key: String)? {
-        guard outputMode.cfmoto, let local = ReceiverConfiguration.wifiIPv4Address() else { return nil }
-        let typed = cfmotoAddressField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let target = typed.isEmpty ? PxcConnection.gateway(for: local) : typed else { return nil }
-        return (local, target, "\(outputMode.rawValue):\(local):\(target)")
-    }
-    @objc private func instrumentAutoStartChanged() {
-        UserDefaults.standard.set(instrumentAutoStartSwitch.isOn, forKey: "experimentalInstrumentAutoStart")
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartSuppressed = nil
-        ensureInstrumentAutoStartTimer()
-    }
-
-    @objc private func zeehoExperimentChanged() {
-        let defaults = UserDefaults.standard
-        defaults.set(zeehoExpAckMediaSwitch.isOn, forKey: "zeehoExpAckMedia")
-        defaults.set(zeehoExpSingleStartSwitch.isOn, forKey: "zeehoExpSingleStart")
-        defaults.set(zeehoExpAE8CanvasSwitch.isOn, forKey: "zeehoExpAE8Canvas720")
-        log(CWL("[EXP] 极核实验：ACK={1} 单次开始={2} AE8-720={3}",
-                [onOffText(zeehoExpAckMediaSwitch.isOn), onOffText(zeehoExpSingleStartSwitch.isOn),
-                 onOffText(zeehoExpAE8CanvasSwitch.isOn)]))
-    }
-
-    @objc private func followReportedSizeChanged() {
-        UserDefaults.standard.set(followReportedSizeSwitch.isOn, forKey: "zeehoFollowReportedSize")
-        log(CWL("[SCREEN] 跟随仪表上报尺寸：{1}", [onOffText(followReportedSizeSwitch.isOn)]))
-        refreshOverview()
-    }
-
-    private func onOffText(_ value: Bool) -> String { value ? CWL("开") : CWL("关") }
-    private func ensureInstrumentAutoStartTimer() {
-        guard instrumentAutoStartSwitch.isOn, UIApplication.shared.applicationState == .active else {
-            instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
-            return
-        }
-        guard instrumentAutoStartTimer == nil else { return }
-        instrumentAutoStartTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            self?.probeInstrumentAutoStart()
-        }
-    }
-    private func probeInstrumentAutoStart() {
-        guard instrumentAutoStartSwitch.isOn, AutoStartPolicy.shared.canAutoStart,
-              !instrumentAutoStartProbing, !running, !waitingForNetwork,
-              modeControl.selectedSegmentIndex == 1, identity != nil,
-              UIApplication.shared.applicationState == .active, presentedViewController == nil,
-              let endpoint = instrumentAutoStartEndpoint(), endpoint.key != instrumentAutoStartSuppressed else { return }
-        // Validate all normal start requirements before sending an experimental discovery request.
-        if needsNetworkDetails {
-            guard !(ssidField.text ?? "").isEmpty, openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else { return }
-        }
-        guard (1...196).contains(Int(channelField.text ?? "") ?? 36) else { return }
-        instrumentAutoStartProbing = true
-        let generation = instrumentAutoStartGeneration
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let verified = PxcAutoStartProbe.verify(localIP: endpoint.local, targetIP: endpoint.target)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.instrumentAutoStartProbing = false
-                guard verified, generation == self.instrumentAutoStartGeneration,
-                      self.instrumentAutoStartSwitch.isOn, !self.running, !self.waitingForNetwork,
-                      self.modeControl.selectedSegmentIndex == 1,
-                      UIApplication.shared.applicationState == .active, self.presentedViewController == nil,
-                      self.instrumentAutoStartEndpoint()?.key == endpoint.key else { return }
-                self.instrumentAutoStartSuppressed = endpoint.key
-                self.log("实验自动启动：已核对春风 PXC 探测应答，启动本机 CarPlay")
-                self.toggleReceiver()
-            }
-        }
-    }
     @objc private func modeChanged() {
-        ensureInstrumentAutoStartTimer()
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
         UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
         let local = modeControl.selectedSegmentIndex == 1
@@ -5202,7 +5124,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
     }
     @objc private func foregrounded() {
-        ensureInstrumentAutoStartTimer()
         refreshNetworkAddresses()
         guard running else {
             if autoReconnectWaiting, !waitingForNetwork {
@@ -5221,8 +5142,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func backgrounded() {
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
         updateCheckTask?.cancel()
         receiverBrowser.stop()
         // 测试投屏需要前台逐组推进；进后台直接结束，避免 40 秒里空转。
@@ -5281,8 +5200,6 @@ extension ReceiverViewController {
         ]
         headUnitOutput.groups = brands.map { ChoiceMenu.Group(title: $0.0, indices: $0.1.map(\.menuIndex)) }
 
-        instrumentAutoStartSwitch.isOn = UserDefaults.standard.bool(forKey: "experimentalInstrumentAutoStart")
-        instrumentAutoStartSwitch.addTarget(self, action: #selector(instrumentAutoStartChanged), for: .valueChanged)
         zeehoExpAckMediaSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpAckMedia")
         zeehoExpAckMediaSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
         zeehoExpSingleStartSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpSingleStart")
@@ -5799,7 +5716,7 @@ extension ReceiverViewController {
         host.present(alert, animated: true)
     }
 
-    private func downloadUpdate(_ release: CarWithinRelease) {
+    private func downloadUpdate(_ release: CarWithinRelease, attempt: Int = 0) {
         let progress = UIAlertController(title: CWL("正在下载 ") + release.version + "…", message: nil, preferredStyle: .alert)
         let spinner = UIActivityIndicatorView(style: .medium)
         spinner.startAnimating()
@@ -5813,25 +5730,42 @@ extension ReceiverViewController {
         while let next = host.presentedViewController { host = next }
         host.present(progress, animated: true)
 
+        // 关键：临时文件只在回调线程内有效，必须在这里立刻搬走，不能切主线程后再搬。
         let task = URLSession.shared.downloadTask(with: release.ipa) { [weak self] temporary, _, error in
+            guard let self else { return }
+            let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Updates", isDirectory: true)
+            let destination = directory.appendingPathComponent("CarWithin-\(release.version).ipa")
+            var saved: URL?
+            var failureMessage: String?
+            if let error {
+                failureMessage = error.localizedDescription
+            } else if let temporary {
+                do {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try? FileManager.default.removeItem(at: destination)
+                    try FileManager.default.moveItem(at: temporary, to: destination)
+                    saved = destination
+                } catch {
+                    failureMessage = error.localizedDescription
+                }
+            } else {
+                failureMessage = CWL("下载完成，但系统临时文件已不存在")
+            }
+
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 progress.dismiss(animated: true) {
-                    guard error == nil, let temporary else {
-                        self.alert(CWL("下载失败"), error?.localizedDescription ?? CWL("没有拿到文件"))
+                    if let saved {
+                        self.presentDownloadedUpdate(saved, release: release)
                         return
                     }
-                    let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                        .appendingPathComponent("Updates", isDirectory: true)
-                    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    let destination = directory.appendingPathComponent("CarWithin-\(release.version).ipa")
-                    try? FileManager.default.removeItem(at: destination)
-                    do {
-                        try FileManager.default.moveItem(at: temporary, to: destination)
-                        self.presentDownloadedUpdate(destination, release: release)
-                    } catch {
-                        self.alert(CWL("保存失败"), error.localizedDescription)
+                    // 临时文件被系统清掉时自动重下一次，最多一次。
+                    if attempt == 0 {
+                        self.downloadUpdate(release, attempt: 1)
+                        return
                     }
+                    self.alert(CWL("更新下载失败"), failureMessage ?? CWL("未知错误"))
                 }
             }
         }
@@ -5863,28 +5797,6 @@ extension ReceiverViewController {
     private func showVersionHistory() {
         let controller = VersionHistoryViewController()
         (settingsNavigation ?? self).present(UINavigationController(rootViewController: controller), animated: true)
-    }
-
-    private func showVersionDetails(_ release: AppRelease, automatic: Bool) {
-        let details = ReleaseDetailView(
-            release: release, installed: installedAppVersion, latestTag: release.tag_name,
-            canDownload: { [weak self] in
-                self?.running == false && UIApplication.shared.applicationState == .active
-            }, automatic: automatic, close: { [weak self] in
-                self?.updateSheet?.dismiss(animated: true)
-            })
-        presentReleaseController(UIHostingController(rootView: NavigationStack { details }), automatic: automatic)
-    }
-
-    private func presentReleaseController(_ controller: UIViewController, automatic: Bool) {
-        let presenter = settingsNavigation ?? self
-        guard presenter.presentedViewController == nil else { return }
-        controller.modalPresentationStyle = .pageSheet
-        controller.sheetPresentationController?.detents = [.large()]
-        updateSheet = controller
-        updateSheetAutomatic = automatic
-        controller.presentationController?.delegate = self
-        presenter.present(controller, animated: true)
     }
 
     // MARK: Root
@@ -5945,13 +5857,7 @@ extension ReceiverViewController {
                     .externalLink(CWL("关注作者"), icon: ("heart.fill", .systemRed), detail: CWL("抖音")) {
                         UIApplication.shared.open(Self.authorURL)
                     },
-                    .page(CWL("请我喝杯咖啡"), icon: ("cup.and.saucer.fill", .systemOrange)) {
-                        DeveloperSupportViewController()
-                    },
                     .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
-                    .externalLink(CWL("反馈与建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) {
-                        UIApplication.shared.open(URL(string: "https://v.wjx.cn/vm/e5IX6eZ.aspx")!)
-                    },
                     .page(CWL("关于"), icon: ("info.circle.fill", .systemGray)) { [unowned self] in self.aboutPage() }
                 ])
             ]
@@ -7873,69 +7779,6 @@ extension ReceiverViewController {
 
     /// 一键诊断：把设备信息、界面日志、最近一次协议抓包合成一个 txt。
     /// 用户只需要复现一次问题，点一下，发一个文件。
-    fileprivate func exportVehicleInfo() {
-        let selected = zeehoDisplayModel ?? recognizedZeehoModel ?? ""
-        let alert = UIAlertController(
-            title: CWL("导出车辆信息"),
-            message: CWL("可填写你实际车型，复制内容会一起带上，方便后面内置车型。"),
-            preferredStyle: .alert)
-        alert.addTextField {
-            $0.placeholder = CWL("实际车型（可留空）")
-            $0.text = selected == CWL("未知车型") || selected == CWL("未知型号") ? "" : selected
-            $0.clearButtonMode = .whileEditing
-        }
-        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        alert.addAction(UIAlertAction(title: CWL("复制"), style: .default) { [weak self, weak alert] _ in
-            guard let self else { return }
-            let userModel = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
-            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
-            let snapshot = VehicleAutoStartManager.shared.snapshot
-            let bluetooth = [snapshot.boundBLEName, snapshot.boundClassicName].compactMap { $0 }.joined(separator: " / ")
-            var lines = [
-                CWL("CarWithin 车辆信息"),
-                CWL("用户告知车型：") + (userModel.isEmpty ? CWL("未填写") : userModel),
-                CWL("当前选择车型：") + (self.zeehoDisplayModel ?? CWL("自动识别")),
-                CWL("仪表识别：") + (self.recognizedZeehoModel ?? CWL("未知型号")),
-                CWL("HUName：") + (self.meterName ?? CWL("未获取")),
-                CWL("实际上报分辨率：") + (self.meterSizeText ?? CWL("未获取")),
-                CWL("当前画质：") + "\(self.selectedZeehoAE4iFrameRate.rawValue) FPS / \(self.selectedZeehoAE4iBitrate.title) / \(self.zeehoFormatControl.selectedSegmentIndex == 1 ? "JPEG" : "H.264")",
-                CWL("Wi-Fi：") + (WiFiPresetStore.selected()?.ssid ?? CWL("未选择")) + " · " + (ReceiverConfiguration.wifiIPv4Address() ?? CWL("未连接")),
-                CWL("蓝牙：") + (bluetooth.isEmpty ? CWL("未绑定") : bluetooth),
-                CWL("App：") + "\(version)（\(build)）",
-                CWL("系统：") + "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) · \(Self.hardwareIdentifier())"
-            ]
-            if let fps = self.currentZeehoFPS {
-                lines.insert(CWL("实时帧率：") + String(format: "%.1f FPS", fps), at: 7)
-            }
-            UIPasteboard.general.string = lines.joined(separator: "\n")
-            let done = UIAlertController(title: CWL("已复制"), message: CWL("车辆信息已复制，可直接粘贴发送。"), preferredStyle: .alert)
-            done.addAction(UIAlertAction(title: CWL("好"), style: .default))
-            (self.settingsNavigation ?? self).present(done, animated: true)
-        })
-        (settingsNavigation ?? self).present(alert, animated: true)
-    }
-
-    fileprivate func exportOneClickDiagnostics() {
-        let content = makeDiagnosticText(userModel: "", issue: "").text
-        let stamp = DateFormatter()
-        stamp.dateFormat = "yyyyMMdd-HHmmss"
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CarWithin-diagnostic-\(stamp.string(from: Date())).txt")
-        do {
-            try content.write(to: url, atomically: true, encoding: .utf8)
-        } catch {
-            alert(CWL("导出失败"), error.localizedDescription)
-            return
-        }
-        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-        var presenter: UIViewController = self
-        while let next = presenter.presentedViewController { presenter = next }
-        presenter.present(sheet, animated: true)
-    }
-
     /// 一键诊断正文：设备信息 + 界面事件日志 + 内嵌协议抓包。
     /// 上传时额外带上用户车型和问题现象。
     private func makeDiagnosticText(userModel: String, issue: String) -> (text: String, trace: String) {
@@ -8209,28 +8052,16 @@ extension ReceiverViewController {
     }
 
     private func experimentSections() -> [SettingsSection] {
-        let automatic = SettingsSection(CWL("仪表自动启动（实验）"), footer: CWL("默认关闭。当前仅支持春风 5/6.2 寸：App 在前台、未运行且不在设置页面时，核对 PXC 投屏探测应答后启动。需先加入仪表 Wi-Fi 并填好本机 CarPlay 网络设置；不是后台唤醒。手动停止后，当前地址不再自动启动，可关闭再开启此开关重试。"), [
-            .control(CWL("检测到春风仪表自动启动"), icon: ("bolt.car.fill", .systemOrange), instrumentAutoStartSwitch)
-        ])
         let zeehoLabs = SettingsSection(CWL("极核实验"), footer: CWL("默认全部关闭；每次只开一个，测完上传日志，没改善就关掉。只影响极核投屏，不改其他车型。"), [
             .control(CWL("显式 ACK 媒体通知"), icon: ("checkmark.bubble.fill", .systemTeal), zeehoExpAckMediaSwitch),
             .control(CWL("开始投屏只发一次"), icon: ("arrow.up.circle.fill", .systemBlue), zeehoExpSingleStartSwitch),
             .control(CWL("AE8 用 1280×720"), icon: ("rectangle.on.rectangle", .systemIndigo), zeehoExpAE8CanvasSwitch)
         ])
-        var sections = [automatic, zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
+        return [zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
             }
         ])]
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            sections.append(SettingsSection(CWL("iPad 模式"), footer: CWL("接收其他 iPhone 的 CarPlay，或把这台设备的 CarPlay 投送到另一台 iPad。"), [.view(modeControl)]))
-            if modeControl.selectedSegmentIndex == 0 {
-                sections.append(SettingsSection(footer: CWL("用蓝牙通知 iPhone 连接这块接收屏。"), [
-                    .control(CWL("蓝牙引导"), icon: ("dot.radiowaves.right", .systemBlue), bluetoothSetupSwitch)
-                ]))
-            }
-        }
-        return sections
     }
 
     private func diagnosticsSection() -> SettingsSection {
@@ -8244,7 +8075,7 @@ extension ReceiverViewController {
             .action(CWL("保存当前抓包"), icon: ("square.and.arrow.down", .systemBlue)) { [unowned self] in self.saveCurrentTrace() },
             .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in self.exportDiagnosticLog() },
             .info(CWL("本机仪表上报"), meterSizeText ?? CWL("未获取")),
-            .info(CWL("浏览器页面"), BrowserReceiverPage.version),
+            .info(CWL("版本"), installedAppVersion + "（" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-") + "）"),
             .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
             .info(CWL("MFi 身份"), identity != nil ? CWL("已载入") : CWL("未载入"))
         ])
@@ -8261,15 +8092,6 @@ extension ReceiverViewController {
             [
                 SettingsSection(footer: CWL("极核专版：只保留浏览器 / CarLife / AirPlay / 极核四类输出。新增极核自适应、原生手机号登录、BLE 唤醒、把件按键、蓝牙绑定与自启动门禁、开场动画优化、PXC 完整握手；其他品牌车型入口已从界面移除。"), [
                     .view(self.aboutIdentityCard())
-                ]),
-                SettingsSection(CWL("本分支"), [
-                    .page(CWL("改版记录"), icon: ("clock.arrow.circlepath", .systemPurple)) { [unowned self] in self.changelogPage() },
-                    .action(CWL("导出车辆信息"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
-                        self.exportVehicleInfo()
-                    },
-                    .action(CWL("一键导出诊断"), icon: ("shippingbox.fill", .systemIndigo)) { [unowned self] in
-                        self.exportOneClickDiagnostics()
-                    }
                 ]),
                 SettingsSection(footer: "Copyright © 2026 xmz28", self.aboutLinks() + [.info(CWL("极核适配"), CWL("飞扬大大 · 大肥鱼（AI 助手）"))])
             ]

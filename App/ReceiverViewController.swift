@@ -7778,7 +7778,12 @@ extension ReceiverViewController {
         let traceURL = ProtocolTrace.shared.saveNow(CWL("一键导出诊断"))
         let traceText: String
         if let traceURL, let raw = try? String(contentsOf: traceURL, encoding: .utf8) {
-            traceText = Self.redactedDiagnosticText(raw)
+            // 抓包特别大时只留末尾，避免打包/上传时内存暴涨。
+            var safe = raw
+            if safe.utf8.count > 6_000_000 {
+                safe = CWL("（抓包过大，仅保留末尾部分）") + "\n" + String(safe.suffix(3_000_000))
+            }
+            traceText = Self.redactedDiagnosticText(safe)
         } else {
             traceText = CWL("（没有可用的协议抓包）")
         }
@@ -7829,12 +7834,22 @@ extension ReceiverViewController {
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: CWL("上传"), style: .default) { [weak self, weak alert] _ in
             let issue = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            self?.performDiagnosticUpload(model: model, issue: issue)
+            // 等 alert 完全收起再弹进度框，避免在正在 dismiss 的 alert 上 present。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                self?.performDiagnosticUpload(model: model, issue: issue)
+            }
         })
         (settingsNavigation ?? self).present(alert, animated: true)
     }
 
     private func performDiagnosticUpload(model: String, issue: String) {
+        let host: UIViewController = settingsNavigation ?? self
+        guard host.presentedViewController == nil else {
+            host.dismiss(animated: false) { [weak self] in
+                self?.performDiagnosticUpload(model: model, issue: issue)
+            }
+            return
+        }
         let progress = UIAlertController(title: CWL("正在打包诊断…"), message: nil, preferredStyle: .alert)
         let spinner = UIActivityIndicatorView(style: .medium)
         spinner.startAnimating()
@@ -7844,8 +7859,6 @@ extension ReceiverViewController {
             spinner.centerXAnchor.constraint(equalTo: progress.view.centerXAnchor),
             spinner.bottomAnchor.constraint(equalTo: progress.view.bottomAnchor, constant: -22)
         ])
-        var host: UIViewController = settingsNavigation ?? self
-        while let next = host.presentedViewController { host = next }
         host.present(progress, animated: true)
 
         // 诊断正文和 meta 都在主线程取，后台只做压缩和上传。
@@ -10054,7 +10067,12 @@ final class DiagnosticUploader {
         request.setValue(ZeehoModelCatalog.uploadToken, forHTTPHeaderField: "X-Token")
         request.setValue("application/zip", forHTTPHeaderField: "Content-Type")
         let query = zipName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? zipName
-        request.url = URL(string: ZeehoModelCatalog.uploadURL.absoluteString + "?name=" + query)
+        guard let url = URL(string: ZeehoModelCatalog.uploadURL.absoluteString + "?name=" + query) else {
+            completion(.failure(NSError(domain: "CarWithin", code: -2,
+                                        userInfo: [NSLocalizedDescriptionKey: "上传地址无效"])))
+            return
+        }
+        request.url = url
         request.timeoutInterval = 60
 
         let task = URLSession.shared.uploadTask(with: request, from: zip) { data, response, error in

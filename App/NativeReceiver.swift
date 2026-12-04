@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import Network
 import CoreGraphics
 
@@ -152,7 +152,7 @@ final class NativeReceiver {
                     self.zeeho62.start(localAddress: configuration.address,
                         targetAddress: configuration.zeehoAutomaticAddress ? "" : target, phone: legacyPhone,
                         testPattern: configuration.zeehoTestPattern, testLabel: configuration.zeehoTestLabel,
-                        intro: configuration.zeehoIntro, introStatic: configuration.zeehoIntroStatic,
+                        intro: configuration.zeehoIntro,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
                         onFrameSent: testFrame,

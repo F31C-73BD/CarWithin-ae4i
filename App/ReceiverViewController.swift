@@ -4893,6 +4893,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHintTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
     }
+    @objc private func zeehoExperimentChanged() {
+        let defaults = UserDefaults.standard
+        defaults.set(zeehoExpAckMediaSwitch.isOn, forKey: "zeehoExpAckMedia")
+        defaults.set(zeehoExpSingleStartSwitch.isOn, forKey: "zeehoExpSingleStart")
+        defaults.set(zeehoExpAE8CanvasSwitch.isOn, forKey: "zeehoExpAE8Canvas720")
+        log(CWL("[EXP] 极核实验：ACK={1} 单次开始={2} AE8-720={3}",
+                [onOffText(zeehoExpAckMediaSwitch.isOn), onOffText(zeehoExpSingleStartSwitch.isOn),
+                 onOffText(zeehoExpAE8CanvasSwitch.isOn)]))
+    }
+
+    @objc private func followReportedSizeChanged() {
+        UserDefaults.standard.set(followReportedSizeSwitch.isOn, forKey: "zeehoFollowReportedSize")
+        log(CWL("[SCREEN] 跟随仪表上报尺寸：{1}", [onOffText(followReportedSizeSwitch.isOn)]))
+        refreshOverview()
+    }
+
+    private func onOffText(_ value: Bool) -> String { value ? CWL("开") : CWL("关") }
+
     @objc private func modeChanged() {
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
         UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")

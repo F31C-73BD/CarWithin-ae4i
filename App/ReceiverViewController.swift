@@ -548,6 +548,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         set { UserDefaults.standard.set(newValue, forKey: Self.zeehoDisplayModelKey) }
     }
 
+    /// 投屏生命周期状态机：日志里输出 [STATE] 跳转，后续逐步替换零散布尔标志。
+    private let castFlow = CastFlowState()
+
+    private func noteCastFlow(_ transition: CastTransition?) {
+        guard let transition else { return }
+        log("[STATE] \(transition.from.rawValue) → \(transition.to.rawValue)：\(transition.reason)")
+    }
+
     private static func fixedSize(forModel name: String) -> InstrumentFrameSize? {
         if name.contains("AE4i") { return InstrumentFrameSize(width: 2048, height: 968) }
         if name.contains("AE6") { return InstrumentFrameSize(width: 1024, height: 484) }
@@ -2845,6 +2853,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func beginWiFiPreflight() {
         castPreflightInFlight = true
         castPreflightStartedAt = Date()
+        noteCastFlow(castFlow.start(reason: CWL("开始启动")))
         castPhase = .connecting
         statusLabel.text = CWL("正在连接仪表 Wi-Fi…")
         refreshHomeHeaderAndButtons()
@@ -2900,6 +2909,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.instrumentWiFiProbeOK = true
                 self.instrumentWiFiProbeSettled = true
                 self.castPreflightPassed = true
+                noteCastFlow(self.castFlow.preflightPassed(reason: CWL("预检通过")))
                 self.log(CWL("仪表 Wi-Fi 验真通过，开始启动"))
                 self.toggleReceiver()
                 return
@@ -2918,6 +2928,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.instrumentWiFiProbeSettled = true
             let target = ReceiverConfiguration.wifiIPv4Address().flatMap { self.instrumentTargetIP(local: $0) } ?? "?"
             self.castPhase = .failed(CWL("当前 Wi-Fi 不是仪表网络"))
+            noteCastFlow(self.castFlow.preflightFailed(reason: CWL("预检失败"), retryLeft: false))
             self.statusLabel.text = CWL("当前 Wi-Fi 不是仪表 ZEEHO 热点，请切换后重试")
             self.log(CWL("仪表 Wi-Fi 验真失败：探测 {1}:10930 无应答", [target]))
             if self.autoReconnectStarting {
@@ -3212,6 +3223,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoReconnectExhaustedLogged = false
         awaitingOutputConnection = false
         outputConnected = true
+        noteCastFlow(castFlow.connected(reason: CWL("输出已连接")))
         startVehicleStatusPolling()
         startBLEDiagnostics()
         markCastConnected()
@@ -4706,6 +4718,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func stop(keepVehicleNavigation: Bool = false) {
+        noteCastFlow(castFlow.stop(reason: CWL("停止投屏")))
         castPreflightTimer?.invalidate()
         castPreflightTimer = nil
         castAutoRetryTask?.cancel()
@@ -7891,16 +7904,19 @@ extension ReceiverViewController {
             DispatchQueue.main.async {
                 progress.title = CWL("正在上传…")
                 DiagnosticUploader.shared.upload(zipName: name, zip: zip) { [weak self] result in
-                    progress.dismiss(animated: true) {
-                        guard let self else { return }
-                        switch result {
-                        case .success(let id):
-                            self.alert(CWL("上传成功"), CWL("单号：") + id + "\n" + CWL("感谢反馈，日志已收到。"))
-                        case .failure(let error):
-                            DiagnosticUploader.shared.savePending(zipName: name, zip: zip)
-                            self.alert(CWL("上传失败，已保存"),
-                                       CWL("错误：") + error.localizedDescription + "\n"
-                                       + CWL("日志已保存在本机，联网后打开 App 会自动重试。"))
+                    // URLSession 完成回调在 delegate 后台线程，UI 必须切回主线程。
+                    DispatchQueue.main.async { [weak self] in
+                        progress.dismiss(animated: true) {
+                            guard let self else { return }
+                            switch result {
+                            case .success(let id):
+                                self.alert(CWL("上传成功"), CWL("单号：") + id + "\n" + CWL("感谢反馈，日志已收到。"))
+                            case .failure(let error):
+                                DiagnosticUploader.shared.savePending(zipName: name, zip: zip)
+                                self.alert(CWL("上传失败，已保存"),
+                                           CWL("错误：") + error.localizedDescription + "\n"
+                                           + CWL("日志已保存在本机，联网后打开 App 会自动重试。"))
+                            }
                         }
                     }
                 }
@@ -9914,7 +9930,7 @@ enum ZeehoModelCatalog {
         .init(title: "AE7", variants: ["AE7", "AE7 Pro"]),
         .init(title: "AE6", variants: ["AE6", "AE6 Ultra"]),
         .init(title: "AE5", variants: ["AE5i Pro"]),
-        .init(title: "AE4", variants: ["AE4", "AE4 SE", "AE4 SE+", "AE4 Pro", "AE4 MAX", "AE4 MAX2", "AE4 MY25"]),
+        .init(title: "AE4", variants: ["AE4i Pro+", "AE4i Pro", "AE4i", "AE4", "AE4 SE", "AE4 SE+", "AE4 Pro", "AE4 MAX", "AE4 MAX2", "AE4 MY25"]),
         .init(title: "AE3", variants: ["AE3", "AE3 Pro"]),
         .init(title: "AE2", variants: ["AE2", "AE2 Pro"]),
         .init(title: "EZ", variants: ["EZ3"])

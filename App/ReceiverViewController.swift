@@ -1,4 +1,4 @@
-import UIKit
+﻿import UIKit
 import Darwin
 import SwiftUI
 import Combine
@@ -95,6 +95,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let portStatus = StatusLabel()
     private let pictureInPictureButton = UIButton(type: .system)
     private var zeehoBleWake: ZeehoBleWake?
+    private let handlebarVolume = HandlebarBluetoothControl()
     private let zeehoWakeStatus = UILabel()
     private let telemetryStatus = UILabel()
     private var telemetryProbe: ZeehoTelemetryProbe?
@@ -575,6 +576,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private static func fixedSize(forModel name: String) -> InstrumentFrameSize? {
         if name.contains("AE4i") { return InstrumentFrameSize(width: 2048, height: 968) }
+        if name.contains("AE6 Pro") { return InstrumentFrameSize(width: 2048, height: 968) }
         if name.contains("AE6") { return InstrumentFrameSize(width: 1024, height: 484) }
         if name.contains("AE8") {
             if UserDefaults.standard.bool(forKey: "zeehoExpAE8Canvas720") {
@@ -869,6 +871,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !running { modeChanged() }
         maybeFirstAutoStartOnLaunch()
         DiagnosticUploader.shared.retryPending()
+        refreshHandlebarVolume()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -929,7 +932,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         explanation.font = .preferredFont(forTextStyle: .body); explanation.textColor = .secondaryLabel; explanation.numberOfLines = 0
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let creditLine = "CarWithin \(appVersion)（天涯过客）"
-        let basedLine = CWL("基于作者 V1.0.6 修改优化")
+        let basedLine = CWL("基于作者 V1.0.10 修改优化")
         let creditStyle = NSMutableParagraphStyle()
         creditStyle.alignment = .center
         creditStyle.lineSpacing = 2
@@ -1252,6 +1255,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
         setupBugReportButton()
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
+        handlebarVolume.onLog = { [weak self] message in self?.log(message) }
+        handlebarVolume.onControl = { [weak self] control in
+            guard let self else { return }
+            self.receiver.press(control)
+            if control == .siri { self.handlebarVolume.siriRequested() }
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(handlebarVolumeChanged),
+                                               name: .handlebarVolumeChanged, object: nil)
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
@@ -4786,6 +4797,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false) {
         noteCastFlow(castFlow.stop(reason: CWL("停止投屏")))
+        handlebarVolume.stop()
         castPreflightTimer?.invalidate()
         castPreflightTimer = nil
         castAutoRetryTask?.cancel()
@@ -4920,6 +4932,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func onOffText(_ value: Bool) -> String { value ? CWL("开") : CWL("关") }
+
+    @objc private func handlebarVolumeChanged() {
+        refreshHandlebarVolume()
+    }
+
+    private func refreshHandlebarVolume() {
+        guard running, modeControl.selectedSegmentIndex == 1, outputMode != .zeehoAE6 else {
+            handlebarVolume.stop()
+            return
+        }
+        let enabled = UserDefaults.standard.bool(forKey: "handlebarVolumeEnabled")
+        let mapping = UserDefaults.standard.integer(forKey: "handlebarVolumeMapping")
+        let actions: HandlebarBluetoothControl.Actions = mapping == 2 ? .siriHome : .navigation
+        handlebarVolume.update(volume: enabled, actions: actions, restoreVolume: true, host: view)
+    }
 
     @objc private func modeChanged() {
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
@@ -5851,6 +5878,9 @@ extension ReceiverViewController {
             connection.append(.page(CWL("唤醒设置"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
             connection.append(.page(CWL("极核遥测（实验）"), icon: ("waveform.path.ecg", .systemTeal)) { [unowned self] in self.zeehoTelemetryPage() })
             connection.append(.page(CWL("把件按键"), icon: ("dpad.fill", .systemPurple), detail: { CWL("上下/确认/返回/*") }) { ZeehoKeySettingsController() })
+            connection.append(.page(CWL("车把音量键（实验）"), icon: ("speaker.wave.2.circle.fill", .systemIndigo), detail: {
+                UserDefaults.standard.bool(forKey: "handlebarVolumeEnabled") ? CWL("开启") : CWL("关闭")
+            }) { HandlebarVolumeSettingsController() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
             }
@@ -8379,7 +8409,7 @@ extension ReceiverViewController {
         version.numberOfLines = 0
         version.adjustsFontForContentSizeCategory = true
         let based = UILabel()
-        based.text = CWL("基于作者 V1.0.6 修改优化")
+        based.text = CWL("基于作者 V1.0.10 修改优化")
         based.font = .preferredFont(forTextStyle: .caption1)
         based.textColor = .tertiaryLabel
         based.textAlignment = .center
@@ -10043,7 +10073,7 @@ enum ZeehoModelCatalog {
     static let series: [Series] = [
         .init(title: "AE8", variants: ["AE8 S+ MY25", "AE8 S+ MY24"]),
         .init(title: "AE7", variants: ["AE7", "AE7 Pro"]),
-        .init(title: "AE6", variants: ["AE6", "AE6 Ultra"]),
+        .init(title: "AE6", variants: ["AE6 Pro", "AE6", "AE6 Ultra"]),
         .init(title: "AE5", variants: ["AE5i Pro"]),
         .init(title: "AE4", variants: ["AE4i Pro+", "AE4i Pro", "AE4i", "AE4", "AE4 SE", "AE4 SE+", "AE4 Pro", "AE4 MAX", "AE4 MAX2", "AE4 MY25"]),
         .init(title: "AE3", variants: ["AE3", "AE3 Pro"]),
@@ -10715,5 +10745,73 @@ final class StructuredEventLog {
     private func flushLocked() {
         let text = events.joined(separator: "\n") + "\n"
         try? text.data(using: .utf8)?.write(to: fileURL, options: .atomic)
+    }
+}
+
+extension Notification.Name {
+    static let handlebarVolumeChanged = Notification.Name("CarWithin.handlebarVolumeChanged")
+}
+
+/// 车把音量键兼容模式：适用于把车把按键当成蓝牙音量变化的车型。
+final class HandlebarVolumeSettingsController: UITableViewController {
+    private let enabled = UISwitch()
+    private let mappings: [(String, Int)] = [
+        ("经典（上下 / 双击）", 0),
+        ("Siri＋主页", 2)
+    ]
+
+    init() {
+        super.init(style: .insetGrouped)
+        title = CWL("车把音量键（实验）")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        enabled.isOn = UserDefaults.standard.bool(forKey: "handlebarVolumeEnabled")
+        enabled.addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
+    }
+
+    @objc private func toggleChanged() {
+        UserDefaults.standard.set(enabled.isOn, forKey: "handlebarVolumeEnabled")
+        NotificationCenter.default.post(name: .handlebarVolumeChanged, object: nil)
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? 1 : mappings.count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        section == 0 ? CWL("开关") : CWL("映射")
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        section == 0 ? CWL("只对把车把按键变成蓝牙音量变化的车型有效；AE6 Pro 用仪表按键透传，不需要开这个。默认关闭。") : nil
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        if indexPath.section == 0 {
+            cell.textLabel?.text = CWL("启用音量键兼容")
+            cell.accessoryView = enabled
+            cell.selectionStyle = .none
+        } else {
+            let item = mappings[indexPath.row]
+            cell.textLabel?.text = item.0
+            cell.accessoryType = UserDefaults.standard.integer(forKey: "handlebarVolumeMapping") == item.1 ? .checkmark : .none
+        }
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 1 else { return }
+        UserDefaults.standard.set(mappings[indexPath.row].1, forKey: "handlebarVolumeMapping")
+        tableView.reloadData()
+        NotificationCenter.default.post(name: .handlebarVolumeChanged, object: nil)
     }
 }

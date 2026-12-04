@@ -1,4 +1,4 @@
-﻿import UIKit
+import UIKit
 import Darwin
 import SwiftUI
 import Combine
@@ -847,6 +847,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var castPreflightTimer: Timer?
     private var checkingForUpdates = false
     private var updateCheckTask: Task<Void, Never>?
+    private var updateCheckWatchdog: DispatchWorkItem?
     private var updateTimer: Timer?
     private weak var updateSheet: UIViewController?
     private var updateSheetAutomatic = false
@@ -5723,15 +5724,34 @@ extension ReceiverViewController {
     }
 
     private func checkForUpdates(manual: Bool = true) {
-        guard UIApplication.shared.applicationState == .active, !checkingForUpdates else { return }
+        guard UIApplication.shared.applicationState == .active else { return }
+        if checkingForUpdates {
+            updateCheckWatchdog?.cancel()
+            updateCheckWatchdog = nil
+            updateCheckTask?.cancel()
+            updateCheckTask = nil
+            checkingForUpdates = false
+        }
         if !manual {
             guard canAutomaticallyCheckUpdates, AppUpdatePolicy().shouldCheck() else { return }
         }
         checkingForUpdates = true
         reloadVisibleSettings()
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, self.checkingForUpdates else { return }
+            self.updateCheckTask?.cancel()
+            self.updateCheckTask = nil
+            self.checkingForUpdates = false
+            self.reloadVisibleSettings()
+            if manual { self.alert(CWL("检查更新超时"), CWL("网络没有响应，请稍后重试。")) }
+        }
+        updateCheckWatchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: watchdog)
         updateCheckTask = Task { [weak self] in
             guard let self else { return }
             defer {
+                watchdog.cancel()
+                self.updateCheckWatchdog = nil
                 self.checkingForUpdates = false
                 self.updateCheckTask = nil
                 self.reloadVisibleSettings()
@@ -8123,6 +8143,28 @@ extension ReceiverViewController {
         ])]
     }
 
+    private func presentRideMarker() {
+        let alert = UIAlertController(title: CWL("骑行打点"),
+                                      message: CWL("输入当前车速（km/h），用来对照未知协议帧。"),
+                                      preferredStyle: .alert)
+        alert.addTextField {
+            $0.placeholder = CWL("例如 25")
+            $0.keyboardType = .numberPad
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("记录"), style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            let speed = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            StructuredEventLog.shared.record("ride.marker",
+                                             ["speed": speed,
+                                              "model": self.zeehoDisplayModel ?? self.recognizedZeehoModel ?? "",
+                                              "huName": self.meterName ?? ""])
+            self.log(CWL("[RIDE] 骑行打点：{1} km/h · {2}",
+                         [speed.isEmpty ? "-" : speed, self.meterName ?? "-"]))
+        })
+        (settingsNavigation ?? self).present(alert, animated: true)
+    }
+
     private func diagnosticsSection() -> SettingsSection {
         var system = utsname(); uname(&system)
         let model = withUnsafeBytes(of: &system.machine) {
@@ -8133,6 +8175,7 @@ extension ReceiverViewController {
             .action(CWL("最近一次协议抓包"), icon: ("doc.text.magnifyingglass", .systemTeal)) { [unowned self] in self.openLatestProtocolTrace() },
             .action(CWL("保存当前抓包"), icon: ("square.and.arrow.down", .systemBlue)) { [unowned self] in self.saveCurrentTrace() },
             .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in self.exportDiagnosticLog() },
+            .action(CWL("骑行打点（对照协议）"), icon: ("flag.checkered", .systemOrange)) { [unowned self] in self.presentRideMarker() },
             .info(CWL("本机仪表上报"), meterSizeText ?? CWL("未获取")),
             .info(CWL("版本"), installedAppVersion + "（" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-") + "）"),
             .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -9974,7 +10017,7 @@ final class ZeehoBleGattDump: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     func start() {
         let item = DispatchWorkItem { [weak self] in self?.finish("超时") }
         timeout = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: item)
         if central.state == .poweredOn { connect() }
     }
 
@@ -10027,7 +10070,7 @@ final class ZeehoBleGattDump: NSObject, CBCentralManagerDelegate, CBPeripheralDe
             onLog?("服务 \(service.uuid.uuidString)")
             peripheral.discoverCharacteristics(nil, for: service)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.finish("6 秒观察结束") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.finish("60 秒观察结束") }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {

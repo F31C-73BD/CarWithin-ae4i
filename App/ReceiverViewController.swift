@@ -1,4 +1,4 @@
-import UIKit
+﻿import UIKit
 import Darwin
 import SwiftUI
 import Combine
@@ -9081,7 +9081,7 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "zeeho")
     }
 
-    @objc private func close() { dismiss(animated: true) }
+    @objc private func closePanel() { dismiss(animated: true) }
 
     @objc private func openInSafari() {
         guard let url = URL(string: "https://lswlc33.github.io/zeeho-3d-models/vehicle-info.html") else { return }
@@ -10604,7 +10604,7 @@ final class VersionHistoryViewController: UITableViewController {
         load()
     }
 
-    @objc private func close() { dismiss(animated: true) }
+    @objc private func closePanel() { dismiss(animated: true) }
 
     private func load() {
         guard let url = URL(string: "http://106.13.205.116:8787/history.json") else { return }
@@ -10906,7 +10906,7 @@ final class AnnouncementViewController: UIViewController {
         let button = UIButton(type: .system)
         button.setTitle(item.buttonTitle, for: .normal)
         button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        button.addTarget(self, action: #selector(close), for: .touchUpInside)
+        button.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [titleLabel, textView, button])
         stack.axis = .vertical
@@ -10922,7 +10922,7 @@ final class AnnouncementViewController: UIViewController {
         ])
     }
 
-    @objc private func close() {
+    @objc private func closePanel() {
         dismiss(animated: true)
     }
 }
@@ -11006,7 +11006,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         let close = UIButton(type: .system)
         close.setTitle("×", for: .normal)
         close.titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
-        close.addTarget(self, action: #selector(close), for: .touchUpInside)
+        close.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [title, UIView(), guide, close])
         header.axis = .horizontal
         header.alignment = .center
@@ -11081,7 +11081,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         run()
     }
 
-    @objc private func close() {
+    @objc private func closePanel() {
         if didStartCasting { owner?.diagnosticStopCasting() }
         dismiss(animated: true)
     }
@@ -11133,7 +11133,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         addPhase(CWL("一、前置阶段"))
         let env = addRow(CWL("环境与版本"), status: CWL("···"))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            self.set(env, CWL("✓ ") + self.owner!.installedAppVersion, .systemGreen)
+            self.set(env, CWL("✓ ") + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"), .systemGreen)
             self.checkResources()
         }
     }

@@ -6,6 +6,8 @@ import AVKit
 import AVFoundation
 import Network
 import NetworkExtension
+import Compression
+import AppIntents
 import CoreLocation
 import CoreBluetooth
 import CoreImage
@@ -1264,6 +1266,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         NotificationCenter.default.addObserver(self, selector: #selector(handlebarVolumeChanged),
                                                name: .handlebarVolumeChanged, object: nil)
+        NotificationCenter.default.addObserver(forName: .carWithinStartCasting, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.running else { return }
+            self.toggleReceiver()
+        }
+        NotificationCenter.default.addObserver(forName: .carWithinStopCasting, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.running else { return }
+            self.toggleReceiver()
+        }
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
@@ -10168,32 +10178,37 @@ enum SimpleZip {
             let name = Data(entry.name.utf8)
             let crc = crc32(entry.data)
             let offset = UInt32(out.count)
-            let size = UInt32(entry.data.count)
+            let originalSize = UInt32(entry.data.count)
+            let compressed = deflate(entry.data)
+            let useDeflate = compressed.map { $0.count + 16 < entry.data.count } ?? false
+            let payload = useDeflate ? compressed! : entry.data
+            let method: UInt16 = useDeflate ? 8 : 0
+            let packedSize = UInt32(payload.count)
 
             out.append(le32(0x0403_4b50))
             out.append(le16(20))
             out.append(le16(0x0800))          // UTF-8 文件名
-            out.append(le16(0))               // store
+            out.append(le16(method))
             out.append(le16(dosTime))
             out.append(le16(dosDate))
             out.append(le32(crc))
-            out.append(le32(size))
-            out.append(le32(size))
+            out.append(le32(packedSize))
+            out.append(le32(originalSize))
             out.append(le16(UInt16(name.count)))
             out.append(le16(0))
             out.append(name)
-            out.append(entry.data)
+            out.append(payload)
 
             central.append(le32(0x0201_4b50))
             central.append(le16(20))
             central.append(le16(20))
             central.append(le16(0x0800))
-            central.append(le16(0))
+            central.append(le16(method))
             central.append(le16(dosTime))
             central.append(le16(dosDate))
             central.append(le32(crc))
-            central.append(le32(size))
-            central.append(le32(size))
+            central.append(le32(packedSize))
+            central.append(le32(originalSize))
             central.append(le16(UInt16(name.count)))
             central.append(le16(0))
             central.append(le16(0))
@@ -10215,6 +10230,20 @@ enum SimpleZip {
         out.append(le32(centralOffset))
         out.append(le16(0))
         return out
+    }
+
+    /// zlib 输出去掉 2 字节头和 4 字节 adler32，得到 ZIP method 8 需要的 raw deflate。
+    private static func deflate(_ data: Data) -> Data? {
+        guard !data.isEmpty else { return nil }
+        var destination = [UInt8](repeating: 0, count: data.count + data.count / 1000 + 64)
+        let count = data.withUnsafeBytes { source -> Int in
+            guard let src = source.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return destination.withUnsafeMutableBufferPointer { dst in
+                compression_encode_buffer(dst.baseAddress!, dst.count, src, data.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard count > 6 else { return nil }
+        return Data(destination[2..<(count - 4)])
     }
 
     private static func dosStamp(_ date: Date) -> (UInt16, UInt16) {
@@ -10881,5 +10910,52 @@ final class HandlebarVolumeSettingsController: UITableViewController {
         UserDefaults.standard.set(mappings[indexPath.row].1, forKey: "handlebarVolumeMapping")
         tableView.reloadData()
         NotificationCenter.default.post(name: .handlebarVolumeChanged, object: nil)
+    }
+}
+
+// MARK: - 快捷指令（App Intents，1.5.33）
+
+extension Notification.Name {
+    static let carWithinStartCasting = Notification.Name("CarWithin.startCasting")
+    static let carWithinStopCasting = Notification.Name("CarWithin.stopCasting")
+}
+
+@available(iOS 16.0, *)
+struct CarWithinStartCastingIntent: AppIntent {
+    static var title: LocalizedStringResource = "开始投屏"
+    static var description = IntentDescription("打开 CarWithin 并开始投屏。")
+    static var openAppWhenRun = true
+
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .carWithinStartCasting, object: nil)
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
+struct CarWithinStopCastingIntent: AppIntent {
+    static var title: LocalizedStringResource = "停止投屏"
+    static var description = IntentDescription("打开 CarWithin 并停止当前投屏。")
+    static var openAppWhenRun = true
+
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .carWithinStopCasting, object: nil)
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
+struct CarWithinShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: CarWithinStartCastingIntent(),
+            phrases: ["用 \(.applicationName) 开始投屏", "开始投屏"],
+            shortTitle: "开始投屏",
+            systemImageName: "play.circle.fill")
+        AppShortcut(
+            intent: CarWithinStopCastingIntent(),
+            phrases: ["用 \(.applicationName) 停止投屏", "停止投屏"],
+            shortTitle: "停止投屏",
+            systemImageName: "stop.circle.fill")
     }
 }

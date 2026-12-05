@@ -20,7 +20,7 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     var savedID: UUID? { defaults.string(forKey: "antBMSPeripheral").flatMap(UUID.init(uuidString:)) }
     var savedName: String { defaults.string(forKey: "antBMSName") ?? "未选择" }
     var savedFamily: BMSFamily? { savedID.flatMap { rememberedFamily(for: $0) } }
-    private struct Link { let writer: CBCharacteristic; let reader: CBCharacteristic }
+    private struct Link { let writer: CBCharacteristic; let reader: CBCharacteristic; let priority: Int }
     private let defaults: UserDefaults
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
@@ -326,12 +326,18 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
                     (channel.notify.isEmpty || c.uuid==CBUUID(string:channel.notify)) && (c.properties.contains(.notify)||c.properties.contains(.indicate))
                 }
                 for writer in writers {for reader in readers where links.count<24 {
-                    if !links.contains(where:{$0.writer === writer && $0.reader === reader}) {links.append(Link(writer:writer,reader:reader))}
+                    if !links.contains(where:{$0.writer === writer && $0.reader === reader}) {
+                        links.append(Link(writer:writer,reader:reader,
+                                          priority:selectedFamily.channels.firstIndex(of: channel) ?? 0))
+                    }
                 }}
             }
         }
         remainingServices-=1
-        if remainingServices==0 {nextChannel()}
+        if remainingServices==0 {
+            links.sort { $0.priority < $1.priority }
+            nextChannel()
+        }
     }
     private func nextChannel() {
         guard let item=peripheral,item.state == .connected else{return}
@@ -372,7 +378,13 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     func peripheral(_ item:CBPeripheral,didWriteValueFor characteristic:CBCharacteristic,error:Error?) {
         guard item === peripheral,characteristic === writer else{return}
         writePending=false
-        if error != nil {failConnection("BMS 读取请求发送失败")}else{pumpWrites()}
+        if error != nil {
+            if selectedFamily == .ant, lastValidAt == nil, linkIndex + 1 < links.count {
+                nextChannel()
+            } else {
+                failConnection("BMS 读取请求发送失败")
+            }
+        }else{pumpWrites()}
     }
     func peripheralIsReady(toSendWriteWithoutResponse item:CBPeripheral) {if item === peripheral{pumpWrites()}}
     private func tick() {

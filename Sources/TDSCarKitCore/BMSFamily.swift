@@ -25,7 +25,7 @@ public enum BMSFamily: String, CaseIterable, Codable {
     }
     public var protocolDescription: String {
         switch self {
-        case .ant: "ANT · FFE0/FFE1"
+        case .ant: "ANT · FFE0/FFE1 · FFE2/FFE3 · FFE4/FFE5"
         case .yanyang: "YYBMS B / 旧 A"
         case .jikong: "JK02 24S / 32S、JK04"
         case .lanbao: "FA50 双表"
@@ -36,7 +36,7 @@ public enum BMSFamily: String, CaseIterable, Codable {
     public var supportsGATT: Bool { true }
     public var supportDescription: String {
         switch self {
-        case .ant: return CWL("只读实时帧；沿用已验证的 ANT 通道。")
+        case .ant: return CWL("只读实时帧；依次尝试 ANT 的 FFE0/FFE2/FFE4 蓝牙通道。")
         case .yanyang: return CWL("B 代与旧 A 基础布局；旧 A 的电流方向和 SOC 未确认，隐藏相关值。")
         case .jikong: return CWL("JK02 24S / 32S；JK04 仅单体、总压和均衡，不提供电流或 SOC。")
         case .lanbao: return CWL("FA50 双表及中继信息；没有逐串网格、MOS 或 SOH。匹配码可在本机配置。")
@@ -54,7 +54,14 @@ public enum BMSFamily: String, CaseIterable, Codable {
     }
     public var channels: [Channel] {
         switch self {
-        case .ant, .jikong: return [.init("FFE0", "FFE1", "FFE1")]
+        case .ant:
+            return [
+                .init("FFE0", "FFE1", "FFE1"),
+                .init("FFE2", "FFE3", "FFE3"), .init("FFE4", "FFE5", "FFE5"),
+                .init("FFE0", "FFE2", "FFE3"), .init("FFE0", "FFE3", "FFE2"),
+                .init("FFE0", "FFE4", "FFE5"), .init("FFE0", "FFE5", "FFE4")
+            ]
+        case .jikong: return [.init("FFE0", "FFE1", "FFE1")]
         case .yanyang: return [.init("FFE0", "FFE2", "FFE1"), .init("FFE0", "FFE1", "FFE1"),
             .init("FEE9", "D44BC439-ABFD-45A2-B575-925416129600", "FEE1"),
             .init("FEE9", "8EC90001-F315-4F60-9FB8-838830DAEA50", "8EC90002-F315-4F60-9FB8-838830DAEA50")]

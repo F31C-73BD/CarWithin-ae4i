@@ -11332,6 +11332,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         runPhase = .running
         generation = UUID()
         startedAt = Date()
+        lastPushedSecond = -1
         uploadPending = false
         environmentFailed = false
         lastReport = nil
@@ -11569,14 +11570,17 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runPortRelease() {
         beginStep("2")
-        let ports: [UInt16] = [7000, 10922, 10711, 10710]
-        let busy = ports.filter { !PortProbe.isFree($0) }
-        if busy.isEmpty {
-            completeStep("2", .ok, detail: CWL("空闲")) { me in me.runVersion() }
-        } else {
-            environmentFailed = true
-            failStep("2", CWL("被占用：{1}", [busy.map { String() }.joined(separator: ",")]),
-                     reason: CWL("端口仍被占用：结束官方 App/其他投屏，等 3 秒再试。"), upload: false)
+        // 刚停完投屏时端口可能还在 TIME_WAIT，等 1.2 秒再判定。
+        schedule(1.2) { me in
+            let ports: [UInt16] = [7000, 10922, 10711, 10710]
+            let busy = ports.filter { !PortProbe.isFree($0) }
+            if busy.isEmpty {
+                me.completeStep("2", .ok, detail: CWL("空闲")) { me in me.runVersion() }
+            } else {
+                me.environmentFailed = true
+                me.failStep("2", CWL("被占用：{1}", [busy.map { String($0) }.joined(separator: ",")]),
+                            reason: CWL("端口仍被占用：结束官方 App/其他投屏，等 3 秒再试。"), upload: false)
+            }
         }
     }
 
@@ -11667,7 +11671,7 @@ final class OneClickDiagnosisViewController: UIViewController {
             completeStep("9", .ok, detail: CWL("空闲")) { me in me.runPXC() }
         } else {
             environmentFailed = true
-            failStep("9", CWL("被占用：{1}", [busy.map { String() }.joined(separator: ",")]),
+            failStep("9", CWL("被占用：{1}", [busy.map { String($0) }.joined(separator: ",")]),
                      reason: CWL("端口被占：关官方 App/其他投屏。"), upload: false)
         }
     }
@@ -11756,14 +11760,18 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runCarPlayPort() {
         beginStep("19")
-        let busy = !PortProbe.isFree(7000)
-        let hasMFi = owner?.diagnosticHasMFi == true
-        if busy, hasMFi {
-            completeStep("19", .ok, detail: CWL("7000 已监听 · MFi 已加载")) { me in me.runControlConnection() }
-        } else if !hasMFi {
-            failStep("19", CWL("MFi 缺失"), reason: CWL("MFi 缺失：不上传，重新导入身份。"), upload: false)
-        } else {
-            completeStep("19", .warn, detail: CWL("7000 未监听")) { me in me.runControlConnection() }
+        // 从这里开始要让用户看到真实 CarPlay 画面（19–24 步），先切回 CarPlay。
+        owner?.diagnosticUpdatePage(nil)
+        schedule(0.8) { me in
+            let busy = !PortProbe.isFree(7000)
+            let hasMFi = me.owner?.diagnosticHasMFi == true
+            if busy, hasMFi {
+                me.completeStep("19", .ok, detail: CWL("7000 已监听 · MFi 已加载")) { me in me.runControlConnection() }
+            } else if !hasMFi {
+                me.failStep("19", CWL("MFi 缺失"), reason: CWL("MFi 缺失：不上传，重新导入身份。"), upload: false)
+            } else {
+                me.completeStep("19", .warn, detail: CWL("7000 未监听")) { me in me.runControlConnection() }
+            }
         }
     }
 

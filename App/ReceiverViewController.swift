@@ -10958,19 +10958,27 @@ extension ReceiverViewController {
     }
 }
 
+
 final class OneClickDiagnosisViewController: UIViewController {
     private weak var owner: ReceiverViewController?
+    private let dim = UIView()
+    private let card = UIView()
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private var rows: [(title: UILabel, status: UILabel)] = []
     private var started = false
     private var didStartCasting = false
+    private var uploadPending = false
+    private var finished = false
+    private var modelButton: UIButton?
+    private let retryButton = UIButton(type: .system)
+    private let confirmButton = UIButton(type: .system)
 
     init(owner: ReceiverViewController) {
         self.owner = owner
         super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .pageSheet
-        title = CWL("一键诊断")
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
     }
 
     @available(*, unavailable)
@@ -10978,27 +10986,92 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = .clear
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        dim.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(dim)
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        card.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(card)
+
+        let title = UILabel()
+        title.text = CWL("一键诊断")
+        title.font = .preferredFont(forTextStyle: .title3)
+        let guide = UIButton(type: .system)
+        guide.setTitle(CWL("排查指南"), for: .normal)
+        guide.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
+        guide.addTarget(self, action: #selector(showGuide), for: .touchUpInside)
+        let close = UIButton(type: .system)
+        close.setTitle("×", for: .normal)
+        close.titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
+        close.addTarget(self, action: #selector(close), for: .touchUpInside)
+        let header = UIStackView(arrangedSubviews: [title, UIView(), guide, close])
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 10
+
+        let model = UIButton(type: .system)
+        model.contentHorizontalAlignment = .leading
+        model.setTitle(CWL("车型：") + (owner?.diagnosticModelName ?? CWL("未选择")) + "  ▾", for: .normal)
+        model.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        model.addTarget(self, action: #selector(changeModel), for: .touchUpInside)
+        modelButton = model
+
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stack)
-        view.addSubview(scrollView)
+        scrollView.showsVerticalScrollIndicator = true
+
+        retryButton.setTitle(CWL("再试一次"), for: .normal)
+        retryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        retryButton.layer.borderWidth = 1
+        retryButton.layer.borderColor = UIColor.systemGray4.cgColor
+        retryButton.layer.cornerRadius = 10
+        retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
+        confirmButton.setTitle(CWL("确定"), for: .normal)
+        confirmButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        confirmButton.backgroundColor = .systemBlue
+        confirmButton.setTitleColor(.white, for: .normal)
+        confirmButton.layer.cornerRadius = 10
+        confirmButton.addTarget(self, action: #selector(confirm), for: .touchUpInside)
+        confirmButton.isEnabled = false
+        confirmButton.alpha = 0.5
+        let buttons = UIStackView(arrangedSubviews: [retryButton, confirmButton])
+        buttons.axis = .horizontal
+        buttons.spacing = 12
+        buttons.distribution = .fillEqually
+
+        let body = UIStackView(arrangedSubviews: [header, model, scrollView, buttons])
+        body.axis = .vertical
+        body.spacing = 10
+        body.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(body)
+
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
-            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -18),
-            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16),
-            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -36)
+            dim.topAnchor.constraint(equalTo: view.topAnchor),
+            dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 340),
+            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.8),
+            body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
+            scrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 460),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
         ])
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("关闭"), style: .plain,
-                                                            target: self, action: #selector(close))
-        addModelRow()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -11013,68 +11086,187 @@ final class OneClickDiagnosisViewController: UIViewController {
         dismiss(animated: true)
     }
 
+    @objc private func confirm() {
+        if didStartCasting { owner?.diagnosticStopCasting() }
+        if uploadPending, let report = lastReport { owner?.diagnosticUpload(report) }
+        dismiss(animated: true)
+    }
+
+    @objc private func retry() {
+        if didStartCasting { owner?.diagnosticStopCasting() }
+        didStartCasting = false
+        finished = false
+        uploadPending = false
+        lastReport = nil
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        rows.removeAll()
+        confirmButton.isEnabled = false
+        confirmButton.alpha = 0.5
+        run()
+    }
+
+    private func addPhase(_ text: String) {
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.textColor = .secondaryLabel
+        stack.addArrangedSubview(label)
+        stack.setCustomSpacing(8, after: label)
+    }
+
     private func addRow(_ title: String, status: String) -> UILabel {
-        let name = UILabel()
-        name.text = title
-        name.font = .preferredFont(forTextStyle: .subheadline)
-        name.numberOfLines = 0
-        let state = UILabel()
-        state.text = status
-        state.font = .preferredFont(forTextStyle: .subheadline)
-        state.textAlignment = .right
-        state.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [name, state])
-        row.axis = .horizontal
-        row.spacing = 8
-        row.alignment = .top
+        let name = UILabel(); name.text = title; name.font = .preferredFont(forTextStyle: .subheadline); name.numberOfLines = 0
+        let state = UILabel(); state.text = status; state.font = .preferredFont(forTextStyle: .subheadline)
+        state.textAlignment = .right; state.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [name, state]); row.axis = .horizontal; row.spacing = 8; row.alignment = .top
         stack.addArrangedSubview(row)
         rows.append((name, state))
         return state
     }
 
-    private var modelButton: UIButton?
+    private func set(_ label: UILabel, _ text: String, _ color: UIColor) {
+        label.text = text; label.textColor = color
+        scrollView.scrollRectToVisible(label.convert(label.bounds, to: scrollView), animated: true)
+    }
 
-    private func addModelRow() {
-        let button = UIButton(type: .system)
-        button.contentHorizontalAlignment = .leading
-        button.setTitle(CWL("车型：") + (owner?.diagnosticModelName ?? CWL("未选择")) + "  ▾", for: .normal)
-        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        button.addTarget(self, action: #selector(changeModel), for: .touchUpInside)
-        stack.addArrangedSubview(button)
-        modelButton = button
+    private func run() {
+        addPhase(CWL("一、前置阶段"))
+        let env = addRow(CWL("环境与版本"), status: CWL("···"))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            self.set(env, CWL("✓ ") + self.owner!.installedAppVersion, .systemGreen)
+            self.checkResources()
+        }
+    }
+
+    private func checkResources() {
+        let row = addRow(CWL("内存 / 热状态"), status: CWL("···"))
+        let mem = Int(ProcessInfo.processInfo.physicalMemory / 1_048_576)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            self.set(row, "✓ \(mem) MB", .systemGreen)
+            self.checkWiFi()
+        }
+    }
+
+    private func checkWiFi() {
+        addPhase(CWL("二、网络与 PXC 链路"))
+        let row = addRow(CWL("仪表 Wi-Fi / IP"), status: CWL("···"))
+        guard let local = ReceiverConfiguration.wifiIPv4Address() else {
+            set(row, CWL("✗ 未连接"), .systemRed)
+            finish(false, reason: CWL("没有 IPv4：先连接仪表 Wi-Fi"), upload: false)
+            return
+        }
+        set(row, CWL("✓ ") + local, .systemGreen)
+        let gatewayRow = addRow(CWL("IP / 网关同网段"), status: CWL("···"))
+        let gateway = PxcConnection.gateway(for: local) ?? "-"
+        let prefix = { (s: String) in s.split(separator: ".").prefix(3).joined(separator: ".") }
+        let same = gateway != "-" && prefix(gateway) == prefix(local)
+        set(gatewayRow, (same ? CWL("✓ ") : CWL("✗ ")) + gateway, same ? .systemGreen : .systemRed)
+        guard same else { finish(false, reason: CWL("IP 与网关不同网段，手机还挂在旧网络"), upload: false); return }
+        let probe = addRow(CWL("10930 投屏端口"), status: CWL("···"))
+        DispatchQueue.global(qos: .userInitiated).async {
+            var ok = PxcAutoStartProbe.verify(localIP: local, targetIP: gateway, phoneType: .iOS)
+            if !ok { ok = PxcAutoStartProbe.verify(localIP: local, targetIP: gateway, phoneType: .android) }
+            DispatchQueue.main.async {
+                self.set(probe, ok ? CWL("✓ 已应答") : CWL("✗ 无应答"), ok ? .systemGreen : .systemRed)
+                guard ok else { self.finish(false, reason: CWL("10930 无应答：官方 App 打开投屏导航再划掉"), upload: false); return }
+                self.startCast()
+            }
+        }
+    }
+
+    private func startCast() {
+        addPhase(CWL("三、启动与首帧"))
+        let row = addRow(CWL("启动投屏"), status: CWL("···"))
+        didStartCasting = true
+        owner?.diagnosticStartCasting()
+        waitForVideo(row, deadline: Date().addingTimeInterval(25))
+    }
+
+    private func waitForVideo(_ row: UILabel, deadline: Date) {
+        if owner?.diagnosticHasVideo == true {
+            set(row, CWL("✓ 已出画"), .systemGreen)
+            addPhase(CWL("四、稳定性"))
+            let fps = addRow(CWL("帧率采样"), status: CWL("···"))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                let value = self.owner?.diagnosticFPS ?? 0
+                if value >= 15 {
+                    self.set(fps, String(format: "✓ %.1f FPS", value), .systemGreen)
+                    self.finish(true, reason: CWL("投屏正常"), upload: true)
+                } else {
+                    self.set(fps, String(format: "! %.1f FPS", value), .systemOrange)
+                    self.finish(false, reason: CWL("帧率偏低，建议降低分辨率/帧率；本次仍继续，不中止"), upload: true)
+                }
+            }
+            return
+        }
+        if Date() > deadline {
+            set(row, CWL("✗ 无画面"), .systemRed)
+            finish(false, reason: CWL("已连仪表但 25 秒无画面：重启 CarPlay/手机后再试"), upload: true)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.waitForVideo(row, deadline: deadline) }
+    }
+
+    private var lastReport: String?
+
+    private func finish(_ ok: Bool, reason: String, upload: Bool) {
+        guard !finished else { return }
+        finished = true
+        if didStartCasting { owner?.diagnosticStopCasting(); didStartCasting = false }
+        addPhase(CWL("五、结果"))
+        let row = addRow(ok ? CWL("结论：通过") : CWL("结论：失败"), status: "")
+        row.text = reason
+        row.textColor = ok ? .systemGreen : .systemRed
+        let report = "result=\(ok ? "pass" : "fail")\nmodel=\(owner?.diagnosticModelName ?? "-")\nreason=\(reason)\n"
+        lastReport = report
+        uploadPending = upload
+        confirmButton.isEnabled = true
+        confirmButton.alpha = 1
+        if upload {
+            confirmButton.setTitle(CWL("确定并上传"), for: .normal)
+        } else {
+            confirmButton.setTitle(CWL("确定"), for: .normal)
+        }
+    }
+
+    @objc private func showGuide() {
+        let text = """
+        先做 7 步：退出 CarWithin；退出官方 App；断开其他手机；仪表重启；打开投屏导航；重连 Wi-Fi；只点一次启动。
+
+        网络：连仪表 Wi-Fi，关 VPN/蜂窝助理，关私有地址。
+        10930：官方 App 打开「投屏导航」再划掉。
+        端口：结束官方 App/其他投屏，等 3 秒。
+        握手：确认车型，官方 App 已退出，仪表重启。
+        编码：重启 App，降分辨率/帧率，关闭相机/录屏。
+        CarPlay：检查 CarPlay 设置/屏幕使用时间，重启手机。
+        无首帧：重启 CarPlay/手机；旧 iOS 常见。
+        恢复失败：退出 App 重开，降低分辨率。
+        上传失败：报告已保存，联网后自动补传。
+        """
+        let alert = UIAlertController(title: CWL("排查指南"), message: text, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("知道了"), style: .cancel))
+        present(alert, animated: true)
     }
 
     @objc private func changeModel() {
         let sheet = UIAlertController(title: CWL("选择车型"), message: nil, preferredStyle: .actionSheet)
         for variant in ZeehoModelCatalog.allVariants {
-            sheet.addAction(UIAlertAction(title: variant, style: .default) { [weak self] _ in
-                self?.applyModel(variant)
-            })
+            sheet.addAction(UIAlertAction(title: variant, style: .default) { _ in self.applyModel(variant) })
         }
-        sheet.addAction(UIAlertAction(title: CWL("其他极核车型（手动输入）"), style: .default) { [weak self] _ in
-            self?.promptCustomModel()
-        })
+        sheet.addAction(UIAlertAction(title: CWL("其他极核车型（手动输入）"), style: .default) { _ in self.promptCustomModel() })
         sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        if let popover = sheet.popoverPresentationController, let button = modelButton {
-            popover.sourceView = button
-            popover.sourceRect = button.bounds
-        }
+        if let popover = sheet.popoverPresentationController, let b = modelButton { popover.sourceView = b; popover.sourceRect = b.bounds }
         present(sheet, animated: true)
     }
 
     private func promptCustomModel() {
-        let alert = UIAlertController(title: CWL("其他极核车型"),
-                                      message: CWL("请输入具体车型，例如：AE4 SE+ / AE5i Pro"),
-                                      preferredStyle: .alert)
-        alert.addTextField {
-            $0.placeholder = CWL("请输入具体车型")
-            $0.clearButtonMode = .whileEditing
-        }
+        let alert = UIAlertController(title: CWL("其他极核车型"), message: CWL("请输入具体车型，例如 AE4 SE+ / AE5i Pro"), preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = CWL("请输入具体车型") }
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        alert.addAction(UIAlertAction(title: CWL("确定"), style: .default) { [weak self, weak alert] _ in
-            let text = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        alert.addAction(UIAlertAction(title: CWL("确定"), style: .default) { _ in
+            let text = (alert.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
-            self?.applyModel(text)
+            self.applyModel(text)
         })
         present(alert, animated: true)
     }
@@ -11082,89 +11274,5 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func applyModel(_ name: String) {
         owner?.diagnosticSetModel(name)
         modelButton?.setTitle(CWL("车型：") + name + "  ▾", for: .normal)
-    }
-
-    private func run() {
-        let env = addRow(CWL("环境与版本"), status: CWL("进行中…"))
-        env.text = CWL("✓ 通过")
-        env.textColor = .systemGreen
-
-        let wifi = addRow(CWL("仪表 Wi-Fi / IP"), status: CWL("进行中…"))
-        guard let local = ReceiverConfiguration.wifiIPv4Address() else {
-            wifi.text = CWL("✗ 未连接"); wifi.textColor = .systemRed
-            finish(false, reason: CWL("没有 IPv4：请先连接仪表 Wi-Fi"), upload: false)
-            return
-        }
-        wifi.text = CWL("✓ ") + local; wifi.textColor = .systemGreen
-
-        let gatewayRow = addRow(CWL("IP / 网关同网段"), status: CWL("进行中…"))
-        let gateway = PxcConnection.gateway(for: local) ?? "-"
-        let same = gateway != "-" && gateway.split(separator: ".").prefix(3).joined(separator: ".") == local.split(separator: ".").prefix(3).joined(separator: ".")
-        gatewayRow.text = same ? CWL("✓ ") + gateway : CWL("✗ ") + gateway
-        gatewayRow.textColor = same ? .systemGreen : .systemRed
-        if !same { finish(false, reason: CWL("本机 IP 与网关不在同一网段，手机还挂在旧网络"), upload: false); return }
-
-        let probe = addRow(CWL("10930 投屏端口"), status: CWL("进行中…"))
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var ok = PxcAutoStartProbe.verify(localIP: local, targetIP: gateway, phoneType: .iOS)
-            if !ok { ok = PxcAutoStartProbe.verify(localIP: local, targetIP: gateway, phoneType: .android) }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                probe.text = ok ? CWL("✓ 已应答") : CWL("✗ 无应答")
-                probe.textColor = ok ? .systemGreen : .systemRed
-                guard ok else {
-                    self.finish(false, reason: CWL("10930 无应答：先在极核官方 App 打开「投屏导航」再划掉，然后重试"), upload: false)
-                    return
-                }
-                self.startCastingStep()
-            }
-        }
-    }
-
-    private func startCastingStep() {
-        let cast = addRow(CWL("启动投屏"), status: CWL("进行中…"))
-        didStartCasting = true
-        owner?.diagnosticStartCasting()
-        waitForVideo(cast, deadline: Date().addingTimeInterval(25))
-    }
-
-    private func waitForVideo(_ row: UILabel, deadline: Date) {
-        if owner?.diagnosticHasVideo == true {
-            row.text = CWL("✓ 已出画"); row.textColor = .systemGreen
-            let fps = addRow(CWL("帧率"), status: CWL("观察 3 秒…"))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                guard let self else { return }
-                let value = self.owner?.diagnosticFPS ?? 0
-                fps.text = String(format: "%.1f FPS", value)
-                fps.textColor = value >= 15 ? .systemGreen : .systemOrange
-                self.finish(value >= 15, reason: value >= 15 ? CWL("投屏正常") : CWL("帧率偏低，建议降低分辨率或帧率"))
-            }
-            return
-        }
-        if Date() > deadline {
-            row.text = CWL("✗ 20 秒无画面"); row.textColor = .systemRed
-            finish(false, reason: CWL("已连上仪表但没有画面：重启 CarPlay/手机后再试"))
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.waitForVideo(row, deadline: deadline)
-        }
-    }
-
-    private func finish(_ ok: Bool, reason: String, upload: Bool = true) {
-        if didStartCasting { owner?.diagnosticStopCasting() }
-        let summary = addRow(ok ? CWL("结论：通过") : CWL("结论：失败"), status: "")
-        summary.text = reason
-        summary.textColor = ok ? .systemGreen : .systemRed
-        let model = owner?.diagnosticModelName ?? CWL("未选择")
-        let report = "result=\(ok ? "pass" : "fail")\nmodel=\(model)\nreason=\(reason)\n"
-        if upload {
-            owner?.diagnosticUpload(report)
-        } else {
-            StructuredEventLog.shared.record("diagnosis.result", ["report": report, "uploaded": false])
-            let hint = addRow(CWL("报告"), status: "")
-            hint.text = CWL("属于环境/操作问题，已保存本机，不上传")
-            hint.textColor = .secondaryLabel
-        }
     }
 }

@@ -100,7 +100,7 @@ enum DiagnosisCatalog {
             .init("8", "10930 探测", phase: "二、网络与 PXC 链路",
                   action: "发发现包，3 秒超时，重试 2 次；记录耗时",
                   screen: "无", failure: "无应答 → 终止",
-                  fix: "官方 App 打开「投屏导航」再划掉，等 3 秒重试。", upload: false),
+                  fix: "官方 App 打开「投屏导航」再划掉，等 3 秒重试；AE8 必须先在官方 App 打开投屏导航。", upload: false),
             .init("9", "端口绑定", phase: "二、网络与 PXC 链路",
                   action: "10922/10711/10710 监听",
                   screen: "无", failure: "被占 → 终止",

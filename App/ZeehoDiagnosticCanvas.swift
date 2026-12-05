@@ -109,11 +109,11 @@ final class ZeehoDiagnosticCanvas {
         context.setFillColor(CGColor(red: 0.031, green: 0.043, blue: 0.078, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
 
-        let titleSize = max(22, height * 0.075)
-        let subSize = max(12, height * 0.04)
-        let phaseSize = max(13, height * 0.046)
-        let lineSize = max(14, height * 0.056)
-        let footSize = max(10, height * 0.032)
+        let titleSize = max(20, height * 0.065)
+        let subSize = max(11, height * 0.036)
+        let phaseSize = max(12, height * 0.042)
+        let lineSize = max(13, height * 0.049)
+        let footSize = max(9, height * 0.03)
 
         drawText(page.title, in: context, x: margin, y: height - margin - titleSize,
                  maxWidth: width - margin * 2 - width * 0.18, size: titleSize, bold: true,
@@ -197,7 +197,7 @@ final class ZeehoDiagnosticCanvas {
         var index = start
         while index < rows.count {
             let row = rows[index]
-            if y + row.height > bottom + 0.5 { break }
+            if y - row.height < bottom - 0.5 { break }
             if row.isPhase {
                 drawText(row.text, in: context, x: x, y: y - phaseSize,
                          maxWidth: width, size: phaseSize, bold: true,
@@ -206,17 +206,17 @@ final class ZeehoDiagnosticCanvas {
                 drawStep(step, currentID: currentID, x: x, width: width,
                          y: y - lineSize, lineSize: lineSize, context: context)
             }
-            y += row.height
+            y -= row.height
             index += 1
         }
 
         if start > 0 {
-            drawText("↑", in: context, x: x + width / 2, y: top + phaseSize * 0.2,
+            drawText("↑", in: context, x: x + width / 2, y: top + phaseSize * 0.4,
                      maxWidth: 30, size: phaseSize * 0.8, bold: true,
                      color: CGColor(red: 0.45, green: 0.5, blue: 0.6, alpha: 1))
         }
         if index < rows.count {
-            drawText("…", in: context, x: x + width / 2, y: bottom - phaseSize * 1.1,
+            drawText("…", in: context, x: x + width / 2, y: bottom + phaseSize * 0.6,
                      maxWidth: 30, size: phaseSize * 0.9, bold: true,
                      color: CGColor(red: 0.45, green: 0.5, blue: 0.6, alpha: 1))
         }

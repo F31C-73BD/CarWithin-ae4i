@@ -8132,7 +8132,7 @@ extension ReceiverViewController {
             """
             let statsCSV = "time,fps,bitrate_mbps,width,height\n" +
                 "\(ISO8601DateFormatter().string(from: Date())),\(String(format: "%.1f", currentZeehoFPS ?? 0))," +
-                "\(String(format: "%.2f", Double(currentZeehoBitrateBps) / 1_000_000.0))," +
+                "\(String(format: "%.2f", Double(currentZeehoBitrateBps ?? 0) / 1_000_000.0))," +
                 "\(zeehoSourcePreset?.width ?? 0),\(zeehoSourcePreset?.height ?? 0)\n"
             let zip = SimpleZip.archive(entries: [
                 ("diagnostic.txt", Data(payload.text.utf8)),

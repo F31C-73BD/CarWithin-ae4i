@@ -10930,7 +10930,7 @@ extension ReceiverViewController {
     }
 
     var diagnosticHasVideo: Bool { displayedVideo }
-    var diagnosticFPS: Double { currentZeehoFPS }
+    var diagnosticFPS: Double { currentZeehoFPS ?? 0 }
 
     func diagnosticStartCasting() {
         if !running { toggleReceiver() }

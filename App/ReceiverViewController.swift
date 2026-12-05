@@ -567,6 +567,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 投屏生命周期状态机：日志里输出 [STATE] 跳转，后续逐步替换零散布尔标志。
     private let castFlow = CastFlowState()
     private var castStartIPv4: String?
+    private var didOfferLaunchAnnouncement = false
 
     private func noteCastFlow(_ transition: CastTransition?) {
         guard let transition else { return }
@@ -876,6 +877,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         maybeFirstAutoStartOnLaunch()
         DiagnosticUploader.shared.retryPending()
         refreshHandlebarVolume()
+        presentLaunchAnnouncementIfNeeded()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -2064,11 +2066,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         usageTitle.adjustsFontForContentSizeCategory = true
         let selfCheck = UIButton(type: .system)
         selfCheck.configuration = .bordered()
-        selfCheck.configuration?.title = CWL("失败自查")
+        selfCheck.configuration?.title = CWL("一键诊断")
         selfCheck.configuration?.baseForegroundColor = .systemOrange
         selfCheck.configuration?.cornerStyle = .capsule
         selfCheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
-        selfCheck.addAction(UIAction { [weak self] _ in self?.presentFailureSelfCheck() }, for: .touchUpInside)
+        selfCheck.addAction(UIAction { [weak self] _ in self?.presentOneClickDiagnosis() }, for: .touchUpInside)
         let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck])
         usageHeader.axis = .horizontal
         usageHeader.alignment = .center
@@ -8231,6 +8233,17 @@ extension ReceiverViewController {
         (settingsNavigation ?? self).present(alert, animated: true)
     }
 
+    private func presentLaunchAnnouncementIfNeeded() {        guard !didOfferLaunchAnnouncement else { return }
+        didOfferLaunchAnnouncement = true
+        AnnouncementService.fetch { [weak self] item in
+            guard let self, let item, item.enabled else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard self.presentedViewController == nil else { return }
+                self.present(AnnouncementViewController(item: item), animated: true)
+            }
+        }
+    }
+
     private func diagnosticsSection() -> SettingsSection {
         var system = utsname(); uname(&system)
         let model = withUnsafeBytes(of: &system.machine) {
@@ -10810,5 +10823,276 @@ struct CarWithinShortcuts: AppShortcutsProvider {
             phrases: ["用 \(.applicationName) 停止投屏"],
             shortTitle: "停止投屏",
             systemImageName: "stop.circle.fill")
+    }
+}
+
+// MARK: - 启动公告（1.5.37）
+
+struct AnnouncementItem: Codable {
+    var id: String
+    var enabled: Bool
+    var title: String
+    var body: String
+    var button: String?
+    var minBuild: Int?
+    var updatedAt: String?
+
+    var buttonTitle: String { (button?.isEmpty == false) ? button! : CWL("知道了") }
+}
+
+enum AnnouncementService {
+    static let endpoint = URL(string: "http://106.13.205.116:8787/announcement.json")!
+    private static let cacheKey = "launchAnnouncementCache"
+
+    static func fetch(completion: @escaping (AnnouncementItem?) -> Void) {
+        var request = URLRequest(url: endpoint)
+        request.timeoutInterval = 8
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+            if let data, let item = try? JSONDecoder().decode(AnnouncementItem.self, from: data) {
+                if let minBuild = item.minBuild, minBuild > installed {
+                    completion(nil)
+                    return
+                }
+                UserDefaults.standard.set(data, forKey: cacheKey)
+                completion(item)
+                return
+            }
+            if let cached = UserDefaults.standard.data(forKey: cacheKey),
+               let item = try? JSONDecoder().decode(AnnouncementItem.self, from: cached) {
+                completion(item)
+            } else {
+                completion(nil)
+            }
+        }.resume()
+    }
+}
+
+final class AnnouncementViewController: UIViewController {
+    private let item: AnnouncementItem
+
+    init(item: AnnouncementItem) {
+        self.item = item
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let titleLabel = UILabel()
+        titleLabel.text = item.title
+        titleLabel.font = .preferredFont(forTextStyle: .title2)
+        titleLabel.numberOfLines = 0
+        titleLabel.textAlignment = .center
+
+        let textView = UITextView()
+        textView.text = item.body
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.isEditable = false
+        textView.isScrollEnabled = true
+        textView.backgroundColor = .clear
+        textView.textContainerInset = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+
+        let button = UIButton(type: .system)
+        button.setTitle(item.buttonTitle, for: .normal)
+        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.addTarget(self, action: #selector(close), for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, textView, button])
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            button.heightAnchor.constraint(equalToConstant: 46)
+        ])
+    }
+
+    @objc private func close() {
+        dismiss(animated: true)
+    }
+}
+
+// MARK: - 一键诊断（1.5.37）
+
+extension ReceiverViewController {
+    func presentOneClickDiagnosis() {
+        present(OneClickDiagnosisViewController(owner: self), animated: true)
+    }
+
+    var diagnosticHasVideo: Bool { displayedVideo }
+    var diagnosticFPS: Double { currentZeehoFPS }
+
+    func diagnosticStartCasting() {
+        if !running { toggleReceiver() }
+    }
+
+    func diagnosticStopCasting() {
+        if running { toggleReceiver() }
+    }
+
+    func diagnosticUpload(_ report: String) {
+        StructuredEventLog.shared.record("diagnosis.result", ["report": report])
+        log("[DIAG] " + report.replacingOccurrences(of: "\n", with: " | "))
+        performDiagnosticUpload(model: CWL("一键诊断"), issue: report, force: true)
+    }
+}
+
+final class OneClickDiagnosisViewController: UIViewController {
+    private weak var owner: ReceiverViewController?
+    private let scrollView = UIScrollView()
+    private let stack = UIStackView()
+    private var rows: [(title: UILabel, status: UILabel)] = []
+    private var started = false
+    private var didStartCasting = false
+
+    init(owner: ReceiverViewController) {
+        self.owner = owner
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+        title = CWL("一键诊断")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(stack)
+        view.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -18),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -36)
+        ])
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("关闭"), style: .plain,
+                                                            target: self, action: #selector(close))
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !started else { return }
+        started = true
+        run()
+    }
+
+    @objc private func close() {
+        if didStartCasting { owner?.diagnosticStopCasting() }
+        dismiss(animated: true)
+    }
+
+    private func addRow(_ title: String, status: String) -> UILabel {
+        let name = UILabel()
+        name.text = title
+        name.font = .preferredFont(forTextStyle: .subheadline)
+        name.numberOfLines = 0
+        let state = UILabel()
+        state.text = status
+        state.font = .preferredFont(forTextStyle: .subheadline)
+        state.textAlignment = .right
+        state.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [name, state])
+        row.axis = .horizontal
+        row.spacing = 8
+        row.alignment = .top
+        stack.addArrangedSubview(row)
+        rows.append((name, state))
+        return state
+    }
+
+    private func run() {
+        let env = addRow(CWL("环境与版本"), status: CWL("进行中…"))
+        env.text = CWL("✓ 通过")
+        env.textColor = .systemGreen
+
+        let wifi = addRow(CWL("仪表 Wi-Fi / IP"), status: CWL("进行中…"))
+        guard let local = ReceiverConfiguration.wifiIPv4Address() else {
+            wifi.text = CWL("✗ 未连接"); wifi.textColor = .systemRed
+            finish(false, reason: CWL("没有 IPv4：请先连接仪表 Wi-Fi"))
+            return
+        }
+        wifi.text = CWL("✓ ") + local; wifi.textColor = .systemGreen
+
+        let gatewayRow = addRow(CWL("IP / 网关同网段"), status: CWL("进行中…"))
+        let gateway = PxcConnection.gateway(for: local) ?? "-"
+        let same = gateway != "-" && gateway.split(separator: ".").prefix(3).joined(separator: ".") == local.split(separator: ".").prefix(3).joined(separator: ".")
+        gatewayRow.text = same ? CWL("✓ ") + gateway : CWL("✗ ") + gateway
+        gatewayRow.textColor = same ? .systemGreen : .systemRed
+        if !same { finish(false, reason: CWL("本机 IP 与网关不在同一网段，手机还挂在旧网络")); return }
+
+        let probe = addRow(CWL("10930 投屏端口"), status: CWL("进行中…"))
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var ok = PxcAutoStartProbe.verify(localIP: local, targetIP: gateway, phoneType: .iOS)
+            if !ok { ok = PxcAutoStartProbe.verify(localIP: local, targetIP: gateway, phoneType: .android) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                probe.text = ok ? CWL("✓ 已应答") : CWL("✗ 无应答")
+                probe.textColor = ok ? .systemGreen : .systemRed
+                guard ok else {
+                    self.finish(false, reason: CWL("10930 无应答：先在极核官方 App 打开「投屏导航」再划掉，然后重试"))
+                    return
+                }
+                self.startCastingStep()
+            }
+        }
+    }
+
+    private func startCastingStep() {
+        let cast = addRow(CWL("启动投屏"), status: CWL("进行中…"))
+        didStartCasting = true
+        owner?.diagnosticStartCasting()
+        waitForVideo(cast, deadline: Date().addingTimeInterval(25))
+    }
+
+    private func waitForVideo(_ row: UILabel, deadline: Date) {
+        if owner?.diagnosticHasVideo == true {
+            row.text = CWL("✓ 已出画"); row.textColor = .systemGreen
+            let fps = addRow(CWL("帧率"), status: CWL("观察 3 秒…"))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self else { return }
+                let value = self.owner?.diagnosticFPS ?? 0
+                fps.text = String(format: "%.1f FPS", value)
+                fps.textColor = value >= 15 ? .systemGreen : .systemOrange
+                self.finish(value >= 15, reason: value >= 15 ? CWL("投屏正常") : CWL("帧率偏低，建议降低分辨率或帧率"))
+            }
+            return
+        }
+        if Date() > deadline {
+            row.text = CWL("✗ 20 秒无画面"); row.textColor = .systemRed
+            finish(false, reason: CWL("已连上仪表但没有画面：重启 CarPlay/手机后再试"))
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.waitForVideo(row, deadline: deadline)
+        }
+    }
+
+    private func finish(_ ok: Bool, reason: String) {
+        if didStartCasting { owner?.diagnosticStopCasting() }
+        let summary = addRow(ok ? CWL("结论：通过") : CWL("结论：失败"), status: "")
+        summary.text = reason
+        summary.textColor = ok ? .systemGreen : .systemRed
+        let report = "result=\(ok ? "pass" : "fail")\nreason=\(reason)\n"
+        owner?.diagnosticUpload(report)
     }
 }

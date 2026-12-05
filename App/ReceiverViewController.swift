@@ -1,4 +1,4 @@
-import UIKit
+﻿import UIKit
 import Darwin
 import SwiftUI
 import Combine
@@ -10949,12 +10949,12 @@ struct CarWithinShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: CarWithinStartCastingIntent(),
-            phrases: ["用 \(.applicationName) 开始投屏", "开始投屏"],
+            phrases: ["用 \(.applicationName) 开始投屏"],
             shortTitle: "开始投屏",
             systemImageName: "play.circle.fill")
         AppShortcut(
             intent: CarWithinStopCastingIntent(),
-            phrases: ["用 \(.applicationName) 停止投屏", "停止投屏"],
+            phrases: ["用 \(.applicationName) 停止投屏"],
             shortTitle: "停止投屏",
             systemImageName: "stop.circle.fill")
     }

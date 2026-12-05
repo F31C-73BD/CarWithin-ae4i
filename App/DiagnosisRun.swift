@@ -1,18 +1,36 @@
+import Darwin
 import Foundation
 
-/// 一键诊断的 24 步定义（1.5.45）。步骤 id 固定，报告和车机页都用它。
+/// 一键诊断的 30 步定义（1.5.46，0–29）。报告和车机页都用它。
 struct DiagnosisStepDef {
     let id: String
     let title: String
     let phase: String
+    /// 动作 / 检查内容（报告和指南用）。
+    let action: String
+    /// 这一步时车机显示什么：无 / 黑底页 / 动态测试图 / CarPlay。
+    let screen: String
+    /// 失败处理（用户可读）。
+    let failure: String
+    /// 解决办法（排查指南用）。
+    let fix: String
     /// 条件步骤：不适用时显示「跳过」，不计入失败。
     let optional: Bool
+    /// 失败时是否上传诊断包。
+    let upload: Bool
 
-    init(_ id: String, _ title: String, phase: String, optional: Bool = false) {
+    init(_ id: String, _ title: String, phase: String,
+         action: String, screen: String, failure: String, fix: String,
+         optional: Bool = false, upload: Bool = true) {
         self.id = id
         self.title = title
         self.phase = phase
+        self.action = action
+        self.screen = screen
+        self.failure = failure
+        self.fix = fix
         self.optional = optional
+        self.upload = upload
     }
 }
 
@@ -22,6 +40,8 @@ enum DiagnosisStepState: Equatable {
     case ok
     case warn
     case fail
+    /// 当前拿不到回执，只记录，不影响结论。
+    case info
     case skipped
 }
 
@@ -40,39 +60,153 @@ enum DiagnosisOutcome: Equatable {
     case aborted
 }
 
-/// 24 步完整链：前置 8 + 连接 6 + 车机页 6 + 专项 2 + 结果 2。
+/// 30 步完整链：前置 6 + 网络/PXC 10 + 编码/测试图 3 + CarPlay 9 + 恢复/汇总 3。
 enum DiagnosisCatalog {
     static func steps() -> [DiagnosisStepDef] {
         [
-            .init("stop", "停止旧投屏", phase: "一、前置"),
-            .init("version", "版本与机型", phase: "一、前置"),
-            .init("memory", "内存与热状态", phase: "一、前置"),
-            .init("disk", "可用存储", phase: "一、前置"),
-            .init("wifi", "Wi-Fi 与本机 IP", phase: "一、前置"),
-            .init("gateway", "IP / 网关同网段", phase: "一、前置"),
-            .init("port", "10930 投屏端口", phase: "一、前置"),
-            .init("target", "目标仪表 IP", phase: "一、前置"),
+            .init("0", "安全确认", phase: "一、前置阶段",
+                  action: "提示诊断会中断当前投屏，请停车操作；确认后停止旧投屏",
+                  screen: "无（PXC 未通）", failure: "用户取消 → 关闭面板",
+                  fix: "停在安全位置后重新开始。", upload: false),
+            .init("1", "环境隔离", phase: "一、前置阶段",
+                  action: "临时关闭自动重连、BLE 自动启动、自动唤醒、BMS 轮询；确认 App 前台",
+                  screen: "无", failure: "无法关闭 → 终止",
+                  fix: "到设置里先关自动启动/唤醒，退出重进。", upload: false),
+            .init("2", "端口释放", phase: "一、前置阶段",
+                  action: "停流后等 2–3 秒，确认 7000/10922/10711/10710 释放",
+                  screen: "无", failure: "仍占用 → 终止",
+                  fix: "结束其他投屏 App，等 3 秒再试。", upload: false),
+            .init("3", "环境/版本", phase: "一、前置阶段",
+                  action: "App 版本、iOS、机型、车型档、其他极核是否已填",
+                  screen: "无", failure: "信息不全 → 终止",
+                  fix: "补全车型，或选「其他极核」手动输入。", upload: false),
+            .init("4", "MFi 身份预检", phase: "一、前置阶段",
+                  action: "身份文件存在、可读、可载入",
+                  screen: "无", failure: "缺失/损坏 → 终止",
+                  fix: "重新导入 MFi 身份，或重装 App。", upload: false),
+            .init("5", "资源检查", phase: "一、前置阶段",
+                  action: "App 内存、系统可用内存、热状态、低电量模式",
+                  screen: "无", failure: "热严重/内存极低 → 警告，继续",
+                  fix: "重启 App，关闭相机/录屏。", upload: false),
 
-            .init("tcp", "PXC TCP 连接", phase: "二、连接"),
-            .init("handshake", "10711 握手", phase: "二、连接"),
-            .init("media", "媒体协商", phase: "二、连接"),
-            .init("carplay", "CarPlay 源画面", phase: "二、连接"),
-            .init("firstPull", "首帧拉取", phase: "二、连接"),
-            .init("firstSend", "首帧送达仪表", phase: "二、连接"),
+            .init("6", "网络接口", phase: "二、网络与 PXC 链路",
+                  action: "是否 Wi-Fi、蜂窝、VPN、IPv6-only；本地网络权限推断",
+                  screen: "无", failure: "蜂窝/VPN/IPv6-only → 终止",
+                  fix: "连仪表 Wi-Fi，关 VPN，确保有 IPv4。", upload: false),
+            .init("7", "IP / 网关", phase: "二、网络与 PXC 链路",
+                  action: "本机 IPv4、网关、前三段一致",
+                  screen: "无", failure: "不同段 → 终止",
+                  fix: "断开重连仪表热点，或手动填网关。", upload: false),
+            .init("8", "10930 探测", phase: "二、网络与 PXC 链路",
+                  action: "发发现包，3 秒超时，重试 2 次；记录耗时",
+                  screen: "无", failure: "无应答 → 终止",
+                  fix: "官方 App 打开「投屏导航」再划掉，等 3 秒重试。", upload: false),
+            .init("9", "端口绑定", phase: "二、网络与 PXC 链路",
+                  action: "10922/10711/10710 监听",
+                  screen: "无", failure: "被占 → 终止",
+                  fix: "关官方 App / 其他投屏。", upload: false),
+            .init("10", "PXC 握手", phase: "二、网络与 PXC 链路",
+                  action: "仪表反连 10922，媒体身份校验",
+                  screen: "黑底页", failure: "终止，提示旧会话/车型",
+                  fix: "仪表重启，确认车型；旧会话重试一次。"),
+            .init("11", "仪表身份", phase: "二、网络与 PXC 链路",
+                  action: "读 HUName、上报尺寸、固件/能力；与所选车型对比",
+                  screen: "黑底页", failure: "不一致 → 警告，继续",
+                  fix: "换正确车型档，记录继续。"),
+            .init("12", "能力协商", phase: "二、网络与 PXC 链路",
+                  action: "0x10020 能力、0x103a0 媒体配置",
+                  screen: "黑底页", failure: "解析失败 → 终止",
+                  fix: "换新栈车型，导出抓包反馈。"),
+            .init("13", "媒体回显", phase: "二、网络与 PXC 链路",
+                  action: "仪表回显尺寸/编码是否与协商一致",
+                  screen: "黑底页", failure: "不一致 → 终止",
+                  fix: "重启 App，换组合再试。"),
+            .init("14", "10711 辅助", phase: "二、网络与 PXC 链路",
+                  action: "仪表回连、媒体配置",
+                  screen: "黑底页", failure: "回连失败 → 终止",
+                  fix: "仪表重启，关官方 App。"),
+            .init("15", "启动投屏", phase: "二、网络与 PXC 链路",
+                  action: "发启动序列，等 ACK；旧会话重试 1 次",
+                  screen: "黑底页", failure: "无 ACK → 终止",
+                  fix: "结束官方 App/旧会话，再试一次。"),
 
-            .init("switchPage", "编码源切换", phase: "三、车机页"),
-            .init("pageFirst", "车机页首帧", phase: "三、车机页"),
-            .init("fps", "帧率采样 6 秒", phase: "三、车机页"),
-            .init("stability", "低帧率 / 卡顿判定", phase: "三、车机页"),
-            .init("switchBack", "回切 CarPlay", phase: "三、车机页"),
-            .init("restore", "恢复验证", phase: "三、车机页"),
+            .init("16", "编码器会话", phase: "三、编码与测试图",
+                  action: "创建编码器、编码首帧",
+                  screen: "黑底页", failure: "重建 1 次，仍失败终止",
+                  fix: "重启 App、降分辨率/帧率。"),
+            .init("17", "测试图帧率", phase: "三、编码与测试图",
+                  action: "切动态诊断图，8–10 秒，记录 fps/码率/掉帧",
+                  screen: "动态测试图", failure: "低于目标一半 → 警告，继续",
+                  fix: "降分辨率/帧率，继续记录。"),
+            .init("18", "测试图到仪表", phase: "三、编码与测试图",
+                  action: "测试图首帧、仪表 ACK、黑帧检测",
+                  screen: "动态测试图", failure: "失败终止，仪表解码问题",
+                  fix: "反馈仪表型号和抓包。"),
 
-            .init("ae8", "AE8 强制新栈", phase: "四、专项", optional: true),
-            .init("combos", "协议组合检测", phase: "四、专项", optional: true),
-
-            .init("verdict", "失败规则判定", phase: "五、结果"),
-            .init("report", "报告与上传分流", phase: "五、结果")
+            .init("19", "CarPlay 端口 / MFi", phase: "四、CarPlay",
+                  action: "7000 空闲、MFi 实际加载",
+                  screen: "黑底页", failure: "失败终止；MFi 缺失不上传",
+                  fix: "关其他 CarPlay App；重装或重新导入 MFi。"),
+            .init("20", "控制连接", phase: "四、CarPlay",
+                  action: "请求 CarPlay，等 7000 控制连接",
+                  screen: "黑底页", failure: "终止",
+                  fix: "检查 CarPlay 设置/限制，重启手机。"),
+            .init("21", "会话协商", phase: "四、CarPlay",
+                  action: "features、RECORD、modesChanged",
+                  screen: "黑底页", failure: "终止",
+                  fix: "重启 CarPlay/手机。"),
+            .init("22", "首帧", phase: "四、CarPlay",
+                  action: "等源画面，10 秒，重试 1 次",
+                  screen: "黑底页→CarPlay", failure: "终止",
+                  fix: "重启 CarPlay/手机；旧 iOS 常见。"),
+            .init("23", "真实内容 3 秒", phase: "四、CarPlay",
+                  action: "记录 fps/码率/编码/分辨率/延迟",
+                  screen: "CarPlay", failure: "警告继续",
+                  fix: "降分辨率/帧率。"),
+            .init("24", "源变化观察", phase: "四、CarPlay",
+                  action: "观察 2 秒分辨率/编码是否变化",
+                  screen: "CarPlay", failure: "变化 → 警告，记录",
+                  fix: "记录变化，继续。"),
+            .init("25", "切回黑底页", phase: "四、CarPlay",
+                  action: "编码源切到诊断页，CarPlay 不关",
+                  screen: "黑底页", failure: "失败仍显示黑底页结果",
+                  fix: "退出重进，重试。", upload: false),
+            .init("26", "仪表 ACK / 关键帧", phase: "四、CarPlay",
+                  action: "关键帧请求→到达时间、黑帧",
+                  screen: "黑底页", failure: "警告继续",
+                  fix: "记录；持续失败反馈抓包。"),
+            .init("27", "恢复 CarPlay", phase: "五、恢复与汇总",
+                  action: "切回 CarPlay，请求关键帧",
+                  screen: "CarPlay", failure: "失败提示，上传",
+                  fix: "退出重进，降低分辨率。"),
+            .init("28", "恢复验证", phase: "五、恢复与汇总",
+                  action: "恢复后 2 秒 fps/首帧",
+                  screen: "CarPlay", failure: "失败/警告",
+                  fix: "重启 CarPlay/手机。"),
+            .init("29", "上传通道 / 汇总", phase: "五、恢复与汇总",
+                  action: "服务器可达性、写报告",
+                  screen: "黑底结果页", failure: "只警告",
+                  fix: "报告已保存，联网后补传。", upload: false)
         ]
+    }
+}
+
+/// 本机端口是否空闲（用于端口释放/绑定检查）。
+enum PortProbe {
+    static func isFree(_ port: UInt16) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = in_addr_t(0)
+        let result = withUnsafePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return result == 0
     }
 }
 
@@ -124,6 +258,7 @@ struct DiagnosisReport {
         case .ok: return "ok"
         case .warn: return "warn"
         case .fail: return "fail"
+        case .info: return "info"
         case .skipped: return "skipped"
         }
     }

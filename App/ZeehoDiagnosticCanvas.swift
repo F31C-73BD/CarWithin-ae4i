@@ -4,7 +4,7 @@ import CoreVideo
 import Foundation
 
 /// 车机黑底诊断页的一行状态。
-struct ZeehoDiagnosticLine: Equatable {
+struct ZeehoDiagnosticLine {
     enum Level: Equatable {
         case pending
         case running
@@ -18,27 +18,32 @@ struct ZeehoDiagnosticLine: Equatable {
     var level: Level = .pending
 }
 
-/// 车机黑底诊断页：一帧一个状态快照，由 ZeehoOutput 的输出队列渲染。
+struct ZeehoDiagnosticStepView: Equatable {
+    var id: String
+    var text: String
+    var detail: String
+    var level: ZeehoDiagnosticLine.Level
+}
+
+struct ZeehoDiagnosticPhaseView: Equatable {
+    var title: String
+    var steps: [ZeehoDiagnosticStepView]
+}
+
+/// 车机黑底诊断页：左右两列、阶段标题、√/●/○、底部进度条。
 struct ZeehoDiagnosticPage: Equatable {
     var title = ""
     var subtitle = ""
-    var phase = ""
-    var lines: [ZeehoDiagnosticLine] = []
-    var footer = ""
-    /// 例如「12/24」；为空时不画。
+    var left: [ZeehoDiagnosticPhaseView] = []
+    var right: [ZeehoDiagnosticPhaseView] = []
+    var currentStepID: String?
+    var currentHint = ""
     var progressText = ""
-
-    var completedCount: Int {
-        lines.filter { $0.level == .ok || $0.level == .fail || $0.level == .warn }.count
-    }
-
-    var progress: Double {
-        lines.isEmpty ? 0 : Double(completedCount) / Double(lines.count)
-    }
+    var progress: Double = 0
+    var footer = ""
 }
 
-/// 黑底诊断页渲染器。只在 ZeehoOutput 的输出队列调用：
-/// UIKit 的 UIGraphicsImageRenderer 要求主线程，后台会崩溃（测试画面已有实测）。
+/// 黑底诊断页渲染器。只在 ZeehoOutput 的输出队列调用。
 final class ZeehoDiagnosticCanvas {
     private var pools: [String: CVPixelBufferPool] = [:]
     private var fonts: [String: CTFont] = [:]
@@ -69,8 +74,7 @@ final class ZeehoDiagnosticCanvas {
         return pool
     }
 
-    /// 渲染一帧诊断页。可在输出队列调用。
-    /// 页面内容不变时按秒复用同一帧，避免 60 FPS 反复重画文字。
+    /// 页面内容不变时按秒复用同一帧，避免反复重画两列文字。
     func render(_ page: ZeehoDiagnosticPage, width: Int, height: Int) -> CVPixelBuffer? {
         guard width > 0, height > 0 else { return nil }
         let second = Int(Date().timeIntervalSince1970)
@@ -101,19 +105,15 @@ final class ZeehoDiagnosticCanvas {
     private func draw(_ page: ZeehoDiagnosticPage, in context: CGContext, size: CGSize) {
         let width = size.width
         let height = size.height
-        let margin = max(12, width * 0.045)
-        context.setFillColor(CGColor(red: 0.035, green: 0.045, blue: 0.07, alpha: 1))
+        let margin = max(12, width * 0.04)
+        context.setFillColor(CGColor(red: 0.031, green: 0.043, blue: 0.078, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
 
         let titleSize = max(22, height * 0.075)
-        let subSize = max(12, height * 0.041)
-        let lineSize = max(13, height * 0.047)
-        let footSize = max(10, height * 0.033)
-
-        // 顶部进度条
-        let progress = CGFloat(min(1, max(0.02, page.progress)))
-        context.setFillColor(CGColor(red: 0.16, green: 0.62, blue: 0.85, alpha: 0.85))
-        context.fill(CGRect(x: 0, y: height - 3, width: width * progress, height: 3))
+        let subSize = max(12, height * 0.04)
+        let phaseSize = max(13, height * 0.046)
+        let lineSize = max(14, height * 0.056)
+        let footSize = max(10, height * 0.032)
 
         drawText(page.title, in: context, x: margin, y: height - margin - titleSize,
                  maxWidth: width - margin * 2 - width * 0.18, size: titleSize, bold: true,
@@ -127,40 +127,162 @@ final class ZeehoDiagnosticCanvas {
         if !page.progressText.isEmpty {
             drawText(page.progressText, in: context, x: width - margin - width * 0.16,
                      y: height - margin - titleSize - subSize * 1.8, maxWidth: width * 0.16,
-                     size: lineSize * 0.95, bold: true,
+                     size: lineSize, bold: true,
                      color: CGColor(red: 0.4, green: 0.82, blue: 1, alpha: 1), alignRight: true)
         }
 
-        var y = height - margin - titleSize - subSize * 1.8 - lineSize * 1.5
-        if !page.phase.isEmpty {
-            drawText(page.phase, in: context, x: margin, y: y,
-                     maxWidth: width - margin * 2, size: lineSize, bold: true,
-                     color: CGColor(red: 1, green: 0.82, blue: 0.24, alpha: 1))
-            y -= lineSize * 1.7
+        // 左右两列
+        let columnGap = width * 0.035
+        let columnWidth = (width - margin * 2 - columnGap) / 2
+        let top = height - margin - titleSize - subSize * 1.8 - phaseSize * 1.7
+        let bottom = margin + footSize * 3.2
+        let leftX = margin
+        let rightX = margin + columnWidth + columnGap
+        drawColumn(page.left, currentID: page.currentStepID, x: leftX, width: columnWidth,
+                   top: top, bottom: bottom, context: context, lineSize: lineSize, phaseSize: phaseSize)
+        drawColumn(page.right, currentID: page.currentStepID, x: rightX, width: columnWidth,
+                   top: top, bottom: bottom, context: context, lineSize: lineSize, phaseSize: phaseSize)
+
+        // 分隔线
+        context.setFillColor(CGColor(red: 0.16, green: 0.19, blue: 0.26, alpha: 1))
+        context.fill(CGRect(x: leftX + columnWidth + columnGap / 2 - 0.5,
+                            y: bottom, width: 1, height: top - bottom))
+
+        // 底部进度条
+        let barY = margin + footSize * 1.6
+        context.setFillColor(CGColor(red: 0.16, green: 0.18, blue: 0.23, alpha: 1))
+        context.fill(CGRect(x: margin, y: barY, width: width - margin * 2, height: 4))
+        let progress = CGFloat(min(1, max(0, page.progress)))
+        if progress > 0 {
+            context.setFillColor(CGColor(red: 0.31, green: 0.72, blue: 1, alpha: 1))
+            context.fill(CGRect(x: margin, y: barY, width: (width - margin * 2) * progress, height: 4))
+        }
+        let hint = page.currentHint.isEmpty ? page.footer : page.currentHint
+        if !hint.isEmpty {
+            drawText(hint, in: context, x: margin, y: margin, maxWidth: width - margin * 2,
+                     size: footSize, bold: false,
+                     color: CGColor(red: 0.55, green: 0.62, blue: 0.72, alpha: 1))
+        }
+    }
+
+    private func drawColumn(_ phases: [ZeehoDiagnosticPhaseView], currentID: String?, x: CGFloat, width: CGFloat,
+                            top: CGFloat, bottom: CGFloat, context: CGContext,
+                            lineSize: CGFloat, phaseSize: CGFloat) {
+        // 把阶段标题和步骤展开成行，才能按当前步骤自动翻页。
+        var rows: [(isPhase: Bool, text: String, step: ZeehoDiagnosticStepView?, height: CGFloat)] = []
+        for phase in phases {
+            rows.append((true, phase.title, nil, phaseSize * 1.7))
+            for step in phase.steps {
+                rows.append((false, step.text, step, lineSize * 1.55))
+            }
+        }
+        guard !rows.isEmpty else { return }
+
+        var start = 0
+        let capacity = bottom - top
+        if let currentID, let currentIndex = rows.firstIndex(where: { $0.step?.id == currentID }) {
+            // 以当前步骤为锚点往上回退，保证它和上文都尽量显示。
+            var height: CGFloat = 0
+            var index = currentIndex
+            while index >= 0 {
+                let next = height + rows[index].height
+                if next > capacity { break }
+                height = next
+                index -= 1
+            }
+            start = max(0, index + 1)
         }
 
-        let gap = lineSize * 1.42
-        let maxLines = max(1, Int((y - margin - footSize * 2.2) / gap))
-        let shown = Array(page.lines.prefix(maxLines))
-        for line in shown {
-            let color = Self.color(for: line.level)
-            drawText(Self.symbol(for: line.level), in: context, x: margin, y: y - lineSize,
-                     maxWidth: lineSize * 1.8, size: lineSize, bold: true, color: color)
-            drawText(line.text, in: context, x: margin + lineSize * 2.1, y: y - lineSize,
-                     maxWidth: width - margin * 2 - lineSize * 2.1, size: lineSize, bold: false, color: color)
-            y -= gap
-        }
-        if page.lines.count > shown.count {
-            drawText(CWL("还有 {1} 项…", [String(page.lines.count - shown.count)]), in: context,
-                     x: margin + lineSize * 2.1, y: y - lineSize, maxWidth: width - margin * 2,
-                     size: lineSize * 0.8, bold: false,
-                     color: CGColor(red: 0.5, green: 0.53, blue: 0.6, alpha: 1))
+        var y = top
+        var index = start
+        while index < rows.count {
+            let row = rows[index]
+            if y + row.height > bottom + 0.5 { break }
+            if row.isPhase {
+                drawText(row.text, in: context, x: x, y: y - phaseSize,
+                         maxWidth: width, size: phaseSize, bold: true,
+                         color: CGColor(red: 0.6, green: 0.66, blue: 0.75, alpha: 1))
+            } else if let step = row.step {
+                drawStep(step, currentID: currentID, x: x, width: width,
+                         y: y - lineSize, lineSize: lineSize, context: context)
+            }
+            y += row.height
+            index += 1
         }
 
-        if !page.footer.isEmpty {
-            drawText(page.footer, in: context, x: margin, y: margin,
-                     maxWidth: width - margin * 2, size: footSize, bold: false,
-                     color: CGColor(red: 0.52, green: 0.57, blue: 0.65, alpha: 1))
+        if start > 0 {
+            drawText("↑", in: context, x: x + width / 2, y: top + phaseSize * 0.2,
+                     maxWidth: 30, size: phaseSize * 0.8, bold: true,
+                     color: CGColor(red: 0.45, green: 0.5, blue: 0.6, alpha: 1))
+        }
+        if index < rows.count {
+            drawText("…", in: context, x: x + width / 2, y: bottom - phaseSize * 1.1,
+                     maxWidth: 30, size: phaseSize * 0.9, bold: true,
+                     color: CGColor(red: 0.45, green: 0.5, blue: 0.6, alpha: 1))
+        }
+    }
+
+    private func drawStep(_ step: ZeehoDiagnosticStepView, currentID: String?, x: CGFloat, width: CGFloat,
+                          y: CGFloat, lineSize: CGFloat, context: CGContext) {
+        let isCurrent = step.id == currentID
+        let color = Self.color(for: step.level, current: isCurrent)
+        let iconX = x + lineSize * 0.55
+        let iconY = y + lineSize * 0.45
+        Self.drawIcon(step.level, current: isCurrent, in: context, x: iconX, y: iconY, size: lineSize * 0.45, color: color)
+        let detailWidth = width * 0.28
+        drawText(step.text, in: context, x: x + lineSize * 1.3, y: y,
+                 maxWidth: width - lineSize * 1.3 - detailWidth, size: lineSize, bold: isCurrent,
+                 color: color)
+        if !step.detail.isEmpty {
+            drawText(step.detail, in: context, x: x + width - detailWidth, y: y,
+                     maxWidth: detailWidth, size: lineSize * 0.78, bold: false,
+                     color: color, alignRight: true)
+        }
+    }
+
+    private static func drawIcon(_ level: ZeehoDiagnosticLine.Level, current: Bool,
+                                 in context: CGContext, x: CGFloat, y: CGFloat, size: CGFloat, color: CGColor) {
+        let rect = CGRect(x: x - size, y: y - size, width: size * 2, height: size * 2)
+        context.setStrokeColor(color)
+        context.setFillColor(color)
+        context.setLineWidth(max(2, size * 0.32))
+        switch level {
+        case .ok:
+            context.move(to: CGPoint(x: x - size * 0.8, y: y))
+            context.addLine(to: CGPoint(x: x - size * 0.15, y: y - size * 0.75))
+            context.addLine(to: CGPoint(x: x + size, y: y + size * 0.85))
+            context.strokePath()
+        case .running:
+            context.fillEllipse(in: CGRect(x: x - size * 0.7, y: y - size * 0.7,
+                                           width: size * 1.4, height: size * 1.4))
+        case .fail:
+            context.move(to: CGPoint(x: x - size * 0.8, y: y - size * 0.8))
+            context.addLine(to: CGPoint(x: x + size * 0.8, y: y + size * 0.8))
+            context.move(to: CGPoint(x: x + size * 0.8, y: y - size * 0.8))
+            context.addLine(to: CGPoint(x: x - size * 0.8, y: y + size * 0.8))
+            context.strokePath()
+        case .warn:
+            context.move(to: CGPoint(x: x, y: y + size * 0.8))
+            context.addLine(to: CGPoint(x: x, y: y - size * 0.2))
+            context.strokePath()
+            context.fillEllipse(in: CGRect(x: x - size * 0.2, y: y - size, width: size * 0.4, height: size * 0.4))
+        case .info:
+            context.strokeEllipse(in: rect.insetBy(dx: size * 0.2, dy: size * 0.2))
+            context.fillEllipse(in: CGRect(x: x - size * 0.18, y: y - size * 0.65, width: size * 0.36, height: size * 0.36))
+        case .pending:
+            context.strokeEllipse(in: rect.insetBy(dx: size * 0.25, dy: size * 0.25))
+        }
+    }
+
+    private static func color(for level: ZeehoDiagnosticLine.Level, current: Bool) -> CGColor {
+        if current { return CGColor(red: 0.35, green: 0.8, blue: 1, alpha: 1) }
+        switch level {
+        case .ok: return CGColor(red: 0.36, green: 0.86, blue: 0.45, alpha: 1)
+        case .fail: return CGColor(red: 1, green: 0.38, blue: 0.38, alpha: 1)
+        case .warn: return CGColor(red: 1, green: 0.68, blue: 0.24, alpha: 1)
+        case .running: return CGColor(red: 0.4, green: 0.82, blue: 1, alpha: 1)
+        case .info: return CGColor(red: 0.65, green: 0.7, blue: 0.78, alpha: 1)
+        case .pending: return CGColor(red: 0.55, green: 0.58, blue: 0.64, alpha: 1)
         }
     }
 
@@ -199,27 +321,5 @@ final class ZeehoDiagnosticCanvas {
         }
         fonts[key] = font
         return font
-    }
-
-    private static func symbol(for level: ZeehoDiagnosticLine.Level) -> String {
-        switch level {
-        case .ok: return "✓"
-        case .fail: return "✗"
-        case .warn: return "!"
-        case .running: return "▶"
-        case .info: return "i"
-        case .pending: return "·"
-        }
-    }
-
-    private static func color(for level: ZeehoDiagnosticLine.Level) -> CGColor {
-        switch level {
-        case .ok: return CGColor(red: 0.36, green: 0.86, blue: 0.45, alpha: 1)
-        case .fail: return CGColor(red: 1, green: 0.38, blue: 0.38, alpha: 1)
-        case .warn: return CGColor(red: 1, green: 0.68, blue: 0.24, alpha: 1)
-        case .running: return CGColor(red: 0.4, green: 0.82, blue: 1, alpha: 1)
-        case .info: return CGColor(red: 0.75, green: 0.82, blue: 0.9, alpha: 1)
-        case .pending: return CGColor(red: 0.55, green: 0.58, blue: 0.64, alpha: 1)
-        }
     }
 }

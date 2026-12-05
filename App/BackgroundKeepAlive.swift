@@ -24,6 +24,7 @@ final class BackgroundKeepAlive: @unchecked Sendable {
     private var restarts = 0
     private var isInterrupted = false
     private var interruptedSince: TimeInterval?
+    private var lastFailureLogAt: TimeInterval = 0
     private var interruptionTask: UIBackgroundTaskIdentifier = .invalid
 
     var isRunning: Bool { stateLock.withLock { runningFlag } }
@@ -255,6 +256,11 @@ final class BackgroundKeepAlive: @unchecked Sendable {
     }
 
     private func log(_ message: String) {
+        if message.contains(CWL("后台保持开启失败")) {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastFailureLogAt >= 60 else { return }
+            lastFailureLogAt = now
+        }
         DispatchQueue.main.async { [weak self] in self?.onLog?(message) }
     }
 

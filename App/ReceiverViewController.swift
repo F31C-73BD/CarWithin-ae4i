@@ -1,4 +1,4 @@
-﻿import UIKit
+import UIKit
 import Darwin
 import SwiftUI
 import Combine
@@ -566,6 +566,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// 投屏生命周期状态机：日志里输出 [STATE] 跳转，后续逐步替换零散布尔标志。
     private let castFlow = CastFlowState()
+    private var castStartIPv4: String?
 
     private func noteCastFlow(_ transition: CastTransition?) {
         guard let transition else { return }
@@ -3040,9 +3041,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func beginCastConnect() {
-        if castFlow.phase == .idle || castFlow.phase == .failed || castFlow.phase == .waiting {
+        let startIPv4 = ReceiverConfiguration.wifiIPv4Address()
+        castStartIPv4 = startIPv4
+        if let startIPv4, castFlow.phase == .idle || castFlow.phase == .failed || castFlow.phase == .waiting {
             noteCastFlow(castFlow.start(reason: CWL("直接启动")))
             noteCastFlow(castFlow.preflightPassed(reason: CWL("直接启动")))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.running, let startIPv4 else { return }
+            let now = ReceiverConfiguration.wifiIPv4Address()
+            guard let now, now != startIPv4 else { return }
+            self.log(CWL("[WIFI] 启动后本机 IP 从 {1} 变为 {2}，中止本轮用新地址重连", [startIPv4, now]))
+            self.stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, !self.running else { return }
+                self.toggleReceiver()
+            }
         }
         castPreflightPassed = false
         castTimeoutTask?.cancel()
@@ -4316,7 +4330,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func showCarPlayMissingOnce() {
         guard running, !carPlayMissingShown, outputMode.zeehoProfile != nil else { return }
         carPlayMissingShown = true
-        log(CWL("[CARPLAY] 30 秒没有源画面，继续显示欢迎动画"))
+        let now = ReceiverConfiguration.wifiIPv4Address()
+        log(CWL("[CARPLAY] 30 秒没有源画面：本机 {1}，启动时 {2}",
+                 [now ?? "-", castStartIPv4 ?? "-"]))
+        if let now, let start = castStartIPv4, now != start {
+            log(CWL("[WIFI] 本机 IP 已变化，不弹旧提示，直接按新地址重连"))
+            stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, !self.running else { return }
+                self.toggleReceiver()
+            }
+            return
+        }
         alert(CWL("CarPlay 没有出画"),
               CWL("仪表已连接，但 iPhone 的 CarPlay 画面没有送过来（常见于旧版 iOS）。欢迎动画会继续显示；可尝试重启 CarPlay 或手机后再试。"))
     }

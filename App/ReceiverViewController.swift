@@ -8249,7 +8249,7 @@ extension ReceiverViewController {
             guard let self, let item, item.enabled else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 guard self.presentedViewController == nil else { return }
-                self.present(AnnouncementViewController(item: item), animated: true)
+                self.present(FloatingTextViewController(title: item.title, text: item.body), animated: true)
             }
         }
     }
@@ -10879,13 +10879,16 @@ enum AnnouncementService {
     }
 }
 
-final class AnnouncementViewController: UIViewController {
-    private let item: AnnouncementItem
+final class FloatingTextViewController: UIViewController {
+    private let heading: String
+    private let bodyText: String
+    private let buttonTitle: String
 
-    init(item: AnnouncementItem) {
-        self.item = item
+    init(title: String, text: String, button: String = CWL("确定")) {
+        heading = title; bodyText = text; buttonTitle = button
         super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .pageSheet
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
     }
 
     @available(*, unavailable)
@@ -10893,37 +10896,61 @@ final class AnnouncementViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        let titleLabel = UILabel()
-        titleLabel.text = item.title
-        titleLabel.font = .preferredFont(forTextStyle: .title2)
-        titleLabel.numberOfLines = 0
-        titleLabel.textAlignment = .center
+        view.backgroundColor = .clear
+        let dim = UIView()
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        dim.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(dim)
 
-        let textView = UITextView()
-        textView.text = item.body
-        textView.font = .preferredFont(forTextStyle: .body)
-        textView.isEditable = false
-        textView.isScrollEnabled = true
-        textView.backgroundColor = .clear
-        textView.textContainerInset = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        let card = UIView()
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        card.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(card)
+
+        let title = UILabel()
+        title.text = heading
+        title.font = .preferredFont(forTextStyle: .title3)
+        title.textAlignment = .center
+        title.numberOfLines = 0
+
+        let text = UITextView()
+        text.text = bodyText
+        text.font = .preferredFont(forTextStyle: .body)
+        text.isEditable = false
+        text.backgroundColor = .clear
+        text.textContainerInset = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        text.textAlignment = .left
+        text.showsVerticalScrollIndicator = true
 
         let button = UIButton(type: .system)
-        button.setTitle(item.buttonTitle, for: .normal)
+        button.setTitle(buttonTitle, for: .normal)
         button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         button.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [titleLabel, textView, button])
+        let stack = UIStackView(arrangedSubviews: [title, text, button])
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        card.addSubview(stack)
+
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
-            button.heightAnchor.constraint(equalToConstant: 46)
+            dim.topAnchor.constraint(equalTo: view.topAnchor),
+            dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 340),
+            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.75),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+            button.heightAnchor.constraint(equalToConstant: 44),
+            text.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
+            text.heightAnchor.constraint(lessThanOrEqualToConstant: 420)
         ])
     }
 
@@ -11260,9 +11287,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         恢复失败：退出 App 重开，降低分辨率。
         上传失败：报告已保存，联网后自动补传。
         """
-        let alert = UIAlertController(title: CWL("排查指南"), message: text, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: CWL("知道了"), style: .cancel))
-        present(alert, animated: true)
+        present(FloatingTextViewController(title: CWL("排查指南"), text: text), animated: true)
     }
 
     @objc private func changeModel() {

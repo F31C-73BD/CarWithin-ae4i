@@ -8130,11 +8130,16 @@ extension ReceiverViewController {
             输出尺寸：\(self.zeehoSourcePreset?.description ?? "-")
             最后错误：\(lastError)
             """
+            let statsCSV = "time,fps,bitrate_mbps,width,height\n" +
+                "\(ISO8601DateFormatter().string(from: Date())),\(String(format: "%.1f", currentZeehoFPS ?? 0))," +
+                "\(String(format: "%.2f", Double(currentZeehoBitrateBps) / 1_000_000.0))," +
+                "\(zeehoSourcePreset?.width ?? 0),\(zeehoSourcePreset?.height ?? 0)\n"
             let zip = SimpleZip.archive(entries: [
                 ("diagnostic.txt", Data(payload.text.utf8)),
                 ("trace.txt", Data(payload.trace.utf8)),
                 ("events.jsonl", StructuredEventLog.shared.snapshotData()),
                 ("summary.txt", Data(summary.utf8)),
+                ("stats.csv", Data(statsCSV.utf8)),
                 ("meta.json", metaData)
             ])
 
@@ -10931,6 +10936,12 @@ extension ReceiverViewController {
 
     var diagnosticHasVideo: Bool { displayedVideo }
     var diagnosticFPS: Double { currentZeehoFPS ?? 0 }
+    var diagnosticModelName: String { zeehoDisplayModel ?? recognizedZeehoModel ?? CWL("未选择") }
+
+    func diagnosticSetModel(_ name: String) {
+        zeehoDisplayModel = name
+        zeehoStartMode = .adaptive
+    }
 
     func diagnosticStartCasting() {
         if !running { toggleReceiver() }
@@ -10987,6 +10998,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         ])
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("关闭"), style: .plain,
                                                             target: self, action: #selector(close))
+        addModelRow()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -11020,6 +11032,58 @@ final class OneClickDiagnosisViewController: UIViewController {
         return state
     }
 
+    private var modelButton: UIButton?
+
+    private func addModelRow() {
+        let button = UIButton(type: .system)
+        button.contentHorizontalAlignment = .leading
+        button.setTitle(CWL("车型：") + (owner?.diagnosticModelName ?? CWL("未选择")) + "  ▾", for: .normal)
+        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.addTarget(self, action: #selector(changeModel), for: .touchUpInside)
+        stack.addArrangedSubview(button)
+        modelButton = button
+    }
+
+    @objc private func changeModel() {
+        let sheet = UIAlertController(title: CWL("选择车型"), message: nil, preferredStyle: .actionSheet)
+        for variant in ZeehoModelCatalog.allVariants {
+            sheet.addAction(UIAlertAction(title: variant, style: .default) { [weak self] _ in
+                self?.applyModel(variant)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: CWL("其他极核车型（手动输入）"), style: .default) { [weak self] _ in
+            self?.promptCustomModel()
+        })
+        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        if let popover = sheet.popoverPresentationController, let button = modelButton {
+            popover.sourceView = button
+            popover.sourceRect = button.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    private func promptCustomModel() {
+        let alert = UIAlertController(title: CWL("其他极核车型"),
+                                      message: CWL("请输入具体车型，例如：AE4 SE+ / AE5i Pro"),
+                                      preferredStyle: .alert)
+        alert.addTextField {
+            $0.placeholder = CWL("请输入具体车型")
+            $0.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("确定"), style: .default) { [weak self, weak alert] _ in
+            let text = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            self?.applyModel(text)
+        })
+        present(alert, animated: true)
+    }
+
+    private func applyModel(_ name: String) {
+        owner?.diagnosticSetModel(name)
+        modelButton?.setTitle(CWL("车型：") + name + "  ▾", for: .normal)
+    }
+
     private func run() {
         let env = addRow(CWL("环境与版本"), status: CWL("进行中…"))
         env.text = CWL("✓ 通过")
@@ -11028,7 +11092,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         let wifi = addRow(CWL("仪表 Wi-Fi / IP"), status: CWL("进行中…"))
         guard let local = ReceiverConfiguration.wifiIPv4Address() else {
             wifi.text = CWL("✗ 未连接"); wifi.textColor = .systemRed
-            finish(false, reason: CWL("没有 IPv4：请先连接仪表 Wi-Fi"))
+            finish(false, reason: CWL("没有 IPv4：请先连接仪表 Wi-Fi"), upload: false)
             return
         }
         wifi.text = CWL("✓ ") + local; wifi.textColor = .systemGreen
@@ -11038,7 +11102,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         let same = gateway != "-" && gateway.split(separator: ".").prefix(3).joined(separator: ".") == local.split(separator: ".").prefix(3).joined(separator: ".")
         gatewayRow.text = same ? CWL("✓ ") + gateway : CWL("✗ ") + gateway
         gatewayRow.textColor = same ? .systemGreen : .systemRed
-        if !same { finish(false, reason: CWL("本机 IP 与网关不在同一网段，手机还挂在旧网络")); return }
+        if !same { finish(false, reason: CWL("本机 IP 与网关不在同一网段，手机还挂在旧网络"), upload: false); return }
 
         let probe = addRow(CWL("10930 投屏端口"), status: CWL("进行中…"))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -11049,7 +11113,7 @@ final class OneClickDiagnosisViewController: UIViewController {
                 probe.text = ok ? CWL("✓ 已应答") : CWL("✗ 无应答")
                 probe.textColor = ok ? .systemGreen : .systemRed
                 guard ok else {
-                    self.finish(false, reason: CWL("10930 无应答：先在极核官方 App 打开「投屏导航」再划掉，然后重试"))
+                    self.finish(false, reason: CWL("10930 无应答：先在极核官方 App 打开「投屏导航」再划掉，然后重试"), upload: false)
                     return
                 }
                 self.startCastingStep()
@@ -11087,12 +11151,20 @@ final class OneClickDiagnosisViewController: UIViewController {
         }
     }
 
-    private func finish(_ ok: Bool, reason: String) {
+    private func finish(_ ok: Bool, reason: String, upload: Bool = true) {
         if didStartCasting { owner?.diagnosticStopCasting() }
         let summary = addRow(ok ? CWL("结论：通过") : CWL("结论：失败"), status: "")
         summary.text = reason
         summary.textColor = ok ? .systemGreen : .systemRed
-        let report = "result=\(ok ? "pass" : "fail")\nreason=\(reason)\n"
-        owner?.diagnosticUpload(report)
+        let model = owner?.diagnosticModelName ?? CWL("未选择")
+        let report = "result=\(ok ? "pass" : "fail")\nmodel=\(model)\nreason=\(reason)\n"
+        if upload {
+            owner?.diagnosticUpload(report)
+        } else {
+            StructuredEventLog.shared.record("diagnosis.result", ["report": report, "uploaded": false])
+            let hint = addRow(CWL("报告"), status: "")
+            hint.text = CWL("属于环境/操作问题，已保存本机，不上传")
+            hint.textColor = .secondaryLabel
+        }
     }
 }

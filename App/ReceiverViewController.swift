@@ -2025,11 +2025,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeStartButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 18)
 
         homeTestButton.configuration = .tinted()
-        homeTestButton.configuration?.title = CWL("测试投屏")
-        homeTestButton.configuration?.baseForegroundColor = .systemTeal
+        homeTestButton.configuration?.title = CWL("一键诊断")
+        homeTestButton.configuration?.baseForegroundColor = .systemBlue
         homeTestButton.configuration?.cornerStyle = .large
         homeTestButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 18)
-        homeTestButton.addTarget(self, action: #selector(testButtonTapped), for: .touchUpInside)
+        homeTestButton.addTarget(self, action: #selector(diagnosisButtonTapped), for: .touchUpInside)
         homeStartRow.axis = .horizontal
         homeStartRow.spacing = 10
         homeStartRow.distribution = .fillEqually
@@ -2077,13 +2077,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeUsageCard.addArrangedSubview(usageHeader)
 
         let steps = [
-            CWL("1. 手机连仪表 Wi-Fi，在「Wi-Fi 与网络」里选中同名网络。"),
-            CWL("2. 在「蓝牙绑定」里扫描并绑定仪表蓝牙。"),
-            CWL("3. 首页 WiFi/蓝牙都显示已连接后，点「启动投屏」。"),
-            CWL("4. 画面在仪表显示；声音从 iPhone 或蓝牙输出，仪表无声音。"),
-            CWL("5. 停止点「停止投屏」；失败可在「关于」导出诊断。"),
-            CWL("6. 自动重连、自动唤醒依赖仪表蓝牙：确认「蓝牙绑定」绑的是这台仪表并保持开启；蓝牙断开时自动流程暂停，重连后自动继续；App 被上滑杀掉后无法自动拉起。"),
-            CWL("7. 车型显示未知、或切换后仍不匹配，或遇到不出画、黑屏、断连等问题：点底部「一键提交BUG和建议」，填写实际车型和问题后提交，日志含界面事件和协议抓包。")
+            CWL("投屏前，检查手机是否连上仪表 Wi-Fi。"),
+            CWL("自动重连/唤醒要用蓝牙，先在「蓝牙绑定」里绑定车机蓝牙；"),
+            CWL("第一次用，先点「一键诊断」，卡在哪一步它会直接讲；"),
+            CWL("如果正在投屏，诊断会先停掉，结束后不会自动恢复投屏；"),
+            CWL("无法投屏点「一键诊断」或看「排查指南」；还不行就一键提交 BUG 和建议；"),
+            CWL("自动重连/唤醒靠仪表蓝牙，App 要保持后台运行；"),
+            CWL("声音从手机或蓝牙出，仪表没声音，需要手动切换蓝牙输出；"),
+            CWL("更新和版本记录在「关于」页。")
         ]
         for step in steps {
             let label = UILabel()
@@ -2170,7 +2171,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStartButton.isEnabled = true
             homeStartButton.configuration?.title = CWL("取消等待")
             homeStartButton.configuration?.image = UIImage(systemName: "xmark")
-            homeTestButton.configuration?.title = CWL("测试投屏")
+            homeTestButton.configuration?.title = CWL("一键诊断")
             homeTestButton.isEnabled = false
             return
         }
@@ -2198,7 +2199,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
             homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
         }
-        homeTestButton.configuration?.title = CWL("测试投屏")
+        homeTestButton.configuration?.title = CWL("一键诊断")
         homeTestButton.isEnabled = outputMode.zeehoProfile != nil && !runningState
     }
 
@@ -6491,6 +6492,10 @@ extension ReceiverViewController {
     }
 
     // MARK: 测试投屏 · 先识别锁定，再做稳定性轮测
+
+    @objc private func diagnosisButtonTapped() {
+        presentOneClickDiagnosis()
+    }
 
     @objc private func testButtonTapped() {
         if zeehoTestRunning || testingCasting {

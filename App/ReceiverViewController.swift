@@ -11040,6 +11040,9 @@ extension ReceiverViewController {
     var diagnosticHasMFi: Bool { identity != nil }
     var diagnosticCodecError: Bool { diagnosticCodecErrorSeen }
     var diagnosticCarPlayControlConnected: Bool { outputConnected }
+    var diagnosticAudioRouteText: String {
+        AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "-"
+    }
 
     func diagnosticSetModel(_ name: String) {
         zeehoDisplayModel = name
@@ -11136,6 +11139,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     private var modelButton: UIButton?
     private var rowLabels: [String: UILabel] = [:]
     private var rowTitles: [String: UILabel] = [:]
+    private var rowDetailLabels: [String: UILabel] = [:]
     private var steps: [DiagnosisRunStep] = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
     private var runPhase: RunPhase = .idle
     private var generation = UUID()
@@ -11335,6 +11339,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func resetToIdle() {
         generation = UUID()
         pageActive = false
+        owner?.diagnosticCancelComboSweep()
         if didStartCasting {
             didStartCasting = false
             owner?.diagnosticStopCasting()
@@ -11386,6 +11391,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         rowLabels.removeAll()
         rowTitles.removeAll()
+        rowDetailLabels.removeAll()
         var currentPhase = ""
         for step in steps {
             if step.def.phase != currentPhase {
@@ -11400,18 +11406,33 @@ final class OneClickDiagnosisViewController: UIViewController {
             let name = UILabel()
             name.text = step.def.title
             name.font = .preferredFont(forTextStyle: .subheadline)
-            name.numberOfLines = 0
+            name.numberOfLines = 1
+            name.lineBreakMode = .byTruncatingTail
             let state = UILabel()
             state.font = .systemFont(ofSize: 12)
             state.textAlignment = .right
-            state.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let row = UIStackView(arrangedSubviews: [icon, name, state])
-            row.axis = .horizontal
-            row.spacing = 7
-            row.alignment = .top
-            stack.addArrangedSubview(row)
+            state.numberOfLines = 1
+            state.lineBreakMode = .byTruncatingTail
+            state.widthAnchor.constraint(equalToConstant: 92).isActive = true
+            let topRow = UIStackView(arrangedSubviews: [icon, name, state])
+            topRow.axis = .horizontal
+            topRow.spacing = 7
+            topRow.alignment = .center
+
+            let detail = UILabel()
+            detail.font = .systemFont(ofSize: 11)
+            detail.textColor = .secondaryLabel
+            detail.numberOfLines = 1
+            detail.lineBreakMode = .byTruncatingTail
+            detail.isHidden = true
+
+            let container = UIStackView(arrangedSubviews: [topRow, detail])
+            container.axis = .vertical
+            container.spacing = 1
+            stack.addArrangedSubview(container)
             rowLabels[step.def.id] = state
             rowTitles[step.def.id] = name
+            rowDetailLabels[step.def.id] = detail
         }
     }
 
@@ -11427,21 +11448,30 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func render(_ id: String) {
         guard let index = stepIndex(id), let state = rowLabels[id], let title = rowTitles[id] else { return }
         let step = steps[index]
+        let detail = step.detail
+        let longDetail = detail.count > 12
+        let detailLabel = rowDetailLabels[id]
+        if longDetail {
+            detailLabel?.text = "  " + detail
+            detailLabel?.isHidden = false
+        } else {
+            detailLabel?.isHidden = true
+        }
         title.textColor = step.state == .running ? .systemBlue : .label
+        let suffix = longDetail || detail.isEmpty ? "" : " " + detail
         switch step.state {
         case .pending:
             state.text = ""; state.textColor = .tertiaryLabel
         case .running:
-            state.text = CWL("进行中")
-            state.textColor = .systemBlue
+            state.text = CWL("进行中"); state.textColor = .systemBlue
         case .ok:
-            state.text = "✓" + (step.detail.isEmpty ? "" : " " + step.detail); state.textColor = .systemGreen
+            state.text = "✓" + suffix; state.textColor = .systemGreen
         case .warn:
-            state.text = "!" + (step.detail.isEmpty ? "" : " " + step.detail); state.textColor = .systemOrange
+            state.text = "!" + suffix; state.textColor = .systemOrange
         case .fail:
-            state.text = "✗" + (step.detail.isEmpty ? "" : " " + step.detail); state.textColor = .systemRed
+            state.text = "✗" + suffix; state.textColor = .systemRed
         case .info:
-            state.text = "i" + (step.detail.isEmpty ? "" : " " + step.detail); state.textColor = .secondaryLabel
+            state.text = "i" + suffix; state.textColor = .secondaryLabel
         case .skipped:
             state.text = CWL("跳过"); state.textColor = .secondaryLabel
         }
@@ -11473,12 +11503,15 @@ final class OneClickDiagnosisViewController: UIViewController {
         updateProgress(progressValue)
     }
 
-    /// 直接完成当前步骤；不再人为停留，避免页面出现太晚。
+    /// 每步至少停留 1.2 秒，但不显示读秒。
     private func completeStep(_ id: String, _ state: DiagnosisStepState, detail: String = "",
                               then: @escaping (OneClickDiagnosisViewController) -> Void) {
-        guard stepIndex(id) != nil else { return }
-        finishStep(id, state, detail: detail)
-        then(self)
+        guard let index = stepIndex(id) else { return }
+        let elapsed = steps[index].startedAt.map { Date().timeIntervalSince($0) } ?? 1.2
+        schedule(max(0, 1.2 - elapsed)) { me in
+            me.finishStep(id, state, detail: detail)
+            then(me)
+        }
     }
 
     private func failStep(_ id: String, _ detail: String, reason: String, upload: Bool) {
@@ -11638,7 +11671,9 @@ final class OneClickDiagnosisViewController: UIViewController {
         let gateway = PxcConnection.gateway(for: local) ?? "-"
         let prefix = { (s: String) in s.split(separator: ".").prefix(3).joined(separator: ".") }
         if gateway != "-", prefix(gateway) == prefix(local) {
-            completeStep("7", .ok, detail: gateway) { me in me.runPort10930(local: local, gateway: gateway) }
+            let target = owner?.diagnosticTargetText ?? ""
+            let detail = target.isEmpty ? gateway : gateway + " · " + target
+            completeStep("7", .ok, detail: detail) { me in me.runPort10930(local: local, gateway: gateway) }
         } else {
             environmentFailed = true
             failStep("7", gateway, reason: CWL("IP 与网关不同网段，重连热点。"), upload: false)
@@ -11694,7 +11729,8 @@ final class OneClickDiagnosisViewController: UIViewController {
              then: { me in
                  let name = me.owner?.diagnosticMeterNameNow ?? "-"
                  let cost = String(format: "%.1fs", Date().timeIntervalSince(began))
-                 me.completeStep("10", .ok, detail: "\(name) \(cost)") { me in me.runIdentity() }
+                 _ = name
+                 me.completeStep("10", .ok, detail: cost) { me in me.runIdentity() }
              },
              onTimeout: { me in
                  me.failStep("10", CWL("25 秒无 HUName"), reason: CWL("PXC 握手失败：仪表重启，确认车型。"), upload: true)
@@ -11706,7 +11742,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         let name = owner?.diagnosticMeterNameNow ?? "-"
         let size = owner?.diagnosticMeterSizeTextNow
         if let size {
-            completeStep("11", .ok, detail: "\(name) · \(size)") { me in me.runCapability() }
+            completeStep("11", .ok, detail: size) { me in me.runCapability() }
         } else {
             completeStep("11", .warn, detail: CWL("未上报尺寸，按车型预设")) { me in me.runCapability() }
         }
@@ -11714,7 +11750,7 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runCapability() {
         beginStep("12")
-        completeStep("12", .info, detail: CWL("记录 pxc.rx（无 0x10020 回执）")) { me in me.runMediaEcho() }
+        completeStep("12", .info, detail: CWL("记录（无回执）")) { me in me.runMediaEcho() }
     }
 
     private func runMediaEcho() {
@@ -11728,7 +11764,7 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func run10711() {
         beginStep("14")
-        completeStep("14", .info, detail: CWL("按 PXC 状态记录")) { me in me.runStartCasting() }
+        completeStep("14", .info, detail: CWL("记录")) { me in me.runStartCasting() }
     }
 
     private func runStartCasting() {
@@ -11758,12 +11794,18 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runTestPattern() {
         beginStep("17")
-        completeStep("17", .info, detail: CWL("本版用 CarPlay/诊断页帧率代替测试图")) { me in me.runTestPatternSend() }
+        schedule(8.0) { me in
+            let fps = me.owner?.diagnosticFPS ?? 0
+            let detail = String(format: "动态页 %.1f FPS", fps)
+            me.completeStep("17", fps >= 15 ? .ok : .warn, detail: detail) { me in me.runTestPatternSend() }
+        }
     }
 
     private func runTestPatternSend() {
         beginStep("18")
-        completeStep("18", .info, detail: CWL("无独立测试图会话")) { me in me.runCarPlayPort() }
+        let shown = owner?.diagnosticInstrumentShowsPage == true
+        completeStep("18", shown ? .ok : .warn,
+                     detail: shown ? CWL("已送达") : CWL("未确认")) { me in me.runCarPlayPort() }
     }
 
     private func runCarPlayPort() {
@@ -11772,7 +11814,7 @@ final class OneClickDiagnosisViewController: UIViewController {
             let busy = !PortProbe.isFree(7000)
             let hasMFi = me.owner?.diagnosticHasMFi == true
             if busy, hasMFi {
-                me.completeStep("19", .ok, detail: CWL("7000 已监听 · MFi 已加载")) { me in me.runControlConnection() }
+                me.completeStep("19", .ok, detail: CWL("MFi ✓ · 7000 ✓")) { me in me.runControlConnection() }
             } else if !hasMFi {
                 me.failStep("19", CWL("MFi 缺失"), reason: CWL("MFi 缺失：不上传，重新导入身份。"), upload: false)
             } else {
@@ -11792,7 +11834,7 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runSessionNegotiation() {
         beginStep("21")
-        completeStep("21", .info, detail: CWL("features/RECORD/modesChanged 无单独回执")) { me in me.runFirstFrame() }
+        completeStep("21", .info, detail: CWL("记录（无回执）")) { me in me.runFirstFrame() }
     }
 
     private func runFirstFrame() {
@@ -11814,10 +11856,11 @@ final class OneClickDiagnosisViewController: UIViewController {
         beginStep("23")
         schedule(3.0) { me in
             let fps = me.owner?.diagnosticFPS ?? 0
+            let audio = me.owner?.diagnosticAudioRouteText ?? "-"
             if fps >= 15 {
-                me.completeStep("23", .ok, detail: String(format: "%.1f FPS", fps)) { me in me.runSourceObserve() }
+                me.completeStep("23", .ok, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runSourceObserve() }
             } else {
-                me.completeStep("23", .warn, detail: String(format: "%.1f FPS", fps)) { me in me.runSourceObserve() }
+                me.completeStep("23", .warn, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runSourceObserve() }
             }
         }
     }
@@ -11842,7 +11885,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         poll(until: Date().addingTimeInterval(6),
              { $0.owner?.diagnosticInstrumentShowsPage == true },
              then: { me in
-                 me.completeStep("25", .ok, detail: CWL("已切到黑底页")) { me in me.runKeyframeACK() }
+                 me.completeStep("25", .ok, detail: CWL("已切到")) { me in me.runKeyframeACK() }
              },
              onTimeout: { me in
                  me.completeStep("25", .warn, detail: CWL("未显示，继续用 CarPlay")) { me in me.runKeyframeACK() }
@@ -11851,7 +11894,7 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runKeyframeACK() {
         beginStep("26")
-        completeStep("26", .info, detail: CWL("关键帧已请求；无 ACK 回执")) { me in me.runRestore() }
+        completeStep("26", .info, detail: CWL("记录（无回执）")) { me in me.runRestore() }
     }
 
     private func runRestore() {
@@ -11878,11 +11921,78 @@ final class OneClickDiagnosisViewController: UIViewController {
             let fps = me.owner?.diagnosticFPS ?? 0
             if me.owner?.diagnosticHasVideo == true {
                 me.completeStep("28", .ok, detail: fps > 0 ? String(format: "%.1f FPS", fps) : CWL("已恢复")) {
-                    me in me.runUploadSummary()
+                    me in me.runAE8()
                 }
             } else {
-                me.completeStep("28", .warn, detail: CWL("未恢复画面")) { me in me.runUploadSummary() }
+                me.completeStep("28", .warn, detail: CWL("未恢复画面")) { me in me.runAE8() }
             }
+        }
+    }
+
+    private func runAE8() {
+        beginStep("ae8")
+        if owner?.diagnosticIsAE8 == true {
+            completeStep("ae8", .ok, detail: CWL("强制新栈")) { me in me.runCombos() }
+        } else {
+            completeStep("ae8", .skipped, detail: CWL("非 AE8")) { me in me.runCombos() }
+        }
+    }
+
+    private func runCombos() {
+        beginStep("combos")
+        guard owner?.diagnosticComboAvailable == true else {
+            completeStep("combos", .skipped, detail: CWL("仅全系自适应")) { me in me.runUploadSummary() }
+            return
+        }
+        let alert = UIAlertController(title: CWL("组合检测"),
+                                      message: CWL("约 4 分钟，期间会投测试图；可跳过。"),
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("跳过"), style: .cancel) { [weak self] _ in
+            self?.completeStep("combos", .skipped, detail: CWL("已跳过")) { me in me.runUploadSummary() }
+        })
+        alert.addAction(UIAlertAction(title: CWL("开始检测"), style: .default) { [weak self] _ in
+            self?.beginComboSweep()
+        })
+        present(alert, animated: true)
+    }
+
+    private func beginComboSweep() {
+        guard let owner else { return }
+        pageActive = false
+        didStartCasting = false
+        owner.diagnosticUpdatePage(nil)
+        owner.diagnosticStopCasting()
+        hintLabel.text = CWL("组合检测准备中…")
+        schedule(1.5) { me in
+            guard let owner = me.owner else { return }
+            owner.onDiagnosticComboProgress = { [weak self] text in
+                guard let self, self.runPhase == .running else { return }
+                self.hintLabel.text = text
+            }
+            owner.onDiagnosticComboFinished = { [weak self, weak owner] results, recommendation in
+                guard let self, self.runPhase == .running, let owner else { return }
+                owner.onDiagnosticComboFinished = nil
+                owner.onDiagnosticComboFailed = nil
+                owner.onDiagnosticComboProgress = nil
+                if let recommendation {
+                    self.completeStep("combos", .ok, detail: CWL("推荐 ") + recommendation.combo.title) {
+                        $0.runUploadSummary()
+                    }
+                } else {
+                    let okCount = results.filter { $0.successCount > 0 }.count
+                    self.completeStep("combos", .warn, detail: "\(okCount)/\(results.count)") {
+                        $0.runUploadSummary()
+                    }
+                }
+            }
+            owner.onDiagnosticComboFailed = { [weak self, weak owner] message in
+                guard let self, self.runPhase == .running, let owner else { return }
+                owner.onDiagnosticComboFinished = nil
+                owner.onDiagnosticComboFailed = nil
+                owner.onDiagnosticComboProgress = nil
+                self.completeStep("combos", .warn, detail: message) { $0.runUploadSummary() }
+            }
+            owner.diagnosticStartComboSweep()
         }
     }
 
@@ -11896,7 +12006,7 @@ final class OneClickDiagnosisViewController: UIViewController {
             DispatchQueue.main.async {
                 guard let self, self.runPhase == .running else { return }
                 self.completeStep("29", ok ? .ok : .warn,
-                                  detail: ok ? CWL("服务器可达") : CWL("不可达，报告本地保存")) { me in
+                                  detail: ok ? CWL("可达") : CWL("本地保存")) { me in
                     me.finishAfterSummary()
                 }
             }
@@ -11924,6 +12034,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         guard runPhase == .running else { return }
         runPhase = .finished
         pageActive = false
+        owner?.diagnosticCancelComboSweep()
         for index in steps.indices where steps[index].state == .pending {
             steps[index].state = .skipped
         }

@@ -1,4 +1,4 @@
-﻿import UIKit
+import UIKit
 import Darwin
 import SwiftUI
 import Combine
@@ -11001,13 +11001,16 @@ final class OneClickDiagnosisViewController: UIViewController {
         title.font = .preferredFont(forTextStyle: .title3)
         let guide = UIButton(type: .system)
         guide.setTitle(CWL("排查指南"), for: .normal)
-        guide.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
+        guide.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        guide.backgroundColor = .tertiarySystemFill
+        guide.layer.cornerRadius = 16
+        guide.heightAnchor.constraint(equalToConstant: 34).isActive = true
         guide.addTarget(self, action: #selector(showGuide), for: .touchUpInside)
         let close = UIButton(type: .system)
         close.setTitle("×", for: .normal)
         close.titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
         close.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
-        let header = UIStackView(arrangedSubviews: [title, UIView(), guide, close])
+        let header = UIStackView(arrangedSubviews: [title, UIView(), close])
         header.axis = .horizontal
         header.alignment = .center
         header.spacing = 10
@@ -11045,7 +11048,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         buttons.spacing = 12
         buttons.distribution = .fillEqually
 
-        let body = UIStackView(arrangedSubviews: [header, model, scrollView, buttons])
+        let body = UIStackView(arrangedSubviews: [header, guide, model, scrollView, buttons])
         body.axis = .vertical
         body.spacing = 10
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -11131,6 +11134,15 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func run() {
         addPhase(CWL("一、前置阶段"))
+        let stopRow = addRow(CWL("停止现有投屏"), status: CWL("···"))
+        owner?.diagnosticStopCasting()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            self.set(stopRow, CWL("✓ 已停止，端口已释放"), .systemGreen)
+            self.runEnvironment()
+        }
+    }
+
+    private func runEnvironment() {
         let env = addRow(CWL("环境与版本"), status: CWL("···"))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             self.set(env, CWL("✓ ") + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"), .systemGreen)

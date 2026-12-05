@@ -37,6 +37,10 @@ struct ReceiverConfiguration {
     var zeehoIntroStatic = false
     /// 测试投屏画面上显示的组名（第 N 组 · 新栈 H.264）；正常投屏为 nil。
     var zeehoTestLabel: String?
+    /// 诊断会话：车机端显示黑底诊断页，CarPlay 帧与诊断页帧在同一 PXC 会话内切换。
+    var zeehoDiagnosticMode = false
+    /// 诊断页初始内容：会话重启（组合检测）时也要继续显示同一个页面。
+    var zeehoDiagnosticPage: ZeehoDiagnosticPage?
 
     /// 实验：媒体协商时声明 JPEG 而不是 H.264（部分新屏可能只认 JPEG）。
     static var zeehoJPEGHandshake: Bool {

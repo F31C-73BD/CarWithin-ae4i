@@ -70,6 +70,8 @@ final class NativeReceiver {
     var onZeehoCarPlayMissing: (() -> Void)?
     /// Main thread: 测试投屏每发出一帧（只有测试会话会回调，用来实测 FPS）。
     var onZeehoFrameSent: (() -> Void)?
+    /// Main thread: 车机诊断页显示/恢复（true=正在显示诊断页，false=已回到 CarPlay）。
+    var onZeehoDiagnosticState: ((Bool) -> Void)?
     private let ninebot = NinebotOutput()
     var onNinebotState: ((String) -> Void)?
     var onMotorcycleState: ((String) -> Void)?
@@ -110,6 +112,11 @@ final class NativeReceiver {
         }
     }
 
+    /// 主线程：运行中切换车机诊断页（传 nil 恢复 CarPlay）。
+    func setDiagnosticPage(_ page: ZeehoDiagnosticPage?) {
+        queue.async { [weak self] in self?.zeeho.setDiagnosticPage(page) }
+    }
+
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
                preferredViewer: UUID? = nil) {
         let listening = onListening
@@ -146,6 +153,9 @@ final class NativeReceiver {
                     onControl: { [weak self] control in self?.press(control) },
                     onLog: { [weak self] message in self?.log(message) })
                 self.keyTranslator = translator
+                self.zeeho.onDiagnosticPageShown = { [weak self] shown in
+                    DispatchQueue.main.async { self?.onZeehoDiagnosticState?(shown) }
+                }
                 if configuration.zeehoProfile == .zeeho62 {
                     let legacyPhone = Zeeho62Legacy.TailingPhoneInfo(package: phone.package, versionCode: phone.versionCode,
                         model: phone.model, systemVersion: phone.systemVersion, width: phone.width, height: phone.height, rotation: phone.rotation)
@@ -166,7 +176,9 @@ final class NativeReceiver {
                         videoMode: configuration.zeehoVideoMode,
                         sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
                         testPattern: configuration.zeehoTestPattern, testLabel: configuration.zeehoTestLabel,
-                        intro: configuration.zeehoIntro, introStatic: configuration.zeehoIntroStatic, phone: phone,
+                        intro: configuration.zeehoIntro, introStatic: configuration.zeehoIntroStatic,
+                        diagnosticPage: configuration.zeehoDiagnosticPage,
+                        phone: phone,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
                         onStats: { [weak self] fps, bps in

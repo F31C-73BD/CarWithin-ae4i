@@ -19,6 +19,15 @@ final class ZeehoOutput {
 
     /// 黑屏检测：CarPlay 源画面连续全黑时回调一次（主线程由接收端处理）。
     var onBlackFrames: (() -> Void)?
+    /// 诊断页状态变化：true=车机正在显示诊断页，false=已切回 CarPlay 画面。
+    /// 由输出队列回调，接收方自行切主线程。
+    var onDiagnosticPageShown: ((Bool) -> Void)?
+
+    /// 运行中切换车机诊断页（传 nil 恢复 CarPlay）：会话内切换，不重连 PXC。
+    func setDiagnosticPage(_ page: ZeehoDiagnosticPage?) {
+        let current = session
+        queue.async { current?.setDiagnosticPage(page) }
+    }
 
     deinit { stop() }
 
@@ -27,6 +36,7 @@ final class ZeehoOutput {
                bitrateOverride: Int? = nil, encodeProfile: ZeehoEncodeProfile = .baseline,
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
                testPattern: Bool = false, testLabel: String? = nil, intro: Bool = false, introStatic: Bool = false,
+               diagnosticPage: ZeehoDiagnosticPage? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, onStats: ((Double, Int) -> Void)? = nil,
                onFrameSent: (() -> Void)? = nil,
@@ -48,6 +58,7 @@ final class ZeehoOutput {
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
                            testPattern: testPattern, testLabel: testLabel, intro: intro, introStatic: introStatic,
+                           diagnosticPage: diagnosticPage, onDiagnosticPageShown: onDiagnosticPageShown,
                            onState: onState, onLog: onLog, onStats: onStats,
                            onFrameSent: onFrameSent, onKeyEvent: onKeyEvent,
                            onBlackFrames: onBlackFrames, onCarPlayMissing: onCarPlayMissing,
@@ -135,6 +146,12 @@ final class ZeehoOutput {
         private var introStartedAt = ProcessInfo.processInfo.systemUptime
         /// 本次会话已经播过开场动画：断开重连后不再重播。
         private var introAttempted = false
+        private let diagnosticCanvas = ZeehoDiagnosticCanvas()
+        /// 诊断页：非 nil 时车机画面改用黑底诊断页，CarPlay 帧继续解码但不发送。
+        private var diagnosticPage: ZeehoDiagnosticPage?
+        private let onDiagnosticPageShown: ((Bool) -> Void)?
+        private var diagnosticLastActive = false
+        private var diagnosticPendingShown: Bool?
         /// 上一次连上的媒体尺寸：变化时重建编码器。
         private var lastStreamSize: InstrumentFrameSize?
         private let testCanvas = TestPatternCanvas()
@@ -176,6 +193,8 @@ final class ZeehoOutput {
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
              phone: TailingPhoneInfo, testPattern: Bool = false,
              testLabel: String? = nil, intro: Bool = false, introStatic: Bool = false,
+             diagnosticPage: ZeehoDiagnosticPage? = nil,
+             onDiagnosticPageShown: ((Bool) -> Void)? = nil,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              onStats: ((Double, Int) -> Void)?, onFrameSent: (() -> Void)?,
              onKeyEvent: ((ZeehoKeyEvent) -> Void)? = nil,
@@ -198,6 +217,8 @@ final class ZeehoOutput {
             self.testLabel = testLabel
             self.intro = intro
             self.introStatic = introStatic
+            self.diagnosticPage = diagnosticPage
+            self.onDiagnosticPageShown = onDiagnosticPageShown
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.displayProfile = profile
@@ -225,6 +246,31 @@ final class ZeehoOutput {
                 onLog(CWL("BMS 电池卡片已启用，本次极核输出自动改用兼容转码"))
                 requestKeyframe()
             }
+        }
+
+        /// 输出队列：切换诊断页帧源（传 nil 恢复 CarPlay）。进入/退出后下一帧强制关键帧。
+        func setDiagnosticPage(_ page: ZeehoDiagnosticPage?) {
+            var relaySwitched = false
+            lock.withLock {
+                let wasActive = diagnosticPage != nil
+                diagnosticPage = page
+                if !wasActive, page != nil, usesRelay {
+                    usesRelay = false
+                    relaySwitched = true
+                }
+            }
+            if relaySwitched {
+                relayCondition.lock(); relayCondition.broadcast(); relayCondition.unlock()
+                onLog(CWL("诊断页需要转码，已关闭 H.264 原码流直传"))
+                requestKeyframe()
+            }
+        }
+
+        /// 第一帧真正发出去之后再通知页面切换成功，避免「切了但没出画」被误判。
+        private func flushDiagnosticTransition() {
+            guard let shown = diagnosticPendingShown else { return }
+            diagnosticPendingShown = nil
+            onDiagnosticPageShown?(shown)
         }
 
         func start() {
@@ -285,14 +331,21 @@ final class ZeehoOutput {
                             let shouldStop = try autoreleasepool { () throws -> Bool in
                                 try connection.checkHealth()
                                 let elapsed = ProcessInfo.processInfo.systemUptime - introStartedAt
-                                let state = queue.sync { () -> (Bool, Bool) in
+                                let state = queue.sync { () -> (Bool, Bool, ZeehoDiagnosticPage?) in
                                     let carPlayReady = latest != nil
                                     // 没出画就一直显示欢迎动画，不切黑。
                                     let introActive = introSource.map { source -> Bool in
                                         if !carPlayReady { return true }
                                         return !source.canUseCarPlay(hasCarPlay: true, elapsed: elapsed)
                                     } ?? false
-                                    return (carPlayReady, introActive)
+                                    return (carPlayReady, introActive, lock.withLock { diagnosticPage })
+                                }
+                                let pageActive = state.2 != nil
+                                if pageActive != diagnosticLastActive {
+                                    diagnosticLastActive = pageActive
+                                    diagnosticPendingShown = pageActive
+                                    first = true
+                                    onLog(pageActive ? CWL("车机切到黑底诊断页") : CWL("车机切回 CarPlay 画面"))
                                 }
                                 if wasIntroActive && !state.1 {
                                     wasIntroActive = false
@@ -308,7 +361,7 @@ final class ZeehoOutput {
                                 } else if state.1 {
                                     wasIntroActive = true
                                 }
-                                if !state.0 {
+                                if !state.0, !pageActive {
                                     if elapsed > 10, !carPlayMissingLogged {
                                         carPlayMissingLogged = true
                                         onLog(CWL("[CARPLAY] 10 秒没有源画面，继续显示欢迎动画"))
@@ -319,7 +372,7 @@ final class ZeehoOutput {
                                         onCarPlayMissing?()
                                     }
                                 }
-                                let ready = testPattern || state.0 || state.1
+                                let ready = testPattern || state.0 || state.1 || pageActive
                                 if !ready { Thread.sleep(forTimeInterval: 0.05); return false }
                                 let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                                 if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); return false }
@@ -345,6 +398,10 @@ final class ZeehoOutput {
                                 guard active else { return true }
                                 let result = queue.sync { () -> H264EncodedFrame? in
                                     guard active else { return nil }
+                                    if let page = lock.withLock({ diagnosticPage }) {
+                                        guard let frame = diagnosticCanvas.render(page, width: size.width, height: size.height) else { return nil }
+                                        return encode(frame, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                    }
                                     if testPattern {
                                         guard let frame = testCanvas.render(width: size.width, height: size.height,
                                                                             fps: frameRate.rawValue,
@@ -377,6 +434,7 @@ final class ZeehoOutput {
                                     first = false
                                     reportFrameSent(size: size)
                                     onFrameSent?()
+                                    flushDiagnosticTransition()
                                     return false
                                 }
                                 try connection.sendH264(result.data)
@@ -384,6 +442,7 @@ final class ZeehoOutput {
                                 first = false
                                 reportFrameSent(size: size)
                                 onFrameSent?()
+                                flushDiagnosticTransition()
                                 return false
                             }
                             if shouldStop { break }
@@ -702,6 +761,12 @@ final class ZeehoOutput {
         }
 
         private func noteSentFrame(_ bytes: Int, size: InstrumentFrameSize) {
+            // 诊断页本身就是黑底，不能按 CarPlay 全黑去报警。
+            guard lock.withLock({ diagnosticPage == nil }) else {
+                blackFrameRun = 0
+                blackReported = false
+                return
+            }
             // 全黑帧在 H.264 下只有 200~400 字节；正常画面至少几 KB。
             let threshold = max(800, size.width * size.height / 400)
             if bytes < threshold {
@@ -738,7 +803,8 @@ final class ZeehoOutput {
                     onStats?(rate, bitrate)
                     // 目标帧率明显跑不动时自动降一档（50→30，30→25），避免一直高负载黑屏/卡顿。
                     if rate < Double(frameRate.rawValue) * 0.5, frameRate.rawValue > 25,
-                       !testPattern, introSource == nil {
+                       !testPattern, introSource == nil,
+                       lock.withLock({ diagnosticPage == nil }) {
                         let next: ZeehoFrameRate = frameRate.rawValue >= 45 ? .fps30 : .fps25
                         onLog(String(format: "极核实测 %.1f FPS，低于目标 %d 的一半，降到 %d FPS 重试",
                                      rate, frameRate.rawValue, next.rawValue))

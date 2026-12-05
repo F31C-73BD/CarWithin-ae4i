@@ -8981,7 +8981,7 @@ final class ZeehoWakeLoginController: UIViewController, WKScriptMessageHandler, 
         title = CWL("极核账号登录")
         view.backgroundColor = .systemBackground
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: CWL("关闭"), style: .plain,
-                                                            target: self, action: #selector(close))
+                                                            target: self, action: #selector(closePanel))
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(title: CWL("Safari"), style: .plain, target: self, action: #selector(openInSafari)),
             UIBarButtonItem(title: CWL("粘贴 ZH1"), style: .plain, target: self, action: #selector(pasteZH1))
@@ -10598,7 +10598,7 @@ final class VersionHistoryViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("完成"), style: .done,
-                                                            target: self, action: #selector(close))
+                                                            target: self, action: #selector(closePanel))
         spinner.startAnimating()
         tableView.backgroundView = spinner
         load()

@@ -895,7 +895,7 @@ final class ZeehoIntroSource {
     func canUseCarPlay(hasCarPlay: Bool, elapsed: Double) -> Bool {
         guard hasCarPlay else { return false }
         if staticOnly { return true }
-        return elapsed >= 2.0
+        return elapsed >= duration
     }
 
     func frame(elapsed: Double) -> CVPixelBuffer? {

@@ -2071,6 +2071,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         selfCheck.configuration?.cornerStyle = .capsule
         selfCheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         selfCheck.addAction(UIAction { [weak self] _ in self?.presentOneClickDiagnosis() }, for: .touchUpInside)
+        selfCheck.isHidden = true
         let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck])
         usageHeader.axis = .horizontal
         usageHeader.alignment = .center
@@ -2078,12 +2079,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
         let steps = [
             CWL("投屏前，检查手机是否连上仪表 Wi-Fi。"),
-            CWL("自动重连/唤醒要用蓝牙，先在「蓝牙绑定」里绑定车机蓝牙；"),
-            CWL("第一次用，先点「一键诊断」，卡在哪一步它会直接讲；"),
+            CWL("自动重连/唤醒需要开启蓝牙，并在「蓝牙绑定」里绑定车机蓝牙，App 要保持后台运行；"),
+            CWL("首次使用和无法正常投屏时，点「一键诊断」，对照「排查指南」解决；无法解决请点「一键提交 BUG 和建议」详细说明问题，待后续版本更新；"),
             CWL("如果正在投屏，诊断会先停掉，结束后不会自动恢复投屏；"),
-            CWL("无法投屏点「一键诊断」或看「排查指南」；还不行就一键提交 BUG 和建议；"),
-            CWL("自动重连/唤醒靠仪表蓝牙，App 要保持后台运行；"),
-            CWL("声音从手机或蓝牙出，仪表没声音，需要手动切换蓝牙输出；"),
+            CWL("声音从手机或蓝牙出，仪表没声音，需要手动切换蓝牙输出；如果切不过去，到 设置-声音 里再试；"),
             CWL("更新和版本记录在「关于」页。")
         ]
         for step in steps {
@@ -2200,7 +2199,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
         }
         homeTestButton.configuration?.title = CWL("一键诊断")
-        homeTestButton.isEnabled = outputMode.zeehoProfile != nil && !runningState
+        homeTestButton.isEnabled = outputMode.zeehoProfile != nil
     }
 
     private var showsUnifiedHome: Bool {
@@ -5726,9 +5725,7 @@ extension ReceiverViewController {
             .externalLink(CWL("GitHub 项目"), icon: ("chevron.left.forwardslash.chevron.right", .systemIndigo)) {
                 UIApplication.shared.open(Self.projectURL)
             },
-            .action(CWL("检查更新"), icon: ("arrow.clockwise.circle.fill", .systemBlue), detail: { [unowned self] in
-                self.checkingForUpdates ? CWL("检查中…") : nil
-            }) { [unowned self] in self.checkForUpdates() },
+            .action(CWL("检查更新"), icon: ("arrow.clockwise.circle.fill", .systemBlue), detail: nil) { [unowned self] in self.checkForUpdates() },
             .action(CWL("版本记录"), icon: ("clock.arrow.circlepath", .systemPurple)) { [unowned self] in
                 self.showVersionHistory()
             },

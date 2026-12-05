@@ -2937,7 +2937,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let elapsed = self.castPreflightStartedAt.map { Date().timeIntervalSince($0) } ?? 0
             // 不再用 SSID 名称做放行条件：iOS 部分系统/权限下 currentWiFiName 不可靠。
             // 有 IP 也不代表是仪表网络：再用 10930 探测验真，避免在别的 Wi-Fi 上白启 CarPlay。
-            if localOK, elapsed >= 1.0, !self.castPreflightProbeRunning {
+            if localOK, elapsed >= 2.0, !self.castPreflightProbeRunning {
                 timer.invalidate()
                 self.castPreflightTimer = nil
                 self.log(CWL("已拿到 Wi-Fi 地址，探测 10930 验真仪表网络…"))
@@ -3030,6 +3030,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func beginCastConnect() {
+        if castFlow.phase == .idle || castFlow.phase == .failed || castFlow.phase == .waiting {
+            noteCastFlow(castFlow.start(reason: CWL("直接启动")))
+            noteCastFlow(castFlow.preflightPassed(reason: CWL("直接启动")))
+        }
         castPreflightPassed = false
         castTimeoutTask?.cancel()
         castStartedAt = Date()

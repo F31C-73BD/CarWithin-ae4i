@@ -360,6 +360,10 @@ final class TailingConnection: @unchecked Sendable {
                 return try socket.readExactly(count, waitForFirstByte: readingHeader)
             }
             var payload = Data()
+            StructuredEventLog.shared.record("pxc.rx", [
+                "opcode": String(format: "0x%08x", request.command),
+                "len": request.payload.count
+            ])
             switch request.command {
             case 0x10000, 0x20000, 0x10740, 0x10040, 0x70000000:
                 break

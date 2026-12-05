@@ -295,6 +295,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var onDiagnosticComboProgress: ((String) -> Void)?
     var onDiagnosticComboFinished: (([ZeehoComboTestResult], ZeehoTestRecommendation?) -> Void)?
     var onDiagnosticComboFailed: ((String) -> Void)?
+    /// 1.5.45 的 24 步链采样点（主线程写入，诊断面板读取）。
+    var diagnosticRunStartAt: Date?
+    var diagnosticCarPlayFirstAt: Date?
+    var diagnosticStreamingAt: Date?
+    var diagnosticFirstFrameSentAt: Date?
     /// 测试投屏 / 全系自适应要尝试的组合数（3 组：新栈 H.264、新栈 JPEG、旧栈 H.264）。
     static var zeehoComboCount: Int { ZeehoAdaptiveCombo.allCases.count }
     /// 本次会话是否已经因为“分辨率不匹配”自动换过车型（只换一次，避免来回跳）。
@@ -420,6 +425,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private func updateZeehoStatus(_ message: String) {
         if diagnosticComboRunning { onDiagnosticComboProgress?(message) }
+        if message.contains(CWL("正在投屏")) { diagnosticStreamingAt = Date() }
         if testingCasting, zeehoTestRunning, zeehoTestGroupIndex != nil {
             noteZeehoTestState(message)
         }
@@ -1298,6 +1304,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 try self.videoSurface.enqueue(accessUnit: data, codec: codec)
                 if !self.displayedVideo {
                     self.displayedVideo = true
+                    self.diagnosticCarPlayFirstAt = Date()
                     self.refreshInlinePreview()
                     self.displayedVideo = true; self.statusLabel.text = self.testingCasting ? CWL("测试投屏中…") : CWL("正在显示 CarPlay")
                     self.homePreviewCaption.isHidden = !(self.outputMode.zeehoProfile != nil)
@@ -5315,6 +5322,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if message.contains(CWL("次尝试连上仪表")) || message.contains(CWL("次连接成功")) || message.contains(CWL("已自动重连")) {
             castAttemptSummary = message
         }
+        if message.contains(CWL("极核首帧已发送")) { diagnosticFirstFrameSentAt = diagnosticFirstFrameSentAt ?? Date() }
         if message.contains(CWL("媒体协商完成")), zeehoTestGroupIndex == nil, !zeehoTestRunning { scheduleNegotiationWatchdog() }
         detectMeterInfo(message)
         if let range = message.range(of: CWL("极核连接失败（原始）：")) {
@@ -10881,9 +10889,10 @@ final class FloatingTextViewController: UIViewController {
     private let heading: String
     private let bodyText: String
     private let buttonTitle: String
+    private let compact: Bool
 
-    init(title: String, text: String, button: String = CWL("确定")) {
-        heading = title; bodyText = text; buttonTitle = button
+    init(title: String, text: String, button: String = CWL("确定"), compact: Bool = false) {
+        heading = title; bodyText = text; buttonTitle = button; self.compact = compact
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         modalTransitionStyle = .crossDissolve
@@ -10909,16 +10918,27 @@ final class FloatingTextViewController: UIViewController {
 
         let title = UILabel()
         title.text = heading
-        title.font = .preferredFont(forTextStyle: .title3)
+        title.font = compact ? .systemFont(ofSize: 17, weight: .semibold) : .preferredFont(forTextStyle: .title3)
         title.textAlignment = .center
         title.numberOfLines = 0
 
         let text = UITextView()
         text.text = bodyText
-        text.font = .preferredFont(forTextStyle: .body)
+        if compact {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = 2
+            text.attributedText = NSAttributedString(string: bodyText, attributes: [
+                .font: UIFont.systemFont(ofSize: 13.5),
+                .foregroundColor: UIColor.label,
+                .paragraphStyle: style
+            ])
+        } else {
+            text.font = .preferredFont(forTextStyle: .body)
+        }
         text.isEditable = false
         text.backgroundColor = .clear
-        text.textContainerInset = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        text.textContainerInset = compact ? UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+            : UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         text.textAlignment = .left
         text.showsVerticalScrollIndicator = true
 
@@ -10929,7 +10949,7 @@ final class FloatingTextViewController: UIViewController {
 
         let stack = UIStackView(arrangedSubviews: [title, text, button])
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = compact ? 8 : 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
 
@@ -10971,6 +10991,19 @@ extension ReceiverViewController {
     var diagnosticInstrumentShowsPage: Bool? { diagnosticInstrumentShowingPage }
     /// 只有「极核全系自适应」才把协议组合检测并进诊断。
     var diagnosticComboAvailable: Bool { outputMode == .zeehoAdaptive }
+    var diagnosticRunning: Bool { running }
+    var diagnosticMeterNameNow: String? { meterName }
+    var diagnosticMeterSizeTextNow: String? { meterSizeText }
+    var diagnosticUsesAutomaticAddress: Bool { usesAutomaticZeehoAddress }
+    var diagnosticTargetText: String {
+        usesAutomaticZeehoAddress ? "" : (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    var diagnosticIsAE8: Bool {
+        outputMode == .zeehoAE8
+            || (zeehoDisplayModel?.contains("AE8") == true)
+            || (recognizedZeehoModel?.contains("AE8") == true)
+            || effectiveZeehoPreset?.width == 1280
+    }
 
     func diagnosticSetModel(_ name: String) {
         zeehoDisplayModel = name
@@ -10982,6 +11015,10 @@ extension ReceiverViewController {
         diagnosticSessionActive = true
         diagnosticPageSnapshot = nil
         diagnosticInstrumentShowingPage = nil
+        diagnosticRunStartAt = Date()
+        diagnosticCarPlayFirstAt = nil
+        diagnosticStreamingAt = nil
+        diagnosticFirstFrameSentAt = nil
         toggleReceiver()
     }
 
@@ -10990,6 +11027,10 @@ extension ReceiverViewController {
         diagnosticComboRunning = false
         diagnosticPageSnapshot = nil
         diagnosticInstrumentShowingPage = nil
+        diagnosticRunStartAt = nil
+        diagnosticCarPlayFirstAt = nil
+        diagnosticStreamingAt = nil
+        diagnosticFirstFrameSentAt = nil
         receiver.setDiagnosticPage(nil)
         if running { toggleReceiver() }
     }
@@ -11031,29 +11072,29 @@ extension ReceiverViewController {
 
 
 final class OneClickDiagnosisViewController: UIViewController {
+    private enum RunPhase { case idle, running, finished }
+
     private weak var owner: ReceiverViewController?
     private let dim = UIView()
     private let card = UIView()
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
-    private var rows: [(title: UILabel, status: UILabel)] = []
-    private var started = false
-    private var didStartCasting = false
-    private var uploadPending = false
-    private var finished = false
-    private var cancelled = false
+    private let guideButton = UIButton(type: .system)
+    private let primaryButton = UIButton(type: .system)
+    private let secondaryButton = UIButton(type: .system)
     private var modelButton: UIButton?
-    private let retryButton = UIButton(type: .system)
-    private let confirmButton = UIButton(type: .system)
+    private var rowLabels: [String: UILabel] = [:]
+    private var steps: [DiagnosisRunStep] = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
+    private var runPhase: RunPhase = .idle
+    private var generation = UUID()
+    private var startedAt: Date?
+    private var didStartCasting = false
+    private var comboRunning = false
+    private var uploadPending = false
+    private var environmentFailed = false
     private var lastReport: String?
-
-    // 车机黑底页（1.5.44）：手机面板负责流程，车机页只显示阶段/步骤/结果。
     private var pagePhase = ""
     private var pageFooter = ""
-    private var pageSteps: [(id: String, level: ZeehoDiagnosticLine.Level)] = []
-    private var comboRunning = false
-    /// 每次开始/取消递增，旧定时器靠它失效（waitForVideo 不再递归到已关闭的面板）。
-    private var generation = UUID()
 
     init(owner: ReceiverViewController) {
         self.owner = owner
@@ -11080,13 +11121,12 @@ final class OneClickDiagnosisViewController: UIViewController {
         let title = UILabel()
         title.text = CWL("一键诊断")
         title.font = .preferredFont(forTextStyle: .title3)
-        let guide = UIButton(type: .system)
-        guide.setTitle(CWL("排查指南"), for: .normal)
-        guide.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        guide.backgroundColor = .tertiarySystemFill
-        guide.layer.cornerRadius = 16
-        guide.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        guide.addTarget(self, action: #selector(showGuide), for: .touchUpInside)
+        guideButton.setTitle(CWL("排查指南"), for: .normal)
+        guideButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        guideButton.backgroundColor = .tertiarySystemFill
+        guideButton.layer.cornerRadius = 16
+        guideButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        guideButton.addTarget(self, action: #selector(showGuide), for: .touchUpInside)
         let close = UIButton(type: .system)
         close.setTitle("×", for: .normal)
         close.titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
@@ -11110,26 +11150,22 @@ final class OneClickDiagnosisViewController: UIViewController {
         scrollView.addSubview(stack)
         scrollView.showsVerticalScrollIndicator = true
 
-        retryButton.setTitle(CWL("再试一次"), for: .normal)
-        retryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        retryButton.layer.borderWidth = 1
-        retryButton.layer.borderColor = UIColor.systemGray4.cgColor
-        retryButton.layer.cornerRadius = 10
-        retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
-        confirmButton.setTitle(CWL("确定"), for: .normal)
-        confirmButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        confirmButton.backgroundColor = .systemBlue
-        confirmButton.setTitleColor(.white, for: .normal)
-        confirmButton.layer.cornerRadius = 10
-        confirmButton.addTarget(self, action: #selector(confirm), for: .touchUpInside)
-        confirmButton.isEnabled = false
-        confirmButton.alpha = 0.5
-        let buttons = UIStackView(arrangedSubviews: [retryButton, confirmButton])
+        primaryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        primaryButton.setTitleColor(.white, for: .normal)
+        primaryButton.layer.cornerRadius = 10
+        primaryButton.addTarget(self, action: #selector(primaryTapped), for: .touchUpInside)
+        secondaryButton.setTitle(CWL("关闭"), for: .normal)
+        secondaryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        secondaryButton.layer.borderWidth = 1
+        secondaryButton.layer.borderColor = UIColor.systemGray4.cgColor
+        secondaryButton.layer.cornerRadius = 10
+        secondaryButton.addTarget(self, action: #selector(secondaryTapped), for: .touchUpInside)
+        let buttons = UIStackView(arrangedSubviews: [secondaryButton, primaryButton])
         buttons.axis = .horizontal
         buttons.spacing = 12
         buttons.distribution = .fillEqually
 
-        let body = UIStackView(arrangedSubviews: [header, guide, model, scrollView, buttons])
+        let body = UIStackView(arrangedSubviews: [header, guideButton, model, scrollView, buttons])
         body.axis = .vertical
         body.spacing = 10
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -11143,112 +11179,216 @@ final class OneClickDiagnosisViewController: UIViewController {
             card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             card.widthAnchor.constraint(equalToConstant: 340),
-            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.8),
+            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.82),
             body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
-            scrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 460),
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 280),
+            scrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 480),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
         ])
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        guard !started else { return }
-        started = true
-        run()
+        resetButtons()
+        buildRows()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        // 只有真正被 dismiss 时才收尾；弹子面板（车型/指南）不算。
         guard presentingViewController == nil, presentedViewController == nil else { return }
-        generation = UUID()
-        cancelled = true
-        if comboRunning { comboRunning = false; owner?.diagnosticCancelComboSweep() }
-        if didStartCasting { didStartCasting = false; owner?.diagnosticStopCasting() }
+        if runPhase == .running { resetToIdle() }
         owner?.onDiagnosticComboProgress = nil
         owner?.onDiagnosticComboFinished = nil
         owner?.onDiagnosticComboFailed = nil
     }
 
-    // MARK: 车机黑底页
+    // MARK: - 状态与按钮
 
-    private var pageModel: ZeehoDiagnosticPage {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
-        let model = owner?.diagnosticModelName ?? CWL("未选择")
-        return ZeehoDiagnosticPage(
-            title: CWL("CarWithin 一键诊断"),
-            subtitle: CWL("{1} · v{2}", [model, version]),
-            phase: pagePhase,
-            lines: pageSteps.map { ZeehoDiagnosticLine(text: $0.id, level: $0.level) },
-            footer: pageFooter)
-    }
-
-    private func pushPage() {
-        guard !cancelled else { return }
-        owner?.diagnosticUpdatePage(pageModel)
-    }
-
-    private func pageStep(_ text: String, _ level: ZeehoDiagnosticLine.Level) {
-        if let index = pageSteps.firstIndex(where: { $0.id == text }) {
-            pageSteps[index].level = level
-        } else {
-            pageSteps.append((id: text, level: level))
+    private func resetButtons() {
+        switch runPhase {
+        case .idle:
+            primaryButton.setTitle(CWL("开始诊断"), for: .normal)
+            primaryButton.backgroundColor = .systemBlue
+            primaryButton.isEnabled = true
+            secondaryButton.setTitle(CWL("关闭"), for: .normal)
+            secondaryButton.isEnabled = true
+        case .running:
+            primaryButton.setTitle(CWL("停止诊断"), for: .normal)
+            primaryButton.backgroundColor = .systemRed
+            primaryButton.isEnabled = true
+            secondaryButton.setTitle(CWL("关闭"), for: .normal)
+            secondaryButton.isEnabled = true
+        case .finished:
+            primaryButton.setTitle(uploadPending ? CWL("确定并上传") : CWL("确定"), for: .normal)
+            primaryButton.backgroundColor = .systemBlue
+            primaryButton.isEnabled = true
+            secondaryButton.setTitle(CWL("再试一次"), for: .normal)
+            secondaryButton.isEnabled = true
         }
+        modelButton?.isEnabled = runPhase != .running
+        guideButton.isEnabled = runPhase != .running
+    }
+
+    @objc private func primaryTapped() {
+        switch runPhase {
+        case .idle:
+            startRun()
+        case .running:
+            resetToIdle()
+        case .finished:
+            if uploadPending, let report = lastReport { owner?.diagnosticUpload(report) }
+            dismiss(animated: true)
+        }
+    }
+
+    @objc private func secondaryTapped() {
+        switch runPhase {
+        case .idle:
+            dismiss(animated: true)
+        case .running:
+            resetToIdle()
+        case .finished:
+            resetToIdle()
+            startRun()
+        }
+    }
+
+    @objc private func closePanel() {
+        if runPhase == .running { resetToIdle() }
+        dismiss(animated: true)
+    }
+
+    private func resetToIdle() {
+        generation = UUID()
+        if comboRunning { comboRunning = false; owner?.diagnosticCancelComboSweep() }
+        owner?.onDiagnosticComboProgress = nil
+        owner?.onDiagnosticComboFinished = nil
+        owner?.onDiagnosticComboFailed = nil
+        if didStartCasting { didStartCasting = false; owner?.diagnosticStopCasting() }
+        owner?.diagnosticUpdatePage(nil)
+        runPhase = .idle
+        steps = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
+        startedAt = nil
+        uploadPending = false
+        environmentFailed = false
+        lastReport = nil
+        pagePhase = ""
+        pageFooter = ""
+        buildRows()
+        resetButtons()
+    }
+
+    // MARK: - 步骤渲染
+
+    private func buildRows() {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        rowLabels.removeAll()
+        var currentPhase = ""
+        for step in steps {
+            if step.def.phase != currentPhase {
+                currentPhase = step.def.phase
+                addPhase(currentPhase)
+            }
+            let name = UILabel()
+            name.text = step.def.title + (step.def.optional ? CWL("（条件）") : "")
+            name.font = .preferredFont(forTextStyle: .subheadline)
+            name.numberOfLines = 0
+            let state = UILabel()
+            state.text = "·"
+            state.font = .preferredFont(forTextStyle: .subheadline)
+            state.textAlignment = .right
+            state.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let row = UIStackView(arrangedSubviews: [name, state])
+            row.axis = .horizontal
+            row.spacing = 8
+            row.alignment = .top
+            stack.addArrangedSubview(row)
+            rowLabels[step.def.id] = state
+        }
+        addPhase(CWL("说明"))
+        let hint = UILabel()
+        hint.text = CWL("开始后先停止当前投屏；具体车型约 30–90 秒。全系自适应会追加组合检测（约 4 分钟，可跳过）。")
+        hint.font = .preferredFont(forTextStyle: .caption1)
+        hint.textColor = .secondaryLabel
+        hint.numberOfLines = 0
+        stack.addArrangedSubview(hint)
+    }
+
+    private func render(_ id: String) {
+        guard let index = stepIndex(id), let label = rowLabels[id] else { return }
+        let step = steps[index]
+        let text: String
+        let color: UIColor
+        switch step.state {
+        case .pending:
+            text = "·"; color = .tertiaryLabel
+        case .running:
+            text = CWL("···"); color = .systemBlue
+        case .ok:
+            text = step.detail.isEmpty ? "✓" : CWL("✓ ") + step.detail; color = .systemGreen
+        case .warn:
+            text = step.detail.isEmpty ? "!" : CWL("! ") + step.detail; color = .systemOrange
+        case .fail:
+            text = step.detail.isEmpty ? "✗" : CWL("✗ ") + step.detail; color = .systemRed
+        case .skipped:
+            text = CWL("跳过"); color = .secondaryLabel
+        }
+        label.text = text
+        label.textColor = color
+    }
+
+    private func stepIndex(_ id: String) -> Int? {
+        steps.firstIndex { $0.def.id == id }
+    }
+
+    private func setStep(_ id: String, _ state: DiagnosisStepState, detail: String = "") {
+        guard let index = stepIndex(id) else { return }
+        if state == .running {
+            steps[index].startedAt = Date()
+        } else if let started = steps[index].startedAt {
+            steps[index].duration = Date().timeIntervalSince(started)
+        }
+        steps[index].state = state
+        if !detail.isEmpty { steps[index].detail = detail }
+        render(id)
         pushPage()
     }
 
-    private func schedule(_ delay: Double, _ work: @escaping (OneClickDiagnosisViewController) -> Void) {
-        let token = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, !self.cancelled, self.generation == token else { return }
-            work(self)
+    private func pushPage() {
+        guard runPhase == .running, let owner else { return }
+        let completed = steps.filter {
+            $0.state == .ok || $0.state == .warn || $0.state == .fail || $0.state == .skipped
+        }.count
+        let current = steps.firstIndex { $0.state == .running }
+            ?? max(0, steps.lastIndex { $0.state != .pending } ?? 0)
+        let lower = max(0, current - 3)
+        let upper = min(steps.count - 1, current + 1)
+        let window = steps[lower...upper]
+        let lines = window.map { step -> ZeehoDiagnosticLine in
+            let level: ZeehoDiagnosticLine.Level
+            switch step.state {
+            case .ok: level = .ok
+            case .warn: level = .warn
+            case .fail: level = .fail
+            case .running: level = .running
+            case .skipped: level = .info
+            case .pending: level = .pending
+            }
+            let detail = step.detail.isEmpty ? "" : "  " + step.detail
+            return ZeehoDiagnosticLine(text: step.def.title + detail, level: level)
         }
-    }
-
-    // MARK: 面板控件
-
-    @objc private func closePanel() {
-        generation = UUID()
-        cancelled = true
-        if comboRunning { comboRunning = false; owner?.diagnosticCancelComboSweep() }
-        if didStartCasting { didStartCasting = false; owner?.diagnosticStopCasting() }
-        dismiss(animated: true)
-    }
-
-    @objc private func confirm() {
-        generation = UUID()
-        cancelled = true
-        if comboRunning { comboRunning = false; owner?.diagnosticCancelComboSweep() }
-        if didStartCasting { didStartCasting = false; owner?.diagnosticStopCasting() }
-        if uploadPending, let report = lastReport { owner?.diagnosticUpload(report) }
-        dismiss(animated: true)
-    }
-
-    @objc private func retry() {
-        generation = UUID()
-        cancelled = true
-        if comboRunning { comboRunning = false; owner?.diagnosticCancelComboSweep() }
-        if didStartCasting { didStartCasting = false; owner?.diagnosticStopCasting() }
-        didStartCasting = false
-        finished = false
-        uploadPending = false
-        lastReport = nil
-        pageSteps.removeAll()
-        pagePhase = ""
-        pageFooter = ""
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        rows.removeAll()
-        confirmButton.isEnabled = false
-        confirmButton.alpha = 0.5
-        run()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
+        let model = owner.diagnosticModelName
+        owner.diagnosticUpdatePage(ZeehoDiagnosticPage(
+            title: CWL("CarWithin 一键诊断"),
+            subtitle: CWL("{1} · v{2}", [model, version]),
+            phase: pagePhase,
+            lines: Array(lines),
+            footer: pageFooter,
+            progressText: "\(completed)/\(steps.count)"))
     }
 
     private func addPhase(_ text: String) {
@@ -11264,303 +11404,492 @@ final class OneClickDiagnosisViewController: UIViewController {
         let name = UILabel(); name.text = title; name.font = .preferredFont(forTextStyle: .subheadline); name.numberOfLines = 0
         let state = UILabel(); state.text = status; state.font = .preferredFont(forTextStyle: .subheadline)
         state.textAlignment = .right; state.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [name, state]); row.axis = .horizontal; row.spacing = 8; row.alignment = .top
+        let row = UIStackView(arrangedSubviews: [name, state]); row.axis = .horizontal; row.spacing = 8
+        row.alignment = .top
         stack.addArrangedSubview(row)
-        rows.append((name, state))
         return state
     }
 
-    private func set(_ label: UILabel, _ text: String, _ color: UIColor) {
-        label.text = text; label.textColor = color
-        scrollView.scrollRectToVisible(label.convert(label.bounds, to: scrollView), animated: true)
+    // MARK: - 计时
+
+    private func schedule(_ delay: Double, _ work: @escaping (OneClickDiagnosisViewController) -> Void) {
+        let token = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.runPhase == .running, self.generation == token else { return }
+            work(self)
+        }
     }
 
-    // MARK: 流程
+    private func poll(until deadline: Date,
+                      _ condition: @escaping (OneClickDiagnosisViewController) -> Bool,
+                      then: @escaping (OneClickDiagnosisViewController) -> Void,
+                      onTimeout: @escaping (OneClickDiagnosisViewController) -> Void) {
+        schedule(0.25) { me in
+            if condition(me) {
+                then(me)
+            } else if Date() > deadline {
+                onTimeout(me)
+            } else {
+                me.poll(until: deadline, condition, then: then, onTimeout: onTimeout)
+            }
+        }
+    }
 
-    private func run() {
-        cancelled = false
-        finished = false
-        uploadPending = false
-        lastReport = nil
-        didStartCasting = false
-        comboRunning = false
+    // MARK: - 流程
+
+    private func startRun() {
+        guard runPhase == .idle, owner != nil else { return }
+        runPhase = .running
         generation = UUID()
-        pageSteps.removeAll()
-        pagePhase = CWL("一、前置检查")
-        pageFooter = ""
-        guard owner != nil else {
-            dismiss(animated: true)
-            return
-        }
-        addPhase(CWL("一、前置阶段"))
-        let stopRow = addRow(CWL("停止现有投屏"), status: CWL("···"))
+        startedAt = Date()
+        uploadPending = false
+        environmentFailed = false
+        lastReport = nil
+        pagePhase = CWL("一、前置")
+        pageFooter = CWL("诊断中…")
+        steps = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
+        buildRows()
+        resetButtons()
+        runStopOldCasting()
+    }
+
+    private func runStopOldCasting() {
+        setStep("stop", .running)
         owner?.diagnosticStopCasting()
-        pageStep(CWL("停止现有投屏"), .running)
         schedule(2.5) { me in
-            me.set(stopRow, CWL("✓ 已停止，端口已释放"), .systemGreen)
-            me.pageStep(CWL("停止现有投屏"), .ok)
-            me.runEnvironment()
+            me.setStep("stop", .ok, detail: CWL("已停止"))
+            me.runVersion()
         }
     }
 
-    private func runEnvironment() {
-        let env = addRow(CWL("环境与版本"), status: CWL("···"))
-        pageStep(CWL("环境与版本"), .running)
-        schedule(0.6) { me in
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
-            me.set(env, CWL("✓ ") + version, .systemGreen)
-            me.pageStep(CWL("环境与版本"), .ok)
-            me.checkResources()
+    private func runVersion() {
+        setStep("version", .running)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
+        let model = owner?.diagnosticModelName ?? "-"
+        schedule(0.4) { me in
+            me.setStep("version", .ok, detail: "\(version)(\(build)) · \(model)")
+            me.runMemory()
         }
     }
 
-    private func checkResources() {
-        let row = addRow(CWL("内存 / 热状态"), status: CWL("···"))
-        pageStep(CWL("内存 / 热状态"), .running)
+    private func runMemory() {
+        setStep("memory", .running)
         let mem = Int(ProcessInfo.processInfo.physicalMemory / 1_048_576)
-        schedule(0.5) { me in
-            me.set(row, "✓ \(mem) MB", .systemGreen)
-            me.pageStep(CWL("内存 / 热状态"), .ok)
-            me.checkWiFi()
+        schedule(0.3) { me in
+            me.setStep("memory", .ok, detail: "\(mem) MB")
+            me.runDisk()
         }
     }
 
-    private func checkWiFi() {
-        pagePhase = CWL("二、网络与 PXC 链路")
-        addPhase(CWL("二、网络与 PXC 链路"))
-        let row = addRow(CWL("仪表 Wi-Fi / IP"), status: CWL("···"))
-        pageStep(CWL("仪表 Wi-Fi / IP"), .running)
-        guard let local = ReceiverConfiguration.wifiIPv4Address() else {
-            set(row, CWL("✗ 未连接"), .systemRed)
-            pageStep(CWL("仪表 Wi-Fi / IP"), .fail)
-            finish(false, reason: CWL("没有 IPv4：先连接仪表 Wi-Fi"), upload: false)
+    private func runDisk() {
+        setStep("disk", .running)
+        let free = Self.freeDiskMB()
+        if free < 200 {
+            setStep("disk", .fail, detail: "\(free) MB")
+            finishRun(outcome: .failed, reason: CWL("存储空间不足 200 MB"), upload: false)
             return
         }
-        set(row, CWL("✓ ") + local, .systemGreen)
-        pageStep(CWL("仪表 Wi-Fi / IP"), .ok)
+        setStep("disk", .ok, detail: "\(free) MB")
+        runWiFi()
+    }
 
-        let gatewayRow = addRow(CWL("IP / 网关同网段"), status: CWL("···"))
+    private func runWiFi() {
+        setStep("wifi", .running)
+        guard let local = ReceiverConfiguration.wifiIPv4Address() else {
+            setStep("wifi", .fail, detail: CWL("未连接"))
+            finishRun(outcome: .failed, reason: CWL("没有 IPv4：先连接仪表 Wi-Fi"), upload: false)
+            return
+        }
+        setStep("wifi", .ok, detail: local)
+        runGateway(local)
+    }
+
+    private func runGateway(_ local: String) {
+        setStep("gateway", .running)
         let gateway = PxcConnection.gateway(for: local) ?? "-"
         let prefix = { (s: String) in s.split(separator: ".").prefix(3).joined(separator: ".") }
         let same = gateway != "-" && prefix(gateway) == prefix(local)
-        set(gatewayRow, (same ? CWL("✓ ") : CWL("✗ ")) + gateway, same ? .systemGreen : .systemRed)
-        pageStep(CWL("IP / 网关同网段"), same ? .ok : .fail)
         guard same else {
-            finish(false, reason: CWL("IP 与网关不同网段，手机还挂在旧网络"), upload: false)
+            setStep("gateway", .fail, detail: gateway)
+            finishRun(outcome: .failed, reason: CWL("IP 与网关不同网段，手机还挂在旧网络"), upload: false)
             return
         }
+        setStep("gateway", .ok, detail: gateway)
+        runPort(local: local, gateway: gateway)
+    }
 
-        let probe = addRow(CWL("10930 投屏端口"), status: CWL("···"))
-        pageStep(CWL("10930 投屏端口"), .running)
+    private func runPort(local: String, gateway: String) {
+        setStep("port", .running)
         let token = generation
         DispatchQueue.global(qos: .userInitiated).async {
             var ok = PxcAutoStartProbe.verify(localIP: local, targetIP: gateway, phoneType: .iOS)
             if !ok { ok = PxcAutoStartProbe.verify(localIP: local, targetIP: gateway, phoneType: .android) }
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.cancelled, self.generation == token else { return }
-                self.set(probe, ok ? CWL("✓ 已应答") : CWL("✗ 无应答"), ok ? .systemGreen : .systemRed)
-                self.pageStep(CWL("10930 投屏端口"), ok ? .ok : .fail)
-                guard ok else {
-                    self.finish(false, reason: CWL("10930 无应答：官方 App 打开投屏导航再划掉"), upload: false)
-                    return
+                guard let self, self.runPhase == .running, self.generation == token else { return }
+                if ok {
+                    self.setStep("port", .ok, detail: CWL("已应答"))
+                    self.runTarget(gateway: gateway)
+                } else {
+                    self.setStep("port", .fail, detail: CWL("无应答"))
+                    self.finishRun(outcome: .failed,
+                                   reason: CWL("10930 无应答：官方 App 打开投屏导航再划掉"),
+                                   upload: false)
                 }
-                self.startCast()
             }
         }
     }
 
-    private func startCast() {
-        pagePhase = CWL("三、启动与车机页")
-        addPhase(CWL("三、启动与首帧"))
-        let row = addRow(CWL("启动投屏"), status: CWL("···"))
-        pageStep(CWL("启动投屏"), .running)
+    private func runTarget(gateway: String) {
+        setStep("target", .running)
+        let target = owner?.diagnosticTargetText ?? ""
+        if target.isEmpty, owner?.diagnosticUsesAutomaticAddress == true {
+            setStep("target", .ok, detail: CWL("自动查找"))
+        } else if target.isEmpty {
+            setStep("target", .warn, detail: CWL("未填，按网关 {1}", [gateway]))
+        } else {
+            setStep("target", .ok, detail: target)
+        }
+        runStartCasting()
+    }
+
+    private func runStartCasting() {
+        setStep("tcp", .running)
+        pagePhase = CWL("二、连接")
         didStartCasting = true
         owner?.diagnosticStartCasting()
-        waitForVideo(row, deadline: Date().addingTimeInterval(25))
+        let started = Date()
+        poll(until: started.addingTimeInterval(20),
+             { $0.owner?.diagnosticRunning == true },
+             then: { me in
+                 let t = String(format: "%.1fs", Date().timeIntervalSince(started))
+                 me.setStep("tcp", .ok, detail: t)
+                 me.runHandshake(startedAt: started)
+             },
+             onTimeout: { me in
+                 me.setStep("tcp", .fail, detail: CWL("20 秒未启动"))
+                 me.finishRun(outcome: .failed, reason: CWL("投屏没有启动：检查 Wi-Fi / 10930"), upload: true)
+             })
     }
 
-    private func waitForVideo(_ row: UILabel, deadline: Date) {
-        guard !cancelled, !finished else { return }
-        if owner?.diagnosticHasVideo == true {
-            set(row, CWL("✓ 已出画"), .systemGreen)
-            pageStep(CWL("启动投屏"), .ok)
-            addPhase(CWL("四、CarPlay 实况 3 秒"))
-            let live = addRow(CWL("CarPlay 实况 3 秒"), status: CWL("···"))
-            pageStep(CWL("CarPlay 实况"), .running)
-            schedule(3.0) { me in
-                me.set(live, CWL("✓ 正常"), .systemGreen)
-                me.pageStep(CWL("CarPlay 实况"), .ok)
-                me.switchToPage()
-            }
-            return
-        }
-        if Date() > deadline {
-            set(row, CWL("✗ 无画面"), .systemRed)
-            pageStep(CWL("启动投屏"), .fail)
-            finish(false, reason: CWL("已连仪表但 25 秒无画面：重启 CarPlay/手机后再试"), upload: true)
-            return
-        }
-        schedule(0.5) { me in me.waitForVideo(row, deadline: deadline) }
+    private func runHandshake(startedAt: Date) {
+        setStep("handshake", .running)
+        poll(until: Date().addingTimeInterval(12),
+             { $0.owner?.diagnosticMeterNameNow != nil },
+             then: { me in
+                 let name = me.owner?.diagnosticMeterNameNow ?? "-"
+                 let t = String(format: "%.1fs", Date().timeIntervalSince(startedAt))
+                 me.setStep("handshake", .ok, detail: "\(name) \(t)")
+                 me.runMedia(startedAt: startedAt)
+             },
+             onTimeout: { me in
+                 me.setStep("handshake", .fail, detail: CWL("12 秒无 HUName"))
+                 me.finishRun(outcome: .failed, reason: CWL("PXC 已连但 10711 握手无回应"), upload: true)
+             })
     }
 
-    private func switchToPage() {
-        addPhase(CWL("五、车机黑底页"))
-        pagePhase = CWL("五、车机黑底页")
-        let row = addRow(CWL("车机黑底页"), status: CWL("···"))
-        pageStep(CWL("车机黑底页"), .running)
+    private func runMedia(startedAt: Date) {
+        setStep("media", .running)
+        poll(until: Date().addingTimeInterval(8),
+             { $0.owner?.diagnosticMeterSizeTextNow != nil },
+             then: { me in
+                 me.setStep("media", .ok, detail: me.owner?.diagnosticMeterSizeTextNow ?? "")
+                 me.runCarPlay(startedAt: startedAt)
+             },
+             onTimeout: { me in
+                 me.setStep("media", .warn, detail: CWL("未上报尺寸，按车型预设"))
+                 me.runCarPlay(startedAt: startedAt)
+             })
+    }
+
+    private func runCarPlay(startedAt: Date) {
+        setStep("carplay", .running)
+        poll(until: Date().addingTimeInterval(25),
+             { $0.owner?.diagnosticHasVideo == true },
+             then: { me in
+                 me.setStep("carplay", .ok)
+                 me.runFirstPull(startedAt: startedAt)
+             },
+             onTimeout: { me in
+                 me.setStep("carplay", .fail, detail: CWL("25 秒无画面"))
+                 me.finishRun(outcome: .failed, reason: CWL("已连仪表但 25 秒无 CarPlay 画面"), upload: true)
+             })
+    }
+
+    private func runFirstPull(startedAt: Date) {
+        setStep("firstPull", .running)
+        let t = String(format: "%.1fs", Date().timeIntervalSince(startedAt))
+        schedule(0.3) { me in
+            me.setStep("firstPull", .ok, detail: CWL("首帧 ") + t)
+            me.runFirstSend(startedAt: startedAt)
+        }
+    }
+
+    private func runFirstSend(startedAt: Date) {
+        setStep("firstSend", .running)
+        poll(until: Date().addingTimeInterval(10),
+             { $0.owner?.diagnosticFirstFrameSentAt != nil },
+             then: { me in
+                 let at = me.owner?.diagnosticFirstFrameSentAt ?? Date()
+                 let t = String(format: "%.1fs", at.timeIntervalSince(startedAt))
+                 me.setStep("firstSend", .ok, detail: t)
+                 me.runSwitchPage()
+             },
+             onTimeout: { me in
+                 me.setStep("firstSend", .warn, detail: CWL("未捕获首帧回执"))
+                 me.runSwitchPage()
+             })
+    }
+
+    private func runSwitchPage() {
+        setStep("switchPage", .running)
+        pagePhase = CWL("三、车机页")
         pageFooter = CWL("正在切换编码源…")
         pushPage()
-        waitForInstrumentPage(row, deadline: Date().addingTimeInterval(6))
+        poll(until: Date().addingTimeInterval(6),
+             { $0.owner?.diagnosticInstrumentShowsPage == true },
+             then: { me in
+                 me.setStep("switchPage", .ok)
+                 me.runPageFirst()
+             },
+             onTimeout: { me in
+                 me.setStep("switchPage", .warn, detail: CWL("未显示，继续用 CarPlay"))
+                 me.setStep("pageFirst", .skipped, detail: CWL("车机页未显示"))
+                 me.pageFooter = CWL("车机页不可用，继续用 CarPlay 检查")
+                 me.pushPage()
+                 me.runFPS()
+             })
     }
 
-    private func waitForInstrumentPage(_ row: UILabel, deadline: Date) {
-        guard !cancelled, !finished else { return }
-        if owner?.diagnosticInstrumentShowsPage == true {
-            set(row, CWL("✓ 已显示"), .systemGreen)
-            pageStep(CWL("车机黑底页"), .ok)
-            pageFooter = ""
-            pushPage()
-            addPhase(CWL("六、车机页稳定性"))
-            let fpsRow = addRow(CWL("帧率采样"), status: CWL("···"))
-            schedule(6.0) { me in
-                let value = me.owner?.diagnosticFPS ?? 0
-                if value >= 15 {
-                    me.set(fpsRow, String(format: "✓ %.1f FPS", value), .systemGreen)
-                    me.pageStep(CWL("车机页帧率"), .ok)
-                } else {
-                    me.set(fpsRow, String(format: "! %.1f FPS", value), .systemOrange)
-                    me.pageStep(CWL("车机页帧率"), .warn)
-                }
-                me.switchBack()
-            }
-            return
+    private func runPageFirst() {
+        setStep("pageFirst", .running)
+        schedule(0.4) { me in
+            me.pageFooter = ""
+            me.setStep("pageFirst", .ok)
+            me.runFPS()
         }
-        if Date() > deadline {
-            set(row, CWL("✗ 未显示"), .systemRed)
-            pageStep(CWL("车机黑底页"), .fail)
-            pageFooter = CWL("车机页不可用，继续用 CarPlay 检查")
-            pushPage()
-            switchBack()
-            return
-        }
-        schedule(0.4) { me in me.waitForInstrumentPage(row, deadline: deadline) }
     }
 
-    private func switchBack() {
-        addPhase(CWL("七、恢复 CarPlay"))
-        pagePhase = CWL("七、恢复 CarPlay")
-        let row = addRow(CWL("回切 CarPlay"), status: CWL("···"))
-        pageStep(CWL("恢复 CarPlay"), .running)
-        owner?.diagnosticUpdatePage(nil)
-        pageFooter = ""
-        waitForCarPlayRestore(row, deadline: Date().addingTimeInterval(6))
-    }
-
-    private func waitForCarPlayRestore(_ row: UILabel, deadline: Date) {
-        guard !cancelled, !finished else { return }
-        let showing = owner?.diagnosticInstrumentShowsPage
-        if showing == false {
-            set(row, CWL("✓ 已恢复"), .systemGreen)
-            pageStep(CWL("恢复 CarPlay"), .ok)
-            afterCarPlayRestored()
-            return
-        }
-        if Date() > deadline {
-            if showing == true {
-                set(row, CWL("✗ 仍停在诊断页"), .systemRed)
-                pageStep(CWL("恢复 CarPlay"), .fail)
-                finish(false, reason: CWL("切回 CarPlay 后 8 秒仍停在诊断页"), upload: true)
+    private func runFPS() {
+        setStep("fps", .running)
+        schedule(6.0) { me in
+            let value = me.owner?.diagnosticFPS ?? 0
+            if value >= 15 {
+                me.setStep("fps", .ok, detail: String(format: "%.1f FPS", value))
             } else {
-                set(row, CWL("✓ 已恢复"), .systemGreen)
-                pageStep(CWL("恢复 CarPlay"), .ok)
-                afterCarPlayRestored()
+                me.setStep("fps", .warn, detail: String(format: "%.1f FPS", value))
             }
+            me.runStability(value)
+        }
+    }
+
+    private func runStability(_ fps: Double) {
+        setStep("stability", .running)
+        schedule(0.4) { me in
+            if fps >= 15 {
+                me.setStep("stability", .ok, detail: CWL("稳定"))
+            } else {
+                me.setStep("stability", .warn, detail: CWL("帧率偏低，建议降分辨率/帧率"))
+            }
+            me.runSwitchBack()
+        }
+    }
+
+    private func runSwitchBack() {
+        setStep("switchBack", .running)
+        pageFooter = CWL("正在回切 CarPlay…")
+        pushPage()
+        owner?.diagnosticUpdatePage(nil)
+        poll(until: Date().addingTimeInterval(6),
+             { $0.owner?.diagnosticInstrumentShowsPage == false },
+             then: { me in
+                 me.setStep("switchBack", .ok)
+                 me.runRestore()
+             },
+             onTimeout: { me in
+                 if me.owner?.diagnosticInstrumentShowsPage == true {
+                     me.setStep("switchBack", .fail, detail: CWL("6 秒未回切"))
+                     me.finishRun(outcome: .failed, reason: CWL("切回 CarPlay 失败：6 秒仍停在诊断页"), upload: true)
+                 } else {
+                     me.setStep("switchBack", .ok, detail: CWL("未收到回调，按已回切"))
+                     me.runRestore()
+                 }
+             })
+    }
+
+    private func runRestore() {
+        setStep("restore", .running)
+        schedule(3.0) { me in
+            let fps = me.owner?.diagnosticFPS ?? 0
+            if me.owner?.diagnosticHasVideo == true {
+                me.setStep("restore", .ok, detail: fps > 0 ? String(format: "%.1f FPS", fps) : CWL("已恢复"))
+            } else {
+                me.setStep("restore", .warn, detail: CWL("未恢复画面"))
+            }
+            me.runAE8()
+        }
+    }
+
+    private func runAE8() {
+        if owner?.diagnosticIsAE8 == true {
+            setStep("ae8", .ok, detail: CWL("诊断期间已强制新栈（会话级）"))
+        } else {
+            setStep("ae8", .skipped, detail: CWL("非 AE8"))
+        }
+        runCombos()
+    }
+
+    private func runCombos() {
+        guard owner?.diagnosticComboAvailable == true else {
+            setStep("combos", .skipped, detail: CWL("仅全系自适应"))
+            runVerdict()
             return
         }
-        schedule(0.4) { me in me.waitForCarPlayRestore(row, deadline: deadline) }
+        let alert = UIAlertController(title: CWL("协议组合检测"),
+                                      message: CWL("将停投屏，按 3 组协议各测 3 轮，最长约 4 分钟；只影响本次会话。"),
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("跳过"), style: .cancel) { [weak self] _ in
+            self?.setStep("combos", .skipped, detail: CWL("用户跳过"))
+            self?.runVerdict()
+        })
+        alert.addAction(UIAlertAction(title: CWL("开始检测"), style: .default) { [weak self] _ in
+            self?.beginComboSweep()
+        })
+        present(alert, animated: true)
     }
 
-    private func afterCarPlayRestored() {
-        if owner?.diagnosticComboAvailable == true {
-            startComboSweep()
-        } else {
-            finish(true, reason: CWL("诊断完成：CarPlay 已恢复"), upload: true)
-        }
-    }
-
-    private func startComboSweep() {
-        pagePhase = CWL("五、协议组合检测")
-        addPhase(CWL("五、协议组合检测"))
-        let row = addRow(CWL("协议组合检测"), status: CWL("···"))
-        comboRunning = true
-        pageStep(CWL("协议组合检测"), .running)
+    private func beginComboSweep() {
+        setStep("combos", .running)
+        pagePhase = CWL("四、专项")
         pageFooter = CWL("正在识别仪表…")
-        // 组合引擎要自己启停会话：先停当前 CarPlay 诊断会话，再交给 beginZeehoComboTest。
         didStartCasting = false
         owner?.diagnosticStopCasting()
         pushPage()
         schedule(1.5) { me in
             guard let owner = me.owner else {
-                me.finish(false, reason: CWL("诊断页面已释放"), upload: false)
+                me.finishRun(outcome: .failed, reason: CWL("诊断页面已释放"), upload: false)
                 return
             }
             me.pageFooter = ""
             me.pushPage()
             owner.onDiagnosticComboProgress = { [weak self] text in
-                guard let self, !self.cancelled else { return }
-                self.set(row, text, .systemBlue)
+                guard let self, self.runPhase == .running else { return }
                 self.pageFooter = text
                 self.pushPage()
             }
             owner.onDiagnosticComboFinished = { [weak self, weak owner] results, recommendation in
-                guard let self, !self.cancelled else { return }
+                guard let self, self.runPhase == .running else { return }
                 self.comboRunning = false
                 owner?.onDiagnosticComboProgress = nil
                 owner?.onDiagnosticComboFinished = nil
                 owner?.onDiagnosticComboFailed = nil
                 if let recommendation {
                     let line = results.map { "\($0.combo.title) \($0.successCount)/\($0.attempts.count)" }.joined(separator: " · ")
-                    self.set(row, CWL("✓ 推荐 {1}", [recommendation.combo.title]) + "  " + line, .systemGreen)
-                    self.pageStep(CWL("协议组合检测"), .ok)
+                    self.setStep("combos", .ok, detail: CWL("推荐 ") + recommendation.combo.title + " " + line)
                 } else {
-                    self.set(row, CWL("! 没有可用组合，已保留抓包"), .systemOrange)
-                    self.pageStep(CWL("协议组合检测"), .warn)
+                    self.setStep("combos", .warn, detail: CWL("没有可用组合，已保留抓包"))
                 }
-                self.finish(true, reason: CWL("诊断完成"), upload: true)
+                self.runVerdict()
             }
             owner.onDiagnosticComboFailed = { [weak self, weak owner] message in
-                guard let self, !self.cancelled else { return }
+                guard let self, self.runPhase == .running else { return }
                 self.comboRunning = false
                 owner?.onDiagnosticComboProgress = nil
                 owner?.onDiagnosticComboFinished = nil
                 owner?.onDiagnosticComboFailed = nil
-                self.set(row, CWL("! ") + message, .systemOrange)
-                self.pageStep(CWL("协议组合检测"), .warn)
-                self.finish(true, reason: CWL("诊断完成；组合检测未完成"), upload: true)
+                self.setStep("combos", .warn, detail: message)
+                self.runVerdict()
             }
+            me.comboRunning = true
             owner.diagnosticStartComboSweep()
         }
     }
 
-    private func finish(_ ok: Bool, reason: String, upload: Bool) {
-        guard !finished else { return }
-        finished = true
-        comboRunning = false
+    private func runVerdict() {
+        setStep("verdict", .running)
+        let hasFail = steps.contains { $0.state == .fail }
+        let hasWarn = steps.contains { $0.state == .warn }
+        let outcome: DiagnosisOutcome = hasFail ? .failed : (hasWarn ? .warning : .pass)
+        schedule(0.3) { me in
+            let state: DiagnosisStepState = outcome == .pass ? .ok : (outcome == .warning ? .warn : .fail)
+            me.setStep("verdict", state, detail: outcome == .pass ? CWL("通过") : (outcome == .warning ? CWL("通过（有警告）") : CWL("失败")))
+            me.runReport(outcome: outcome)
+        }
+    }
+
+    private func runReport(outcome: DiagnosisOutcome) {
+        setStep("report", .running)
+        let upload = !environmentFailed
+        schedule(0.3) { me in
+            me.setStep("report", .ok, detail: upload ? CWL("可上传") : CWL("不上传"))
+            me.finishRun(outcome: outcome, reason: me.outcomeReason(outcome), upload: upload)
+        }
+    }
+
+    private func outcomeReason(_ outcome: DiagnosisOutcome) -> String {
+        if let failed = steps.last(where: { $0.state == .fail }) {
+            return failed.def.title + (failed.detail.isEmpty ? "" : "：" + failed.detail)
+        }
+        if outcome == .warning, let warned = steps.last(where: { $0.state == .warn }) {
+            return CWL("通过（有警告）：") + warned.def.title
+        }
+        return CWL("诊断完成：CarPlay 已恢复")
+    }
+
+    private func finishRun(outcome: DiagnosisOutcome, reason: String, upload: Bool) {
+        guard runPhase == .running else { return }
+        runPhase = .finished
+        for index in steps.indices where steps[index].state == .pending {
+            steps[index].state = .skipped
+        }
         if didStartCasting {
             didStartCasting = false
             owner?.diagnosticStopCasting()
         }
-        addPhase(CWL("八、结果"))
-        let row = addRow(ok ? CWL("结论：通过") : CWL("结论：失败"), status: "")
+        owner?.diagnosticUpdatePage(nil)
+        pageFooter = reason
+        let verdictState: DiagnosisStepState = outcome == .pass ? .ok : (outcome == .warning ? .warn : .fail)
+        if let index = stepIndex("verdict") {
+            steps[index].state = verdictState
+            steps[index].detail = reason
+            render("verdict")
+        }
+        if let index = stepIndex("report") {
+            steps[index].state = .ok
+            steps[index].detail = upload ? CWL("可上传") : CWL("不上传")
+            render("report")
+        }
+        let title: String
+        let color: UIColor
+        switch outcome {
+        case .pass: title = CWL("结论：通过"); color = .systemGreen
+        case .warning: title = CWL("结论：通过（有警告）"); color = .systemOrange
+        case .failed: title = CWL("结论：失败"); color = .systemRed
+        case .aborted: title = CWL("结论：已中止"); color = .secondaryLabel
+        }
+        let row = addRow(title, status: "")
         row.text = reason
-        row.textColor = ok ? .systemGreen : .systemRed
-        let report = "result=\(ok ? "pass" : "fail")\nmodel=\(owner?.diagnosticModelName ?? "-")\nreason=\(reason)\n"
-        lastReport = report
+        row.textColor = color
         uploadPending = upload
-        confirmButton.isEnabled = true
-        confirmButton.alpha = 1
-        confirmButton.setTitle(upload ? CWL("确定并上传") : CWL("确定"), for: .normal)
+
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
+        let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+        let report = DiagnosisReport(
+            version: version,
+            build: build,
+            model: owner?.diagnosticModelName ?? "-",
+            huName: owner?.diagnosticMeterNameNow,
+            sizeText: owner?.diagnosticMeterSizeTextNow,
+            target: owner?.diagnosticTargetText ?? "-",
+            steps: steps,
+            outcome: outcome,
+            startedAt: startedAt ?? Date(),
+            finishedAt: Date())
+        lastReport = report.text()
+        resetButtons()
     }
+
+    // MARK: - 指南与车型
 
     @objc private func showGuide() {
         let text = """
@@ -11576,10 +11905,11 @@ final class OneClickDiagnosisViewController: UIViewController {
         恢复失败：退出 App 重开，降低分辨率。
         上传失败：报告已保存，联网后自动补传。
         """
-        present(FloatingTextViewController(title: CWL("排查指南"), text: text), animated: true)
+        present(FloatingTextViewController(title: CWL("排查指南"), text: text, compact: true), animated: true)
     }
 
     @objc private func changeModel() {
+        guard runPhase == .idle else { return }
         let sheet = UIAlertController(title: CWL("选择车型"), message: nil, preferredStyle: .actionSheet)
         for variant in ZeehoModelCatalog.allVariants {
             sheet.addAction(UIAlertAction(title: variant, style: .default) { _ in self.applyModel(variant) })
@@ -11605,5 +11935,12 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func applyModel(_ name: String) {
         owner?.diagnosticSetModel(name)
         modelButton?.setTitle(CWL("车型：") + name + "  ▾", for: .normal)
+    }
+
+    private static func freeDiskMB() -> Int {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+              let bytes = values.volumeAvailableCapacityForImportantUsage else { return 0 }
+        return Int(bytes / 1_048_576)
     }
 }

@@ -25,6 +25,8 @@ struct ZeehoDiagnosticPage: Equatable {
     var phase = ""
     var lines: [ZeehoDiagnosticLine] = []
     var footer = ""
+    /// 例如「12/24」；为空时不画。
+    var progressText = ""
 
     var completedCount: Int {
         lines.filter { $0.level == .ok || $0.level == .fail || $0.level == .warn }.count
@@ -103,10 +105,10 @@ final class ZeehoDiagnosticCanvas {
         context.setFillColor(CGColor(red: 0.035, green: 0.045, blue: 0.07, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
 
-        let titleSize = max(18, height * 0.06)
-        let subSize = max(10, height * 0.032)
-        let lineSize = max(11, height * 0.037)
-        let footSize = max(9, height * 0.028)
+        let titleSize = max(22, height * 0.075)
+        let subSize = max(12, height * 0.041)
+        let lineSize = max(13, height * 0.047)
+        let footSize = max(10, height * 0.033)
 
         // 顶部进度条
         let progress = CGFloat(min(1, max(0.02, page.progress)))
@@ -114,16 +116,22 @@ final class ZeehoDiagnosticCanvas {
         context.fill(CGRect(x: 0, y: height - 3, width: width * progress, height: 3))
 
         drawText(page.title, in: context, x: margin, y: height - margin - titleSize,
-                 maxWidth: width - margin * 2 - width * 0.15, size: titleSize, bold: true,
+                 maxWidth: width - margin * 2 - width * 0.18, size: titleSize, bold: true,
                  color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        drawText(Self.clock.string(from: Date()), in: context, x: width - margin - width * 0.15,
-                 y: height - margin - titleSize, maxWidth: width * 0.15, size: subSize, bold: false,
-                 color: CGColor(red: 0.55, green: 0.62, blue: 0.72, alpha: 1))
-        drawText(page.subtitle, in: context, x: margin, y: height - margin - titleSize - subSize * 1.7,
-                 maxWidth: width - margin * 2, size: subSize, bold: false,
+        drawText(Self.clock.string(from: Date()), in: context, x: width - margin - width * 0.16,
+                 y: height - margin - titleSize, maxWidth: width * 0.16, size: subSize, bold: false,
+                 color: CGColor(red: 0.55, green: 0.62, blue: 0.72, alpha: 1), alignRight: true)
+        drawText(page.subtitle, in: context, x: margin, y: height - margin - titleSize - subSize * 1.8,
+                 maxWidth: width - margin * 2 - width * 0.18, size: subSize, bold: false,
                  color: CGColor(red: 0.6, green: 0.67, blue: 0.76, alpha: 1))
+        if !page.progressText.isEmpty {
+            drawText(page.progressText, in: context, x: width - margin - width * 0.16,
+                     y: height - margin - titleSize - subSize * 1.8, maxWidth: width * 0.16,
+                     size: lineSize * 0.95, bold: true,
+                     color: CGColor(red: 0.4, green: 0.82, blue: 1, alpha: 1), alignRight: true)
+        }
 
-        var y = height - margin - titleSize - subSize * 1.7 - lineSize * 1.4
+        var y = height - margin - titleSize - subSize * 1.8 - lineSize * 1.5
         if !page.phase.isEmpty {
             drawText(page.phase, in: context, x: margin, y: y,
                      maxWidth: width - margin * 2, size: lineSize, bold: true,
@@ -157,7 +165,8 @@ final class ZeehoDiagnosticCanvas {
     }
 
     private func drawText(_ text: String, in context: CGContext, x: CGFloat, y: CGFloat,
-                          maxWidth: CGFloat, size: CGFloat, bold: Bool, color: CGColor) {
+                          maxWidth: CGFloat, size: CGFloat, bold: Bool, color: CGColor,
+                          alignRight: Bool = false) {
         guard !text.isEmpty, maxWidth > 1, size > 1 else { return }
         let font = font(size: size, bold: bold)
         let attributes: [NSAttributedString.Key: Any] = [
@@ -172,7 +181,8 @@ final class ZeehoDiagnosticCanvas {
                 drawLine = truncated
             }
         }
-        context.textPosition = CGPoint(x: x, y: y)
+        let lineWidth = CGFloat(CTLineGetTypographicBounds(drawLine, nil, nil, nil))
+        context.textPosition = CGPoint(x: alignRight ? x + maxWidth - lineWidth : x, y: y)
         CTLineDraw(drawLine, context)
     }
 

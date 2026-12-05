@@ -10033,10 +10033,9 @@ enum SimpleZip {
             let crc = crc32(entry.data)
             let offset = UInt32(out.count)
             let originalSize = UInt32(entry.data.count)
-            let compressed = deflate(entry.data)
-            let useDeflate = compressed.map { $0.count + 16 < entry.data.count } ?? false
-            let payload = useDeflate ? compressed! : entry.data
-            let method: UInt16 = useDeflate ? 8 : 0
+            // 1.5.36：deflate 产出过坏包，诊断包恢复 store，保证一定能解压。
+            let payload = entry.data
+            let method: UInt16 = 0
             let packedSize = UInt32(payload.count)
 
             out.append(le32(0x0403_4b50))

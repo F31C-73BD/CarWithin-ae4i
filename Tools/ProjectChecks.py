@@ -35,7 +35,8 @@ check("StructuredEventLog.shared.record(\"pxc.rx\"" in connection,
       "控制通道 pxc.rx 记录缺失")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
-check("compression_encode_buffer" in zip_code, "诊断包 deflate 未接入")
+check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")
+check("let useDeflate" not in zip_code, "诊断包禁止启用 deflate")
 
 if failures:
     print("项目检查失败：")

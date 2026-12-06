@@ -10,11 +10,11 @@ EC5EA7011BEF58B18D6A1BA1 = { isa = PBXBuildFile; fileRef = 38D49F0CC1029D4F9F7F4
 82A602F72884956279B3793B = { isa = PBXBuildFile; fileRef = 88EE41E90E802F76407F8E4E; };
 F17EB8379178EF804B1C9770 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/AppDelegate.swift"; sourceTree = "<group>"; };
 75A29E53D8539252B3301E6E = { isa = PBXBuildFile; fileRef = F17EB8379178EF804B1C9770; };
-		AFAB0F90667447F88E20E867 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/OneClickDiagnosis.swift"; sourceTree = <group>; };
+		AFAB0F90667447F88E20E867 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/OneClickDiagnosis.swift"; sourceTree = "<group>"; };
 		98FB38C9145948D0B671F7DA = { isa = PBXBuildFile; fileRef = AFAB0F90667447F88E20E867; };
-		47585ED83CB144E6A862716C = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ModelCatalog.swift"; sourceTree = <group>; };
+		47585ED83CB144E6A862716C = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ModelCatalog.swift"; sourceTree = "<group>"; };
 		6481110099F04BE7ABEEB41D = { isa = PBXBuildFile; fileRef = 47585ED83CB144E6A862716C; };
-		C37E775E1ECA47CAA9366745 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/UpdateService.swift"; sourceTree = <group>; };
+		C37E775E1ECA47CAA9366745 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/UpdateService.swift"; sourceTree = "<group>"; };
 		96F569D983204AFFBE9EBDAE = { isa = PBXBuildFile; fileRef = C37E775E1ECA47CAA9366745; };
 0FC063C47C1B6FBDC0FB3C93 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/BLEBootstrap.swift"; sourceTree = "<group>"; };
 9AA8500AA5EED0F288E24FE1 = { isa = PBXBuildFile; fileRef = 0FC063C47C1B6FBDC0FB3C93; };

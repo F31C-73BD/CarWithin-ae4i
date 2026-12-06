@@ -11262,13 +11262,13 @@ final class OneClickDiagnosisViewController: UIViewController {
             card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             card.widthAnchor.constraint(equalToConstant: 340),
-            card.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.70),
+            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.80),
             body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
-            scrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 320),
+            model.heightAnchor.constraint(equalToConstant: 30),
+            scrollView.heightAnchor.constraint(equalToConstant: 230),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
@@ -11338,6 +11338,13 @@ final class OneClickDiagnosisViewController: UIViewController {
         }
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if runPhase == .idle {
+            scrollView.setContentOffset(.zero, animated: false)
+        }
+    }
+
     @objc private func closePanel() {
         if runPhase == .running { resetToIdle() }
         dismiss(animated: true)
@@ -11363,7 +11370,9 @@ final class OneClickDiagnosisViewController: UIViewController {
         hintLabel.text = CWL("点「开始诊断」后先停当前投屏。")
         autoScrollLabel.isHidden = true
         scrollView.isScrollEnabled = true
-        scrollView.setContentOffset(.zero, animated: false)
+        DispatchQueue.main.async { [weak self] in
+            self?.scrollView.setContentOffset(.zero, animated: false)
+        }
         resetButtons()
     }
 
@@ -11393,6 +11402,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         autoScrollLabel.text = CWL("自动滚动")
         autoScrollLabel.isHidden = false
         scrollView.isScrollEnabled = false
+        scrollView.setContentOffset(.zero, animated: false)
         beginStep("0")
         owner?.diagnosticStopCasting()
         completeStep("0", .ok, detail: CWL("已确认")) { me in me.runEnvIsolation() }
@@ -11427,7 +11437,7 @@ final class OneClickDiagnosisViewController: UIViewController {
             state.textAlignment = .right
             state.numberOfLines = 1
             state.lineBreakMode = .byTruncatingTail
-            state.widthAnchor.constraint(equalToConstant: 138).isActive = true
+            state.widthAnchor.constraint(equalToConstant: 126).isActive = true
             let row = UIStackView(arrangedSubviews: [number, name, state])
             row.axis = .horizontal
             row.spacing = 6
@@ -11835,7 +11845,7 @@ final class OneClickDiagnosisViewController: UIViewController {
             let busy = !PortProbe.isFree(7000)
             let hasMFi = me.owner?.diagnosticHasMFi == true
             if busy, hasMFi {
-                me.completeStep("19", .ok, detail: CWL("MFi ✓ · 7000 ✓")) { me in me.runControlConnection() }
+                me.completeStep("19", .ok, detail: CWL("MFi、7000 已监听")) { me in me.runControlConnection() }
             } else if !hasMFi {
                 me.failStep("19", CWL("MFi 缺失"), reason: CWL("MFi 缺失：不上传，重新导入身份。"), upload: false)
             } else {

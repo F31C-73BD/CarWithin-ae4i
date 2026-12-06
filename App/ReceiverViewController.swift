@@ -6699,9 +6699,11 @@ extension ReceiverViewController {
         updateZeehoStatus(CWL("已识别 {1} · {2}，开始稳定性测试", [
             size.description, zeehoTestLockedModel ?? CWL("未知型号")
         ]))
-        if running || waitingForNetwork { stop() }
+        log(CWL("[COMBO] 识别完成，保留测试画面 3 秒后开始第 1 组"))
         scheduleZeehoTestDelay(3) { [weak self] in
             guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
+            if self.running || self.waitingForNetwork { self.stop() }
+            self.log(CWL("[COMBO] start 第 1/{1} 轮 · 第 1/{2} 组", [String(Self.zeehoTestRounds), String(Self.zeehoComboCount)]))
             self.zeehoTestGroupIndex = 0
             self.startZeehoRoundAttempt()
         }
@@ -6838,7 +6840,7 @@ extension ReceiverViewController {
             attempt.shortLine, String(rate), String(total)
         ]))
         zeehoTestGroupIndex = nil
-        if running || waitingForNetwork { stop() }
+        log(CWL("[COMBO] 保留上一帧 3 秒，准备下一组"))
         if zeehoTestConsecutiveNoSession >= 3 {
             abortZeehoComboTest(CWL("连续 3 次都没连上仪表（没有 0x10/回连），已停止。请检查 Wi-Fi、官方 App 的「投屏导航」是否打开过。"))
             return
@@ -6847,6 +6849,11 @@ extension ReceiverViewController {
         if nextCombo < Self.zeehoComboCount {
             scheduleZeehoTestDelay(3) { [weak self] in
                 guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
+                if self.running || self.waitingForNetwork { self.stop() }
+                self.log(CWL("[COMBO] start 第 {1}/{2} 轮 · 第 {3}/{4} 组", [
+                    String(self.zeehoTestRound + 1), String(Self.zeehoTestRounds),
+                    String(nextCombo + 1), String(Self.zeehoComboCount)
+                ]))
                 self.zeehoTestGroupIndex = nextCombo
                 self.startZeehoRoundAttempt()
             }
@@ -6858,6 +6865,10 @@ extension ReceiverViewController {
             }
             scheduleZeehoTestDelay(3) { [weak self] in
                 guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
+                if self.running || self.waitingForNetwork { self.stop() }
+                self.log(CWL("[COMBO] start 第 {1}/{2} 轮 · 第 1/{3} 组", [
+                    String(nextRound + 1), String(Self.zeehoTestRounds), String(Self.zeehoComboCount)
+                ]))
                 self.zeehoTestRound = nextRound
                 self.zeehoTestGroupIndex = 0
                 self.startZeehoRoundAttempt()
@@ -11150,6 +11161,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     private var environmentFailed = false
     private var lastReport: String?
     private var pageActive = false
+    private var lastFocusStepID: String?
 
     init(owner: ReceiverViewController) {
         self.owner = owner
@@ -11353,6 +11365,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func resetToIdle() {
         generation = UUID()
         pageActive = false
+        lastFocusStepID = nil
         owner?.diagnosticCancelComboSweep()
         if didStartCasting {
             didStartCasting = false
@@ -11393,6 +11406,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         generation = UUID()
         startedAt = Date()
         pageActive = false
+        lastFocusStepID = nil
         uploadPending = false
         environmentFailed = false
         lastReport = nil
@@ -11502,6 +11516,7 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func beginStep(_ id: String) {
         guard let index = stepIndex(id) else { return }
+        lastFocusStepID = id
         steps[index].state = .running
         steps[index].startedAt = Date()
         steps[index].detail = ""
@@ -11566,6 +11581,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         let leftDefs = steps.filter { $0.def.phase == "一、前置阶段" || $0.def.phase == "二、网络与 PXC 链路" }
         let rightDefs = steps.filter { $0.def.phase == "三、编码与测试图" || $0.def.phase == "四、CarPlay" || $0.def.phase == "五、恢复与汇总" }
         let current = steps.first(where: { $0.state == .running })
+            ?? steps.first(where: { $0.def.id == lastFocusStepID })
         func phases(_ list: [DiagnosisRunStep]) -> [ZeehoDiagnosticPhaseView] {
             var result: [ZeehoDiagnosticPhaseView] = []
             for step in list {

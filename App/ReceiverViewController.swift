@@ -12351,7 +12351,6 @@ final class OneClickDiagnosisViewController: UIViewController {
             return
         }
         let cycle = 4 - rapidCyclesLeft
-        log(CWL("[RAPID] 快速启停 {1}/3", [String(cycle)]))
         owner?.diagnosticRestartCasting(keepPage: true)
         let began = Date()
         poll(until: began.addingTimeInterval(8),
@@ -12363,7 +12362,6 @@ final class OneClickDiagnosisViewController: UIViewController {
              onTimeout: { me in
                  me.rapidFailures += 1
                  me.rapidCyclesLeft -= 1
-                 me.log(CWL("[RAPID] 第 {1} 次启动 8 秒无首帧", [String(cycle)]))
                  me.runRapidCycle()
              })
     }

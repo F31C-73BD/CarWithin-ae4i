@@ -11139,7 +11139,8 @@ final class OneClickDiagnosisViewController: UIViewController {
     private var modelButton: UIButton?
     private var rowLabels: [String: UILabel] = [:]
     private var rowTitles: [String: UILabel] = [:]
-    private var rowDetailLabels: [String: UILabel] = [:]
+    private var rowContainers: [String: UIView] = [:]
+    private let autoScrollLabel = UILabel()
     private var steps: [DiagnosisRunStep] = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
     private var runPhase: RunPhase = .idle
     private var generation = UUID()
@@ -11225,6 +11226,12 @@ final class OneClickDiagnosisViewController: UIViewController {
         hintLabel.font = .preferredFont(forTextStyle: .caption1)
         hintLabel.textColor = .secondaryLabel
         hintLabel.numberOfLines = 2
+        autoScrollLabel.text = CWL("自动滚动")
+        autoScrollLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        autoScrollLabel.textColor = .systemBlue
+        autoScrollLabel.textAlignment = .right
+        autoScrollLabel.isHidden = true
+        autoScrollLabel.heightAnchor.constraint(equalToConstant: 20).isActive = true
 
         primaryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         primaryButton.setTitleColor(.white, for: .normal)
@@ -11241,7 +11248,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         buttons.spacing = 12
         buttons.distribution = .fillEqually
 
-        let body = UIStackView(arrangedSubviews: [header, model, scrollView, progressBar, hintLabel, buttons])
+        let body = UIStackView(arrangedSubviews: [header, model, autoScrollLabel, scrollView, progressBar, hintLabel, buttons])
         body.axis = .vertical
         body.spacing = 8
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -11255,13 +11262,13 @@ final class OneClickDiagnosisViewController: UIViewController {
             card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             card.widthAnchor.constraint(equalToConstant: 340),
-            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.84),
+            card.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.70),
             body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 300),
-            scrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 500),
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
+            scrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 320),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
@@ -11354,6 +11361,9 @@ final class OneClickDiagnosisViewController: UIViewController {
         buildRows()
         updateProgress(0)
         hintLabel.text = CWL("点「开始诊断」后先停当前投屏。")
+        autoScrollLabel.isHidden = true
+        scrollView.isScrollEnabled = true
+        scrollView.setContentOffset(.zero, animated: false)
         resetButtons()
     }
 
@@ -11380,6 +11390,9 @@ final class OneClickDiagnosisViewController: UIViewController {
         steps = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
         buildRows()
         resetButtons()
+        autoScrollLabel.text = CWL("自动滚动")
+        autoScrollLabel.isHidden = false
+        scrollView.isScrollEnabled = false
         beginStep("0")
         owner?.diagnosticStopCasting()
         completeStep("0", .ok, detail: CWL("已确认")) { me in me.runEnvIsolation() }
@@ -11391,18 +11404,19 @@ final class OneClickDiagnosisViewController: UIViewController {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         rowLabels.removeAll()
         rowTitles.removeAll()
-        rowDetailLabels.removeAll()
+        rowContainers.removeAll()
         var currentPhase = ""
-        for step in steps {
+        for (index, step) in steps.enumerated() {
             if step.def.phase != currentPhase {
                 currentPhase = step.def.phase
                 addPhase(currentPhase)
             }
-            let icon = UILabel()
-            icon.font = .systemFont(ofSize: 13, weight: .bold)
-            icon.textColor = .tertiaryLabel
-            icon.text = "○"
-            icon.setContentHuggingPriority(.required, for: .horizontal)
+            let number = UILabel()
+            number.text = "\(index + 1)"
+            number.font = .systemFont(ofSize: 12)
+            number.textColor = .tertiaryLabel
+            number.textAlignment = .right
+            number.widthAnchor.constraint(equalToConstant: 22).isActive = true
             let name = UILabel()
             name.text = step.def.title
             name.font = .preferredFont(forTextStyle: .subheadline)
@@ -11413,26 +11427,15 @@ final class OneClickDiagnosisViewController: UIViewController {
             state.textAlignment = .right
             state.numberOfLines = 1
             state.lineBreakMode = .byTruncatingTail
-            state.widthAnchor.constraint(equalToConstant: 92).isActive = true
-            let topRow = UIStackView(arrangedSubviews: [icon, name, state])
-            topRow.axis = .horizontal
-            topRow.spacing = 7
-            topRow.alignment = .center
-
-            let detail = UILabel()
-            detail.font = .systemFont(ofSize: 11)
-            detail.textColor = .secondaryLabel
-            detail.numberOfLines = 1
-            detail.lineBreakMode = .byTruncatingTail
-            detail.isHidden = true
-
-            let container = UIStackView(arrangedSubviews: [topRow, detail])
-            container.axis = .vertical
-            container.spacing = 1
-            stack.addArrangedSubview(container)
+            state.widthAnchor.constraint(equalToConstant: 138).isActive = true
+            let row = UIStackView(arrangedSubviews: [number, name, state])
+            row.axis = .horizontal
+            row.spacing = 6
+            row.alignment = .center
+            stack.addArrangedSubview(row)
             rowLabels[step.def.id] = state
             rowTitles[step.def.id] = name
-            rowDetailLabels[step.def.id] = detail
+            rowContainers[step.def.id] = row
         }
     }
 
@@ -11448,32 +11451,38 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func render(_ id: String) {
         guard let index = stepIndex(id), let state = rowLabels[id], let title = rowTitles[id] else { return }
         let step = steps[index]
-        let detail = step.detail
-        let longDetail = detail.count > 12
-        let detailLabel = rowDetailLabels[id]
-        if longDetail {
-            detailLabel?.text = "  " + detail
-            detailLabel?.isHidden = false
-        } else {
-            detailLabel?.isHidden = true
-        }
-        title.textColor = step.state == .running ? .systemBlue : .label
-        let suffix = longDetail || detail.isEmpty ? "" : " " + detail
+        let color: UIColor
         switch step.state {
-        case .pending:
-            state.text = ""; state.textColor = .tertiaryLabel
-        case .running:
-            state.text = CWL("进行中"); state.textColor = .systemBlue
-        case .ok:
-            state.text = "✓" + suffix; state.textColor = .systemGreen
-        case .warn:
-            state.text = "!" + suffix; state.textColor = .systemOrange
-        case .fail:
-            state.text = "✗" + suffix; state.textColor = .systemRed
-        case .info:
-            state.text = "i" + suffix; state.textColor = .secondaryLabel
-        case .skipped:
-            state.text = CWL("跳过"); state.textColor = .secondaryLabel
+        case .ok: color = .systemGreen
+        case .warn: color = .systemOrange
+        case .fail: color = .systemRed
+        case .running: color = .systemBlue
+        case .info: color = .secondaryLabel
+        case .skipped: color = .tertiaryLabel
+        case .pending: color = .label
+        }
+        title.textColor = color
+        let mark = statusMark(step.state)
+        let detail = step.detail
+        if step.state == .running {
+            state.text = CWL("进行中")
+        } else if detail.isEmpty {
+            state.text = mark
+        } else {
+            state.text = detail + (mark.isEmpty ? "" : " " + mark)
+        }
+        state.textColor = color
+    }
+
+    private func statusMark(_ state: DiagnosisStepState) -> String {
+        switch state {
+        case .ok: return "✓"
+        case .warn: return "!"
+        case .fail: return "✗"
+        case .info: return "i"
+        case .skipped: return "–"
+        case .running: return "…"
+        case .pending: return ""
         }
     }
 
@@ -11489,6 +11498,17 @@ final class OneClickDiagnosisViewController: UIViewController {
         render(id)
         hintLabel.text = CWL("正在检查 {1}…", [steps[index].def.title])
         pushPage()
+        scrollToCurrent(id)
+    }
+
+    private func scrollToCurrent(_ id: String) {
+        guard let container = rowContainers[id] else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.view.layoutIfNeeded()
+            let rect = container.convert(container.bounds, to: self.scrollView)
+            self.scrollView.scrollRectToVisible(rect.insetBy(dx: 0, dy: -6), animated: true)
+        }
     }
 
     private func finishStep(_ id: String, _ state: DiagnosisStepState, detail: String = "") {
@@ -11549,7 +11569,8 @@ final class OneClickDiagnosisViewController: UIViewController {
                 case .pending, .skipped: level = .pending
                 }
                 let view = ZeehoDiagnosticStepView(id: step.def.id, text: step.def.title,
-                                                   detail: step.detail, level: level)
+                                                   detail: step.detail, level: level,
+                                                   number: (steps.firstIndex { $0.def.id == step.def.id } ?? 0) + 1)
                 if let last = result.last, last.title == step.def.phase {
                     result[result.count - 1].steps.append(view)
                 } else {
@@ -12035,6 +12056,9 @@ final class OneClickDiagnosisViewController: UIViewController {
         runPhase = .finished
         pageActive = false
         owner?.diagnosticCancelComboSweep()
+        autoScrollLabel.text = CWL("可上下滑动")
+        autoScrollLabel.isHidden = false
+        scrollView.isScrollEnabled = true
         for index in steps.indices where steps[index].state == .pending {
             steps[index].state = .skipped
         }
@@ -12169,7 +12193,7 @@ final class DiagnosisGuideViewController: UIViewController {
         scrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
 
         var lastPhase = ""
-        for def in steps {
+        for (index, def) in steps.enumerated() {
             if def.phase != lastPhase {
                 lastPhase = def.phase
                 let phase = UILabel()
@@ -12180,7 +12204,7 @@ final class DiagnosisGuideViewController: UIViewController {
                 stack.setCustomSpacing(8, after: phase)
             }
             let name = UILabel()
-            name.text = def.id + "  " + def.title
+            name.text = "\(index + 1)  \(def.title)"
             name.font = .systemFont(ofSize: 12.5, weight: .semibold)
             name.numberOfLines = 0
             stack.addArrangedSubview(name)

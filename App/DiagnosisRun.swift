@@ -246,10 +246,10 @@ struct DiagnosisReport {
         lines.append("startedAt=\(ISO8601DateFormatter().string(from: startedAt))")
         lines.append("finishedAt=\(ISO8601DateFormatter().string(from: finishedAt))")
         lines.append("duration=\(String(format: "%.1f", finishedAt.timeIntervalSince(startedAt)))s")
-        for step in steps {
+        for (index, step) in steps.enumerated() {
             let seconds = step.duration.map { String(format: "%.1fs", $0) } ?? "-"
             let detail = step.detail.isEmpty ? "" : " \(step.detail)"
-            lines.append("step=\(step.def.id) state=\(stateText(step.state)) time=\(seconds)\(detail)")
+            lines.append("step=\(index + 1) state=\(stateText(step.state)) time=\(seconds)\(detail)")
         }
         return lines.joined(separator: "\n")
     }

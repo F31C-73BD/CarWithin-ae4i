@@ -23,6 +23,7 @@ struct ZeehoDiagnosticStepView: Equatable {
     var text: String
     var detail: String
     var level: ZeehoDiagnosticLine.Level
+    var number: Int = 0
 }
 
 struct ZeehoDiagnosticPhaseView: Equatable {
@@ -226,17 +227,34 @@ final class ZeehoDiagnosticCanvas {
                           y: CGFloat, lineSize: CGFloat, context: CGContext) {
         let isCurrent = step.id == currentID
         let color = Self.color(for: step.level, current: isCurrent)
-        let iconX = x + lineSize * 0.55
-        let iconY = y + lineSize * 0.45
-        Self.drawIcon(step.level, current: isCurrent, in: context, x: iconX, y: iconY, size: lineSize * 0.45, color: color)
-        let detailWidth = width * 0.28
-        drawText(step.text, in: context, x: x + lineSize * 1.3, y: y,
-                 maxWidth: width - lineSize * 1.3 - detailWidth, size: lineSize, bold: isCurrent,
-                 color: color)
-        if !step.detail.isEmpty {
-            drawText(step.detail, in: context, x: x + width - detailWidth, y: y,
-                     maxWidth: detailWidth, size: lineSize * 0.78, bold: false,
+        let numberColor = isCurrent ? color : CGColor(red: 0.45, green: 0.48, blue: 0.55, alpha: 1)
+        drawText("\(step.number)", in: context, x: x, y: y,
+                 maxWidth: lineSize * 1.2, size: lineSize * 0.8, bold: isCurrent,
+                 color: numberColor)
+        let mark: String
+        switch step.level {
+        case .ok: mark = "✓"
+        case .warn: mark = "!"
+        case .fail: mark = "✗"
+        case .info: mark = "i"
+        case .running: mark = "…"
+        case .pending: mark = ""
+        }
+        let titleX = x + lineSize * 1.35
+        let markWidth = lineSize * 0.9
+        if !mark.isEmpty {
+            drawText(mark, in: context, x: x + width - markWidth, y: y,
+                     maxWidth: markWidth, size: lineSize * 0.9, bold: true,
                      color: color, alignRight: true)
+        }
+        let detailWidth = width * 0.32
+        drawText(step.text, in: context, x: titleX, y: y,
+                 maxWidth: width - (titleX - x) - detailWidth - markWidth - 10,
+                 size: lineSize, bold: isCurrent, color: color)
+        if !step.detail.isEmpty {
+            drawText(step.detail, in: context, x: x + width - markWidth - detailWidth, y: y,
+                     maxWidth: detailWidth, size: lineSize * 0.78, bold: false,
+                     color: CGColor(red: 0.66, green: 0.7, blue: 0.77, alpha: 1), alignRight: true)
         }
     }
 

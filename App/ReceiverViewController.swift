@@ -2137,9 +2137,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ]
         for (index, step) in steps.enumerated() {
             let label = UILabel()
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
             if index == 0 {
                 // 第 1 条里「关闭极核 App」标红提醒。
-                let attributed = NSMutableAttributedString(string: step)
+                // 默认色和红色全部写进 attribute，最后才赋 attributedText，避免被 textColor 覆盖。
+                let attributed = NSMutableAttributedString(string: step, attributes: [
+                    .font: UIFont.systemFont(ofSize: 12.5),
+                    .foregroundColor: UIColor.secondaryLabel
+                ])
                 if let range = step.range(of: CWL("关闭极核 App")) {
                     let nsRange = NSRange(range, in: step)
                     attributed.addAttribute(.foregroundColor, value: UIColor.systemRed, range: nsRange)
@@ -2147,12 +2153,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 label.attributedText = attributed
             } else {
+                label.font = .systemFont(ofSize: 12.5)
+                label.textColor = .secondaryLabel
                 label.text = step
             }
-            label.font = .systemFont(ofSize: 12.5)
-            label.textColor = .secondaryLabel
-            label.numberOfLines = 0
-            label.adjustsFontForContentSizeCategory = true
             homeUsageCard.addArrangedSubview(label)
         }
         homeHeaderRow.isHidden = true
@@ -6038,12 +6042,18 @@ extension ReceiverViewController {
                 guard let self else { return }
                 progress.dismiss(animated: true) {
                     if let saved {
-                        self.presentDownloadedUpdate(saved, release: release)
+                        if self.ipaDownloadIntact(saved, release: release) {
+                            self.presentDownloadedUpdate(saved, release: release)
+                        } else if attempt < 3 {
+                            self.downloadUpdate(release, attempt: attempt + 1)
+                        } else {
+                            self.alert(CWL("更新下载失败"), CWL("文件校验不通过，请重试。"))
+                        }
                         return
                     }
-                    // 临时文件被系统清掉时自动重下一次，最多一次。
-                    if attempt == 0 {
-                        self.downloadUpdate(release, attempt: 1)
+                    // 失败自动重试，最多 3 次。
+                    if attempt < 3 {
+                        self.downloadUpdate(release, attempt: attempt + 1)
                         return
                     }
                     self.alert(CWL("更新下载失败"), failureMessage ?? CWL("未知错误"))
@@ -6051,6 +6061,19 @@ extension ReceiverViewController {
             }
         }
         task.resume()
+    }
+
+    /// 下载完整性：有 SHA256 就校验 SHA，没有就校验大小下限（防下载到 HTML/半截文件）。
+    private func ipaDownloadIntact(_ url: URL, release: CarWithinRelease) -> Bool {
+        guard let data = try? Data(contentsOf: url) else { return false }
+        if data.count < 1_000_000 { return false }
+        if let sha = release.sha256 {
+            var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+            data.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(data.count), &digest) }
+            let hex = digest.map { String(format: "%02X", $0) }.joined()
+            return hex == sha.uppercased()
+        }
+        return true
     }
 
     private func presentDownloadedUpdate(_ url: URL, release: CarWithinRelease) {
@@ -10721,6 +10744,7 @@ struct CarWithinRelease {
     let build: Int
     let notes: String
     let ipa: URL
+    let sha256: String?
 }
 
 enum CarWithinUpdateService {
@@ -10744,7 +10768,8 @@ enum CarWithinUpdateService {
                           userInfo: [NSLocalizedDescriptionKey: CWL("更新信息格式不对")])
         }
         let notes = object["notes"] as? String ?? ""
-        return CarWithinRelease(version: version, build: build, notes: notes, ipa: ipa)
+        let sha256 = object["sha256"] as? String
+        return CarWithinRelease(version: version, build: build, notes: notes, ipa: ipa, sha256: sha256)
     }
 }
 
@@ -11882,7 +11907,6 @@ final class OneClickDiagnosisViewController: UIViewController {
             if busy.isEmpty {
                 me.completeStep("2", .ok, detail: CWL("空闲")) { me in me.runVersion() }
             } else {
-                me.environmentFailed = true
                 me.failStep("2", CWL("被占用：{1}", [busy.map { String($0) }.joined(separator: ",")]),
                             reason: CWL("端口仍被占用：结束官方 App/其他投屏，等 3 秒再试。"), upload: false)
             }
@@ -11964,7 +11988,6 @@ final class OneClickDiagnosisViewController: UIViewController {
                 if ok {
                     self.completeStep("8", .ok, detail: "\(Int(cost * 1000)) ms") { me in me.runPortBinding() }
                 } else {
-                    self.environmentFailed = true
                     self.failStep("8", CWL("无应答"), reason: CWL("10930 无应答：官方 App 打开投屏导航再划掉。"), upload: false)
                 }
             }
@@ -11977,7 +12000,6 @@ final class OneClickDiagnosisViewController: UIViewController {
         if busy.isEmpty {
             completeStep("9", .ok, detail: CWL("空闲")) { me in me.runPXC() }
         } else {
-            environmentFailed = true
             failStep("9", CWL("被占用：{1}", [busy.map { String($0) }.joined(separator: ",")]),
                      reason: CWL("端口被占：关官方 App/其他投屏。"), upload: false)
         }
@@ -12016,7 +12038,11 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runCapability() {
         beginStep("12")
-        completeStep("12", .info, detail: CWL("记录（无回执）")) { me in me.runMediaEcho() }
+        if owner?.diagnosticMeterNameNow != nil {
+            completeStep("12", .ok, detail: CWL("HUName 已应答")) { me in me.runMediaEcho() }
+        } else {
+            completeStep("12", .info, detail: CWL("记录（无回执）")) { me in me.runMediaEcho() }
+        }
     }
 
     private func runMediaEcho() {
@@ -12030,7 +12056,13 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func run10711() {
         beginStep("14")
-        completeStep("14", .info, detail: CWL("记录")) { me in me.runStartCasting() }
+        if owner?.diagnosticFirstFrameSentAt != nil || owner?.diagnosticHasVideo == true {
+            completeStep("14", .ok, detail: CWL("已回连，首帧已发")) { me in me.runStartCasting() }
+        } else if owner?.diagnosticMeterSizeTextNow != nil {
+            completeStep("14", .ok, detail: CWL("媒体配置已收")) { me in me.runStartCasting() }
+        } else {
+            completeStep("14", .warn, detail: CWL("未见回连/媒体配置")) { me in me.runStartCasting() }
+        }
     }
 
     private func runStartCasting() {
@@ -12231,14 +12263,14 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func runCombos() {
         beginStep("combos")
         guard owner?.diagnosticComboAvailable == true else {
-            completeStep("combos", .skipped, detail: CWL("仅全系自适应")) { me in me.runUploadSummary() }
+            completeStep("combos", .skipped, detail: CWL("仅全系自适应")) { me in me.runRapid() }
             return
         }
         let alert = UIAlertController(title: CWL("组合检测"),
                                       message: CWL("约 4 分钟，期间会投测试图；可跳过。"),
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("跳过"), style: .cancel) { [weak self] _ in
-            self?.completeStep("combos", .skipped, detail: CWL("已跳过")) { me in me.runUploadSummary() }
+            self?.completeStep("combos", .skipped, detail: CWL("已跳过")) { me in me.runRapid() }
         })
         alert.addAction(UIAlertAction(title: CWL("开始检测"), style: .default) { [weak self] _ in
             self?.beginComboSweep()
@@ -12272,12 +12304,12 @@ final class OneClickDiagnosisViewController: UIViewController {
                 self.pushPage()
                 if let recommendation {
                     self.completeStep("combos", .ok, detail: CWL("推荐 ") + recommendation.combo.title) {
-                        $0.runUploadSummary()
+                        $0.runRapid()
                     }
                 } else {
                     let okCount = results.filter { $0.successCount > 0 }.count
                     self.completeStep("combos", .warn, detail: "\(okCount)/\(results.count)") {
-                        $0.runUploadSummary()
+                        $0.runRapid()
                     }
                 }
             }
@@ -12288,12 +12320,52 @@ final class OneClickDiagnosisViewController: UIViewController {
                 owner.onDiagnosticComboProgress = nil
                 self.pageSource = .comboBoard
                 self.pushPage()
-                self.completeStep("combos", .warn, detail: message) { $0.runUploadSummary() }
+                self.completeStep("combos", .warn, detail: message) { $0.runRapid() }
             }
             owner.diagnosticStartComboSweep()
             owner.diagnosticHoldAutoStart(false)
             owner.diagnosticSilentStop(false)
         }
+    }
+
+    // MARK: - 快速启停（连续 3 次停止→启动，验证端口释放与重连）
+
+    private var rapidCyclesLeft = 0
+    private var rapidFailures = 0
+
+    private func runRapid() {
+        beginStep("rapid")
+        rapidCyclesLeft = 3
+        rapidFailures = 0
+        runRapidCycle()
+    }
+
+    private func runRapidCycle() {
+        guard rapidCyclesLeft > 0 else {
+            let detail = rapidFailures == 0
+                ? CWL("3/3 首帧正常")
+                : CWL("{1}/3 首帧失败", [String(rapidFailures)])
+            completeStep("rapid", rapidFailures == 0 ? .ok : .warn, detail: detail) { me in
+                me.runUploadSummary()
+            }
+            return
+        }
+        let cycle = 4 - rapidCyclesLeft
+        log(CWL("[RAPID] 快速启停 {1}/3", [String(cycle)]))
+        owner?.diagnosticRestartCasting(keepPage: true)
+        let began = Date()
+        poll(until: began.addingTimeInterval(8),
+             { $0.owner?.diagnosticFirstFrameSentAt != nil },
+             then: { me in
+                 me.rapidCyclesLeft -= 1
+                 me.runRapidCycle()
+             },
+             onTimeout: { me in
+                 me.rapidFailures += 1
+                 me.rapidCyclesLeft -= 1
+                 me.log(CWL("[RAPID] 第 {1} 次启动 8 秒无首帧", [String(cycle)]))
+                 me.runRapidCycle()
+             })
     }
 
     private func runUploadSummary() {
@@ -12362,7 +12434,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         result.textColor = color
         result.numberOfLines = 0
         stack.addArrangedSubview(result)
-        uploadPending = upload
+        uploadPending = true
         hintLabel.text = reason
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"

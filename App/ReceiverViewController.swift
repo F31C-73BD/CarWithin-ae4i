@@ -10361,7 +10361,11 @@ final class DiagnosticUploader {
         // 只保留最近 5 份诊断包，避免占空间。
         if let files = try? FileManager.default.contentsOfDirectory(at: pendingDir, includingPropertiesForKeys: [.contentModificationDateKey], options: []) {
             let zips = files.filter { $0.pathExtension == "zip" }
-                .sorted { ($0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) > ($1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) }
+                .sorted {
+                    let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                    let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                    return a > b
+                }
             for extra in zips.dropFirst(5) { try? FileManager.default.removeItem(at: extra) }
         }
     }

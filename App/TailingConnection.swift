@@ -91,10 +91,20 @@ final class TailingConnection: @unchecked Sendable {
                 track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() },
                 verify: { [self] socket in
                     // 协议验真：发 0x70000010，必须回 0x70000011 才算找到仪表。
+                    ProtocolTrace.shared.record(direction: "MARK", port: ports.announcement,
+                                                 data: Data("10930 发送探测 0x70000010".utf8))
                     guard let body = try? TailingProtocol.json(["phoneType": "iOS", "packageName": phone.package]) else { return false }
                     guard (try? socket.write(TailingProtocol.control(0x70000010, payload: body))) != nil else { return false }
-                    guard let reply = try? TailingProtocol.readControl({ try socket.readExactly($0, timeout: 1.5) }) else { return false }
-                    return reply.command == 0x70000011
+                    guard let reply = try? TailingProtocol.readControl({ try socket.readExactly($0, timeout: 1.5) }) else {
+                        ProtocolTrace.shared.record(direction: "MARK", port: ports.announcement,
+                                                     data: Data("10930 探测无应答".utf8))
+                        return false
+                    }
+                    let ok = reply.command == 0x70000011
+                    ProtocolTrace.shared.record(direction: "MARK", port: ports.announcement,
+                                                 data: Data((ok ? "10930 同意投屏（0x70000011）"
+                                                               : String(format: "10930 非期望应答 0x%08x", reply.command)).utf8))
+                    return ok
                 })
             targetIP = discovered.address
             discoveredSocket = discovered.socket

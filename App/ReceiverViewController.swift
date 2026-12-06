@@ -5459,6 +5459,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if keepAliveSwitch.isOn, !diagnosticSessionActive, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
         if canRunInBackground {
             log(keepAlive.isRunning ? CWL("App 已进入后台，CarPlay 继续运行") : CWL("App 已进入后台，由画中画保持运行"))
+            // 1.5.73：显式标记后台保留编码，日志/协议抓包继续记录，回前台时间线能接上。
+            log(CWL("后台保留编码：编码与协议日志继续记录"))
         } else {
             log(CWL("App 已进入后台且没有画中画或后台保持，iOS 会挂起 App，已停止 CarPlay"))
             stop()

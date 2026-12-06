@@ -493,6 +493,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoExpSingleStartSwitch = UISwitch()
     private let zeehoExpAE8CanvasSwitch = UISwitch()
     private let ae8FallbackSwitch = UISwitch()
+    private let zeehoExpPhoneScreenSwitch = UISwitch()
+    private let zeehoExpNoExSwitch = UISwitch()
     private let followReportedSizeSwitch = UISwitch()
     private var pendingAutoStartReason: String?
     private var performingAutoStart = false
@@ -5161,6 +5163,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         defaults.set(zeehoExpSingleStartSwitch.isOn, forKey: "zeehoExpSingleStart")
         defaults.set(zeehoExpAE8CanvasSwitch.isOn, forKey: "zeehoExpAE8Canvas720")
         defaults.set(ae8FallbackSwitch.isOn, forKey: "ae8FallbackChannel")
+        defaults.set(zeehoExpPhoneScreenSwitch.isOn, forKey: "zeehoExpPhoneScreenDisplay")
+        defaults.set(zeehoExpNoExSwitch.isOn, forKey: "zeehoExpNoSupportFunctionEx")
+        log(CWL("[EXP] AE8-显示用手机屏={1} 不带能力扩展={2}",
+                [onOffText(zeehoExpPhoneScreenSwitch.isOn), onOffText(zeehoExpNoExSwitch.isOn)]))
         log(CWL("[AE8-5] 备用通道开关={1}", [onOffText(ae8FallbackSwitch.isOn)]))
         log(CWL("[EXP] 极核实验：ACK={1} 单次开始={2} AE8-720={3}",
                 [onOffText(zeehoExpAckMediaSwitch.isOn), onOffText(zeehoExpSingleStartSwitch.isOn),
@@ -5511,6 +5517,10 @@ extension ReceiverViewController {
         zeehoExpAE8CanvasSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
         ae8FallbackSwitch.isOn = UserDefaults.standard.bool(forKey: "ae8FallbackChannel")
         ae8FallbackSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
+        zeehoExpPhoneScreenSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpPhoneScreenDisplay")
+        zeehoExpPhoneScreenSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
+        zeehoExpNoExSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpNoSupportFunctionEx")
+        zeehoExpNoExSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
         followReportedSizeSwitch.isOn = (UserDefaults.standard.object(forKey: "zeehoFollowReportedSize") as? Bool) ?? true
         followReportedSizeSwitch.addTarget(self, action: #selector(followReportedSizeChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
@@ -8511,7 +8521,9 @@ extension ReceiverViewController {
             .control(CWL("显式 ACK 媒体通知"), icon: ("checkmark.bubble.fill", .systemTeal), zeehoExpAckMediaSwitch),
             .control(CWL("开始投屏只发一次"), icon: ("arrow.up.circle.fill", .systemBlue), zeehoExpSingleStartSwitch),
             .control(CWL("AE8 用 1280×720"), icon: ("rectangle.on.rectangle", .systemIndigo), zeehoExpAE8CanvasSwitch),
-            .control(CWL("AE8 备用通道（实验）"), icon: ("antenna.radiowaves.left.and.right", .systemOrange), ae8FallbackSwitch)
+            .control(CWL("AE8 备用通道（实验）"), icon: ("antenna.radiowaves.left.and.right", .systemOrange), ae8FallbackSwitch),
+            .control(CWL("显示尺寸用手机屏（实验）"), icon: ("iphone", .systemTeal), zeehoExpPhoneScreenSwitch),
+            .control(CWL("身份不带能力扩展（实验）"), icon: ("person.badge.key", .systemPurple), zeehoExpNoExSwitch)
         ])
         return [zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in

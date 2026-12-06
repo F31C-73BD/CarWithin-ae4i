@@ -440,7 +440,7 @@ final class TailingConnection: @unchecked Sendable {
                     "encryptedHUID": signature.base64EncodedString(), "bluetoothName": "",
                     "supportH264IFrame": isZeeho, "mirrorRequestReconnect": true
                 ]
-                if newFirmware {
+                if newFirmware, !UserDefaults.standard.bool(forKey: "zeehoExpNoSupportFunctionEx") {
                     info["supportFunctionEx"] = 1_073_741_952
                 } else {
                     info["supportFunction"] = 128

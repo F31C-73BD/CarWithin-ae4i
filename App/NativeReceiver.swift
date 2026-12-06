@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Network
 import CoreGraphics
 
@@ -113,6 +114,23 @@ final class NativeReceiver {
     }
 
     /// 主线程：运行中切换车机诊断页（传 nil 恢复 CarPlay）。
+    /// 1.5.70 实验开关：0x20020/0x20030 的 display 改用手机屏幕像素（参考实现同款）。
+    private static func tailingPhoneInfo(_ configuration: ReceiverConfiguration) -> TailingPhoneInfo {
+        var width = configuration.width
+        var height = configuration.height
+        if UserDefaults.standard.bool(forKey: "zeehoExpPhoneScreenDisplay") {
+            let bounds = UIScreen.main.bounds
+            width = Int(bounds.width * UIScreen.main.scale)
+            height = Int(bounds.height * UIScreen.main.scale)
+        }
+        return TailingPhoneInfo(
+            package: Bundle.main.bundleIdentifier ?? "CarWithin",
+            versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
+            model: "iPhone",
+            systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            width: width, height: height, rotation: 1)
+    }
+
     func setDiagnosticPage(_ page: ZeehoDiagnosticPage?) {
         queue.async { [weak self] in
             self?.zeeho.setDiagnosticPage(page)
@@ -148,10 +166,7 @@ final class NativeReceiver {
                 } else {
                     testFrame = nil
                 }
-                let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
-                    versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
-                    model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                    width: configuration.width, height: configuration.height, rotation: 1)
+                let phone = configuration.tailingPhoneInfo ?? Self.tailingPhoneInfo(configuration)
                 let translator = ZeehoKeyTranslator(
                     onControl: { [weak self] control in self?.press(control) },
                     onLog: { [weak self] message in self?.log(message) })
@@ -204,10 +219,7 @@ final class NativeReceiver {
                let target = configuration.cfmotoAddress.flatMap({ $0.isEmpty ? nil : $0 })
                    ?? PxcConnection.gateway(for: configuration.address) {
                 let output = profile == .sixInch ? self.cfmoto62 : self.cfmoto5
-                let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
-                    versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
-                    model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                    width: configuration.width, height: configuration.height, rotation: 1)
+                let phone = configuration.tailingPhoneInfo ?? Self.tailingPhoneInfo(configuration)
                 output.start(localAddress: configuration.address, targetAddress: target, phone: phone, profile: profile,
                     bitrateOverride: configuration.cfmotoBitrate.bitsPerSecond,
                     encodeProfile: configuration.cfmotoEncodeProfile,
@@ -248,10 +260,7 @@ final class NativeReceiver {
                 self.tailing.onLog = { [weak self] in self?.log($0) }
                 self.tailing.onState = { [weak self] in self?.onTailingState?($0) }
                 self.tailing.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: CWL("台铃解码恢复")) }
-                let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
-                    versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
-                    model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                    width: configuration.width, height: configuration.height, rotation: 1)
+                let phone = configuration.tailingPhoneInfo ?? Self.tailingPhoneInfo(configuration)
                 self.tailing.start(localAddress: configuration.address, targetAddress: target, phone: phone)
             }
             if configuration.carLifeEnabled {

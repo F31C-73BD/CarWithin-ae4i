@@ -80,6 +80,8 @@ enum Zeeho62Legacy {
             private var introSource: ZeehoIntroSource?
             private var introStartedAt = ProcessInfo.processInfo.systemUptime
             private let testCanvas = TestPatternCanvas()
+    /// 诊断换组/换模式时置 true：close() 不发「停止投屏」通知，仪表停留在上一帧。
+    static var suppressStopNotify = false
             private let onFrameSent: (() -> Void)?
             private var bmsOverlay: CIImage?
             private var bmsConfiguration = ANTBMSCardConfiguration()
@@ -610,7 +612,7 @@ enum Zeeho62Legacy {
             condition.broadcast()
             condition.unlock()
             pendingTimers.forEach { $0.cancel() }
-            if let reverse {
+            if let reverse, !Zeeho62Legacy.suppressStopNotify {
                 do {
                     try sendMirrorControl(reverse, start: false, identifier: UInt32.max, timeout: 0.25)
                     log("极核已发送停止投屏通知")

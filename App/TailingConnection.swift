@@ -260,6 +260,9 @@ final class TailingConnection: @unchecked Sendable {
         return fallback
     }
 
+    /// 诊断换组/换模式时置 true：close() 不发「停止投屏」通知，仪表停留在上一帧。
+    static var suppressStopNotify = false
+
     func close() {
         condition.lock()
         if closed {
@@ -275,7 +278,7 @@ final class TailingConnection: @unchecked Sendable {
         condition.broadcast()
         condition.unlock()
         pendingTimers.forEach { $0.cancel() }
-        if let reverse {
+        if let reverse, !Self.suppressStopNotify {
             do {
                 try sendMirrorControl(reverse, start: false, identifier: UInt32.max, timeout: 0.25)
                 log(CWL("极核已发送停止投屏通知"))

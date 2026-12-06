@@ -131,7 +131,8 @@ final class ZeehoOutput {
         private var carPlayMissingAlerted = false
         private let onCarPlayMissing: (() -> Void)?
         private let sourceSize: InstrumentFrameSize
-        private let bitrate: Int
+        private var bitrate: Int
+        private var codecFailureCount = 0
         private let prioritizeQuality: Bool
         private let profileLevel: CFString
         private let encodeProfileName: String
@@ -726,6 +727,7 @@ final class ZeehoOutput {
                     return encoded
                 }
                 let frame = try result?.get()
+                if frame != nil { codecFailureCount = 0 }
                 if frame?.isKeyframe == true { lastKeyframe = now }
                 return frame
             } catch H264EncoderError.frameDropped {
@@ -746,6 +748,18 @@ final class ZeehoOutput {
                 lastKeyframe = -.infinity
                 lock.withLock { encoded = nil }
                 if nsError.code == -12903 {
+                    codecFailureCount += 1
+                    let fallbackEnabled = UserDefaults.standard.object(forKey: "codecAutoFallback") as? Bool ?? true
+                    if fallbackEnabled, codecFailureCount >= 2, frameRate.rawValue > 30 {
+                        codecFailureCount = 0
+                        frameRate = .fps30
+                        bitrate = max(6_000_000, bitrate / 2)
+                        encoder?.invalidate()
+                        encoder = nil
+                        lastKeyframe = -.infinity
+                        onLog(String(format: "编码器连续失效，降到 30 FPS / %.0f Mbit/s 重试",
+                                     Double(bitrate) / 1_000_000))
+                    }
                     logCodecFailure(CWL("编码器会话失效，已重建并请求关键帧"), error)
                     requestKeyframe()
                 } else {

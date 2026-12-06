@@ -11075,6 +11075,13 @@ extension ReceiverViewController {
         toggleReceiver()
     }
 
+    /// 诊断第 17 步：起测试图会话，不启 CarPlay，画面不会露原仪表。
+    func diagnosticStartTestPattern() {
+        testPatternMode = true
+        diagnosticStartCasting()
+        testPatternMode = false
+    }
+
     func diagnosticStopCasting() {
         diagnosticSessionActive = false
         diagnosticComboRunning = false
@@ -11841,23 +11848,49 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runTestPattern() {
         beginStep("17")
-        schedule(8.0) { me in
-            let fps = me.owner?.diagnosticFPS ?? 0
-            let detail = String(format: "动态页 %.1f FPS", fps)
-            me.completeStep("17", fps >= 15 ? .ok : .warn, detail: detail) { me in me.runTestPatternSend() }
+        pageActive = false
+        owner?.diagnosticUpdatePage(nil)
+        owner?.diagnosticStopCasting()
+        schedule(0.5) { me in
+            guard let owner = me.owner else { return }
+            owner.diagnosticStartTestPattern()
+            let began = Date()
+            me.poll(until: began.addingTimeInterval(15),
+                     { $0.owner?.diagnosticFirstFrameSentAt != nil },
+                     then: { me in
+                         me.schedule(8.0) { me in
+                             let fps = me.owner?.diagnosticFPS ?? 0
+                             let detail = String(format: "测试图 %.1f FPS", fps)
+                             me.completeStep("17", fps >= 15 ? .ok : .warn, detail: detail) {
+                                 me in me.runTestPatternSend()
+                             }
+                         }
+                     },
+                     onTimeout: { me in
+                         me.failStep("17", CWL("测试图无首帧"),
+                                     reason: CWL("测试图投屏失败：重启仪表/App 再试。"), upload: true)
+                     })
         }
     }
 
     private func runTestPatternSend() {
         beginStep("18")
-        let shown = owner?.diagnosticInstrumentShowsPage == true
-        completeStep("18", shown ? .ok : .warn,
-                     detail: shown ? CWL("已送达") : CWL("未确认")) { me in me.runCarPlayPort() }
+        let sent = owner?.diagnosticFirstFrameSentAt != nil
+        owner?.diagnosticStopCasting()
+        pageActive = true
+        owner?.diagnosticStartCasting()
+        pushPage()
+        schedule(1.0) { me in
+            me.completeStep("18", sent ? .ok : .warn,
+                            detail: sent ? CWL("已送达") : CWL("未确认")) { me in
+                me.runCarPlayPort()
+            }
+        }
     }
 
     private func runCarPlayPort() {
         beginStep("19")
-        schedule(0.8) { me in
+        schedule(1.5) { me in
             let busy = !PortProbe.isFree(7000)
             let hasMFi = me.owner?.diagnosticHasMFi == true
             if busy, hasMFi {

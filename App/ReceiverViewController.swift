@@ -490,6 +490,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoExpAckMediaSwitch = UISwitch()
     private let zeehoExpSingleStartSwitch = UISwitch()
     private let zeehoExpAE8CanvasSwitch = UISwitch()
+    private let ae8FallbackSwitch = UISwitch()
     private let followReportedSizeSwitch = UISwitch()
     private var pendingAutoStartReason: String?
     private var performingAutoStart = false
@@ -607,21 +608,41 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log("[STATE] \(transition.from.rawValue) → \(transition.to.rawValue)：\(transition.reason)")
     }
 
-    private static func fixedSize(forModel name: String) -> InstrumentFrameSize? {
-        if name.contains("AE4i") { return InstrumentFrameSize(width: 2048, height: 968) }
-        if name.contains("AE6 Pro") { return InstrumentFrameSize(width: 2048, height: 968) }
-        if name.contains("AE6") { return InstrumentFrameSize(width: 1024, height: 484) }
-        if name.contains("AE8") {
-            if UserDefaults.standard.bool(forKey: "zeehoExpAE8Canvas720") {
-                return InstrumentFrameSize(width: 1280, height: 720)
-            }
-            return InstrumentFrameSize(width: 1280, height: 675)
+    /// 年份款分辨率表：同名不同年款，分辨率不同（AE8 MY24=800×400、MY25=1280×675）。
+    /// 默认「跟随仪表上报」，这里只存各款的兜底默认值。
+    private static let zeehoYearVariantSizes: [String: (Int, Int)] = [
+        "AE8 S+ MY24": (800, 400),
+        "AE8 S+ MY25": (1280, 675),
+        "AE4i Pro+": (2048, 968),
+        "AE4i Pro": (2048, 968),
+        "AE4i": (2048, 968),
+        "AE4 MAX2": (1024, 600),
+        "AE4 MAX": (1024, 600),
+        "AE4 MY25": (1024, 600),
+        "AE4 SE+": (1600, 770),
+        "AE4 Pro": (1024, 488),
+        "AE4 SE": (1024, 600),
+        "AE5i Pro": (1024, 600),
+        "AE6 Pro": (2048, 968),
+        "AE6": (1024, 484),
+        "AE2 Pro": (1024, 480),
+        "AE2": (1024, 480),
+    ]
+
+    static func yearVariantSize(forModel name: String) -> InstrumentFrameSize? {
+        // 长款名优先（AE8 S+ MY24 比 AE8 长），避免被系列名先命中。
+        for variant in zeehoYearVariantSizes.keys.sorted(by: { $0.count > $1.count }) where name.contains(variant) {
+            let size = zeehoYearVariantSizes[variant]!
+            return InstrumentFrameSize(width: size.0, height: size.1)
         }
-        if name.contains("AE5i") { return InstrumentFrameSize(width: 1024, height: 600) }
-        if name.contains("AE4 SE+") { return InstrumentFrameSize(width: 1600, height: 770) }
-        if name.contains("AE4 Pro") { return InstrumentFrameSize(width: 1024, height: 488) }
-        if name.contains("AE4 MAX") { return InstrumentFrameSize(width: 1024, height: 600) }
         return nil
+    }
+
+    private static func fixedSize(forModel name: String) -> InstrumentFrameSize? {
+        if name.contains("AE8"), UserDefaults.standard.bool(forKey: "zeehoExpAE8Canvas720") {
+            return InstrumentFrameSize(width: 1280, height: 720)
+        }
+        return yearVariantSize(forModel: name)
     }
 
     /// 已知 HUName 的仪表尺寸：下次启动前直接用，避免先按默认尺寸谈崩再重试。
@@ -2838,6 +2859,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             [text, zeehoSourcePreset?.description ?? "-",
                              zeehoDisplayModel ?? recognizedZeehoModel ?? "-",
                              meterName ?? "-"]))
+                    if let model = zeehoDisplayModel ?? recognizedZeehoModel,
+                       Self.yearVariantSize(forModel: model) != nil {
+                        log(CWL("年份款命中：{1}", [model]))
+                    }
                     if testingCasting {
                         log(CWL("测试投屏：仪表上报 {1}", [text]))
                     }
@@ -5082,6 +5107,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         defaults.set(zeehoExpAckMediaSwitch.isOn, forKey: "zeehoExpAckMedia")
         defaults.set(zeehoExpSingleStartSwitch.isOn, forKey: "zeehoExpSingleStart")
         defaults.set(zeehoExpAE8CanvasSwitch.isOn, forKey: "zeehoExpAE8Canvas720")
+        defaults.set(ae8FallbackSwitch.isOn, forKey: "ae8FallbackChannel")
+        log(CWL("[AE8-5] 备用通道开关={1}", [onOffText(ae8FallbackSwitch.isOn)]))
         log(CWL("[EXP] 极核实验：ACK={1} 单次开始={2} AE8-720={3}",
                 [onOffText(zeehoExpAckMediaSwitch.isOn), onOffText(zeehoExpSingleStartSwitch.isOn),
                  onOffText(zeehoExpAE8CanvasSwitch.isOn)]))
@@ -5429,6 +5456,8 @@ extension ReceiverViewController {
         zeehoExpSingleStartSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
         zeehoExpAE8CanvasSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpAE8Canvas720")
         zeehoExpAE8CanvasSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
+        ae8FallbackSwitch.isOn = UserDefaults.standard.bool(forKey: "ae8FallbackChannel")
+        ae8FallbackSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
         followReportedSizeSwitch.isOn = (UserDefaults.standard.object(forKey: "zeehoFollowReportedSize") as? Bool) ?? true
         followReportedSizeSwitch.addTarget(self, action: #selector(followReportedSizeChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
@@ -8335,7 +8364,8 @@ extension ReceiverViewController {
         let zeehoLabs = SettingsSection(CWL("极核实验"), footer: CWL("默认全部关闭；每次只开一个，测完上传日志，没改善就关掉。只影响极核投屏，不改其他车型。"), [
             .control(CWL("显式 ACK 媒体通知"), icon: ("checkmark.bubble.fill", .systemTeal), zeehoExpAckMediaSwitch),
             .control(CWL("开始投屏只发一次"), icon: ("arrow.up.circle.fill", .systemBlue), zeehoExpSingleStartSwitch),
-            .control(CWL("AE8 用 1280×720"), icon: ("rectangle.on.rectangle", .systemIndigo), zeehoExpAE8CanvasSwitch)
+            .control(CWL("AE8 用 1280×720"), icon: ("rectangle.on.rectangle", .systemIndigo), zeehoExpAE8CanvasSwitch),
+            .control(CWL("AE8 备用通道（实验）"), icon: ("antenna.radiowaves.left.and.right", .systemOrange), ae8FallbackSwitch)
         ])
         return [zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
@@ -11543,7 +11573,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         pageSource = .off
         lastFocusStepID = nil
         owner?.diagnosticComboPageProvider = nil
-        owner?.diagnosticHoldAutoStart(false)
+        owner?.diagnosticHoldAutoStart(true)
         owner?.diagnosticStatsLines.removeAll()
         uploadPending = false
         environmentFailed = false

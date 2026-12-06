@@ -4051,27 +4051,46 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if modeControl.selectedSegmentIndex != 2 { UserDefaults.standard.set(config.name, forKey: "receiverName") }
         return true
     }
+    /// 诊断用：注入一次合成触摸，验证输入链路（仪表的实际反应需肉眼确认）。
+    func diagnosticInjectTouch() -> Bool {
+        guard running else { return false }
+        receiver.touches(source: "local", [TouchPoint(id: 0, x: 0.5, y: 0.5)])
+        return true
+    }
+
     @objc private func testSameDeviceTransport() {
         guard !running else {
             statusLabel.text = CWL("请先停止 CarPlay，再测试本机传输。")
             saveTransportProbeResult(CWL("blocked: CarPlay 正在运行"))
             return
         }
-        transportProbeButton.isEnabled = false
+        let result = runSameDeviceTransportProbe()
+        statusLabel.text = result.ok ? CWL("本机传输能力可用") : CWL("本机传输能力不可用")
+        log(result.ok ? CWL("CoreAccessories 已创建并发布 protocol-4 iAP2 endpoint")
+            : CWL("CoreAccessories 传输测试失败：{1}", [result.detail]))
+        saveTransportProbeResult(result.ok ? CWL("success: CoreAccessories 已发布 protocol-4 iAP2 endpoint")
+            : "failure: \(result.detail)")
+    }
+
+    /// 诊断用：发布一次本机 CoreAccessories 端点，验证 iAP2 传输栈可用。
+    @discardableResult
+    func diagnosticSameDeviceSelfTest() -> (ok: Bool, detail: String) {
+        guard !running else { return (false, CWL("正在投屏，跳过")) }
+        let result = runSameDeviceTransportProbe()
+        return (result.ok, result.detail)
+    }
+
+    private func runSameDeviceTransportProbe() -> (ok: Bool, detail: String) {
         transportProbe.stop()
         do {
             let identifier = "CarWithin-Transport-Probe-\(UUID().uuidString)"
             try transportProbe.start(withIdentifier: identifier, transportType: 2)
-            statusLabel.text = CWL("本机传输能力可用")
-            log(CWL("CoreAccessories 已创建并发布 protocol-4 iAP2 endpoint"))
-            saveTransportProbeResult(CWL("success: CoreAccessories 已发布 protocol-4 iAP2 endpoint"))
+            transportProbe.stop()
+            return (true, CWL("可用"))
         } catch {
-            statusLabel.text = CWL("本机传输能力不可用")
-            log(CWL("CoreAccessories 传输测试失败：{1}", [String(describing: error.localizedDescription)]))
-            saveTransportProbeResult("failure: \(error.localizedDescription)")
+            transportProbe.stop()
+            return (false, error.localizedDescription)
         }
-        transportProbe.stop()
-        transportProbeButton.isEnabled = true
     }
     private func saveTransportProbeResult(_ result: String) {
         guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }

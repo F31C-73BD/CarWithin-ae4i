@@ -689,7 +689,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         beginStep("9")
         let busy = [10922, 10711, 10710].filter { !PortProbe.isFree(UInt16($0)) }
         if busy.isEmpty {
-            completeStep("9", .ok, detail: CWL("空闲")) { me in me.runPXC() }
+            completeStep("9", .ok, detail: CWL("空闲")) { me in me.runSelfTest() }
         } else {
             failStep("9", CWL("被占用：{1}", [busy.map { String($0) }.joined(separator: ",")]),
                      reason: CWL("端口被占：关官方 App/其他投屏。"), upload: false)
@@ -881,15 +881,38 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
              })
     }
 
+    private func runSelfTest() {
+        beginStep("selftest")
+        guard let owner else {
+            failStep("selftest", CWL("无宿主"), reason: CWL("诊断会话异常。"), upload: true)
+            return
+        }
+        let result = owner.diagnosticSameDeviceSelfTest()
+        if result.ok {
+            completeStep("selftest", .ok, detail: result.detail) { me in me.runPXC() }
+        } else {
+            failStep("selftest", CWL("不可用"), reason: result.detail, upload: true)
+        }
+    }
+
+    private func runInputCheck() {
+        beginStep("input")
+        if owner?.diagnosticInjectTouch() == true {
+            completeStep("input", .ok, detail: CWL("已注入（仪表反应需目视确认）")) { me in me.runSourceObserve() }
+        } else {
+            completeStep("input", .warn, detail: CWL("未在投屏，跳过")) { me in me.runSourceObserve() }
+        }
+    }
+
     private func runRealContent() {
         beginStep("23")
         schedule(3.0) { me in
             let fps = me.owner?.diagnosticFPS ?? 0
             let audio = me.owner?.diagnosticAudioRouteText ?? "-"
             if fps >= 15 {
-                me.completeStep("23", .ok, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runSourceObserve() }
+                me.completeStep("23", .ok, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runInputCheck() }
             } else {
-                me.completeStep("23", .warn, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runSourceObserve() }
+                me.completeStep("23", .warn, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runInputCheck() }
             }
         }
     }

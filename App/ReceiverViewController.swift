@@ -639,6 +639,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private static func fixedSize(forModel name: String) -> InstrumentFrameSize? {
+        if name.contains("AE6 Pro") { return InstrumentFrameSize(width: 2048, height: 968) }
         if name.contains("AE8"), UserDefaults.standard.bool(forKey: "zeehoExpAE8Canvas720") {
             return InstrumentFrameSize(width: 1280, height: 720)
         }

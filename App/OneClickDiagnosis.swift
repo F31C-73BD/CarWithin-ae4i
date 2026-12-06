@@ -679,7 +679,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                 if ok {
                     self.completeStep("8", .ok, detail: "\(Int(cost * 1000)) ms") { me in me.runPortBinding() }
                 } else {
-                    self.failStep("8", CWL("无应答"), reason: CWL("10930 无应答：官方 App 打开投屏导航再划掉。"), upload: false)
+                    // 1.5.69：10930 无应答不再中止；PXC 可能仍能握手（AE8 MY25 实测能通）。
+                    self.completeStep("8", .warn, detail: CWL("无应答，继续试 PXC")) { me in me.runPortBinding() }
                 }
             }
         }
@@ -906,13 +907,16 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func runRealContent() {
         beginStep("23")
-        schedule(3.0) { me in
-            let fps = me.owner?.diagnosticFPS ?? 0
-            let audio = me.owner?.diagnosticAudioRouteText ?? "-"
-            if fps >= 15 {
-                me.completeStep("23", .ok, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runInputCheck() }
-            } else {
-                me.completeStep("23", .warn, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runInputCheck() }
+        // 1.5.69：先跳过 1 秒启动爬坡，再测 3 秒，避免 7.9 FPS 这类瞬时低值误报。
+        schedule(1.0) { me in
+            me.schedule(3.0) { me in
+                let fps = me.owner?.diagnosticFPS ?? 0
+                let audio = me.owner?.diagnosticAudioRouteText ?? "-"
+                if fps >= 15 {
+                    me.completeStep("23", .ok, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runInputCheck() }
+                } else {
+                    me.completeStep("23", .warn, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runInputCheck() }
+                }
             }
         }
     }

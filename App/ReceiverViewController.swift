@@ -249,6 +249,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var diagnosticSuppressAutoStart = false
     private var pendingTestPatternOverride: Bool?
     private var ae8FallbackActive = false
+    private var didAutoSkip10930 = false
     /// 当前这次投屏就是「测试投屏」（用来决定要不要保存检测到的尺寸/车型）。
     var testingCasting = false
     // MARK: 测试投屏 · 先识别锁定，再做稳定性轮测
@@ -3099,6 +3100,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             noteCastFlow(self.castFlow.preflightFailed(reason: CWL("预检失败"), retryLeft: false))
             self.statusLabel.text = CWL("仪表 10930 无应答：先在极核官方 App 打开「投屏导航」，再划掉重试")
             self.log(CWL("仪表 10930 验真失败：探测 {1} 无应答（Wi-Fi 已连接，不是网段问题）", [target]))
+            // 1.5.69：10930 不可靠（AE8 MY25 实测 PXC 仍能握手），自动跳过验真继续试一次。
+            if !self.autoReconnectStarting, !self.didAutoSkip10930 {
+                self.didAutoSkip10930 = true
+                self.castPreflightPassed = true
+                self.instrumentWiFiProbeOK = true
+                self.instrumentWiFiProbeSettled = true
+                self.log(CWL("[PREFLIGHT] 10930 无应答，自动跳过验真，继续尝试 PXC 启动"))
+                self.toggleReceiver()
+                return
+            }
             if !self.autoReconnectStarting {
                 let alert = UIAlertController(
                     title: CWL("仪表 10930 无应答"),
@@ -4766,6 +4777,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !restartingAutomatically {
             networkRestartCount = 0
             ae8FallbackActive = false
+            didAutoSkip10930 = false
             pendingTestPatternOverride = nil
             // 手动启动：清掉上一次会话的 JPEG 回退标记，避免把上一轮的 JPEG 带进这次。
             didTryJPEGFallback = false
@@ -5049,6 +5061,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             castPreflightInFlight = false
             castPreflightPassed = false
             pendingTestPatternOverride = nil
+            didAutoSkip10930 = false
             castPreflightStartedAt = nil
         }
         testingCasting = false
@@ -6970,8 +6983,9 @@ extension ReceiverViewController {
                     combo.title, String(self.zeehoTestRound + 1), String(Self.zeehoTestRounds)
                 ]))
             } else {
-                self.log(CWL("稳定性：{1} 第 {2}/{3} 轮 10 秒内没连上仪表", [
-                    combo.title, String(self.zeehoTestRound + 1), String(Self.zeehoTestRounds)
+                self.log(CWL("稳定性：{1} 第 {2}/{3} 轮 10 秒内没连上仪表{4}", [
+                    combo.title, String(self.zeehoTestRound + 1), String(Self.zeehoTestRounds),
+                    combo.usesLegacyStack ? CWL("（旧栈可能不支持该仪表）") : ""
                 ]))
             }
             self.finishZeehoRoundAttempt(failure: nil)
@@ -7290,7 +7304,7 @@ extension ReceiverViewController {
 
     private func zeehoTestRecommendation() -> ZeehoTestRecommendation? {
         let candidates = zeehoTestResults.filter { $0.successCount > 0 }
-        guard let best = candidates.max(by: { lhs, rhs in
+        guard var best = candidates.max(by: { lhs, rhs in
             if lhs.successCount != rhs.successCount { return lhs.successCount < rhs.successCount }
             let leftFPS = lhs.minimumFPS ?? 0, rightFPS = rhs.minimumFPS ?? 0
             if abs(leftFPS - rightFPS) > 0.5 { return leftFPS < rightFPS }
@@ -7299,6 +7313,12 @@ extension ReceiverViewController {
             if leftNative != rightNative { return !leftNative && rightNative }
             return lhs.combo.rawValue > rhs.combo.rawValue
         }), let size = zeehoTestLockedSize else { return nil }
+        // 1.5.69：老屏（≤1024×600）优先新栈 H.264，只要最差 FPS ≥25 就用它；JPEG 仅兜底。
+        if size.width <= 1024, size.height <= 600,
+           let h264 = candidates.first(where: { $0.combo == .newH264 }),
+           (h264.minimumFPS ?? 0) >= 25 {
+            best = h264
+        }
         let isNative = !best.combo.usesLegacyStack == zeehoTestLockedNativeNewStack
         let downgrade = zeehoTestLockedNativeNewStack && best.combo.usesLegacyStack
         let measuredFPS = best.minimumFPS ?? 0

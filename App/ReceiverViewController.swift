@@ -2143,24 +2143,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let label = UILabel()
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
-            if index == 0 {
-                // 第 1 条里「关闭极核 App」标红提醒。
-                // 默认色和红色全部写进 attribute，最后才赋 attributedText，避免被 textColor 覆盖。
-                let attributed = NSMutableAttributedString(string: step, attributes: [
-                    .font: UIFont.systemFont(ofSize: 12.5),
-                    .foregroundColor: UIColor.secondaryLabel
-                ])
-                if let range = step.range(of: CWL("关闭极核 App")) {
-                    let nsRange = NSRange(range, in: step)
+            // 关键名词标红：关闭极核 App、仪表 Wi-Fi、蓝牙绑定、保持后台运行、一键诊断、排查指南、一键提交 BUG 和建议、关于。
+            let redTerms = [
+                CWL("关闭极核 App"), CWL("仪表 Wi-Fi"), CWL("蓝牙绑定"), CWL("保持后台运行"),
+                CWL("一键诊断"), CWL("排查指南"), CWL("一键提交 BUG 和建议"), CWL("关于")
+            ]
+            let attributed = NSMutableAttributedString(string: step, attributes: [
+                .font: UIFont.systemFont(ofSize: 12.5),
+                .foregroundColor: UIColor.secondaryLabel
+            ])
+            for term in redTerms {
+                var search = step.startIndex
+                while let found = step.range(of: term, range: search..<step.endIndex) {
+                    let nsRange = NSRange(found, in: step)
                     attributed.addAttribute(.foregroundColor, value: UIColor.systemRed, range: nsRange)
                     attributed.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: 12.5), range: nsRange)
+                    search = found.upperBound
                 }
-                label.attributedText = attributed
-            } else {
-                label.font = .systemFont(ofSize: 12.5)
-                label.textColor = .secondaryLabel
-                label.text = step
             }
+            label.attributedText = attributed
             homeUsageCard.addArrangedSubview(label)
         }
         homeHeaderRow.isHidden = true
@@ -11357,7 +11358,7 @@ extension ReceiverViewController {
 }
 
 
-final class OneClickDiagnosisViewController: UIViewController {
+final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDelegate {
     private enum RunPhase { case idle, running, finished }
 
     private weak var owner: ReceiverViewController?
@@ -11375,6 +11376,9 @@ final class OneClickDiagnosisViewController: UIViewController {
     private var rowTitles: [String: UILabel] = [:]
     private var rowContainers: [String: UIView] = [:]
     private let autoScrollLabel = UILabel()
+    /// 对勾右侧的可视滑动条：显示当前滚动位置，不盖住行尾对勾。
+    private let scrollIndicator = UIView()
+    private weak var scrollIndicatorHost: UIView?
     private var steps: [DiagnosisRunStep] = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
     private var runPhase: RunPhase = .idle
     private var generation = UUID()
@@ -11484,11 +11488,17 @@ final class OneClickDiagnosisViewController: UIViewController {
         buttons.spacing = 12
         buttons.distribution = .fillEqually
 
-        let body = UIStackView(arrangedSubviews: [header, model, autoScrollLabel, scrollView, progressBar, hintLabel, buttons])
+        let body = UIStackView(arrangedSubviews: [header, model, scrollView, progressBar, hintLabel, buttons])
         body.axis = .vertical
         body.spacing = 8
         body.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(body)
+        scrollView.delegate = self
+        scrollIndicatorHost = body
+        scrollIndicator.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.55)
+        scrollIndicator.layer.cornerRadius = 2
+        scrollIndicator.isHidden = true
+        body.addSubview(scrollIndicator)
 
         NSLayoutConstraint.activate([
             dim.topAnchor.constraint(equalTo: view.topAnchor),
@@ -11507,7 +11517,7 @@ final class OneClickDiagnosisViewController: UIViewController {
             scrollView.heightAnchor.constraint(equalToConstant: 230),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -10),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
         ])
@@ -11515,6 +11525,31 @@ final class OneClickDiagnosisViewController: UIViewController {
         buildRows()
         updateProgress(0)
         hintLabel.text = CWL("点「开始诊断」后先停当前投屏。")
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateScrollIndicator()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateScrollIndicator()
+    }
+
+    /// 可视滑动条：贴在滚动区最右（离右缘 6pt、宽 4pt），行尾对勾已留边，不会盖住。
+    private func updateScrollIndicator() {
+        guard let host = scrollIndicatorHost else { return }
+        let content = scrollView.contentSize.height - scrollView.bounds.height
+        guard content > 0 else {
+            scrollIndicator.isHidden = true
+            return
+        }
+        let track = scrollView.bounds.height
+        let thumb = max(28, track * (scrollView.bounds.height / scrollView.contentSize.height))
+        let y = scrollView.contentOffset.y / content * (track - thumb)
+        let frameInHost = scrollView.convert(scrollView.bounds, to: host)
+        scrollIndicator.frame = CGRect(x: frameInHost.maxX - 6, y: frameInHost.minY + y, width: 4, height: thumb)
+        scrollIndicator.isHidden = false
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -11642,10 +11677,9 @@ final class OneClickDiagnosisViewController: UIViewController {
         steps = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
         buildRows()
         resetButtons()
-        autoScrollLabel.text = CWL("自动滚动")
-        autoScrollLabel.isHidden = false
         scrollView.isScrollEnabled = false
         scrollView.setContentOffset(.zero, animated: false)
+        updateScrollIndicator()
         beginStep("0")
         owner?.diagnosticStopCasting()
         completeStep("0", .ok, detail: CWL("已确认")) { me in me.runEnvIsolation() }
@@ -12439,9 +12473,8 @@ final class OneClickDiagnosisViewController: UIViewController {
         owner?.diagnosticComboPageProvider = nil
         owner?.diagnosticHoldAutoStart(false)
         owner?.diagnosticCancelComboSweep()
-        autoScrollLabel.text = CWL("可上下滑动")
-        autoScrollLabel.isHidden = false
         scrollView.isScrollEnabled = true
+        updateScrollIndicator()
         for index in steps.indices where steps[index].state == .pending {
             steps[index].state = .skipped
         }

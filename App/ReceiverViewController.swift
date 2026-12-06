@@ -307,6 +307,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var diagnosticBlackFrames = 0
     var diagnosticFirstFrameSentAt: Date?
     var diagnosticCodecErrorSeen = false
+    /// 1.5.72：协议回执标记（0x10020 会话能力 / 0x103a0 配置通知），诊断步真判定用。
+    var diagnosticCapabilitySeen = false
+    var diagnosticConfigSeen = false
     var diagnosticCodecErrorCount = 0
     var diagnosticStatsLines: [String] = []
     var diagnosticLastReport: String?
@@ -5462,6 +5465,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
+    private static let playbackPriorityKeys: [String] = [
+        "正在投屏", "首帧", "编码", "黑帧", "关键帧", "回连", "媒体配置", "开始投屏", "超时", "失败"
+    ]
+
     private func log(_ message: String) {
         let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         lines.append("\(timestamp)  \(message)"); if lines.count > 5000 { lines.removeFirst(lines.count - 5000) }
@@ -5471,6 +5478,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !logView.text.isEmpty { logView.scrollRangeToVisible(NSRange(location: logView.text.utf16.count - 1, length: 1)) }
         }
         LocalDiagnosticLog.append("\(timestamp)  \(message)")
+        // 1.5.72：播放/编码主线优先收录进抓包；能力/配置回执打标记供诊断步判定。
+        if Self.playbackPriorityKeys.contains(where: { message.contains($0) }) {
+            ProtocolTrace.shared.recordPriority(message)
+        }
+        if message.contains("会话能力 0x00010020") { diagnosticCapabilitySeen = true }
+        if message.contains("FTP 配置通知 0x103a0") { diagnosticConfigSeen = true }
         // 一键诊断头部要能看到“本次启动第几次才连上/是否连续失败”。
         if message.contains(CWL("次尝试连上仪表")) || message.contains(CWL("次连接成功")) || message.contains(CWL("已自动重连")) {
             castAttemptSummary = message
@@ -11277,6 +11290,8 @@ extension ReceiverViewController {
         diagnosticFirstFrameSentAt = nil
         diagnosticCodecErrorSeen = false
         diagnosticCodecErrorCount = 0
+        diagnosticCapabilitySeen = false
+        diagnosticConfigSeen = false
         currentZeehoFPS = nil
         currentZeehoBitrateBps = nil
         toggleReceiverImpl(testPatternOverride: testPattern ? true : nil)

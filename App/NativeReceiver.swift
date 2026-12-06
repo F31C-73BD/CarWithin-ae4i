@@ -366,9 +366,11 @@ final class NativeReceiver {
                     switch update {
                     case .ready:
                         self.log(CWL("收到控制连接"))
+                        ProtocolTrace.shared.record(direction: "MARK", port: 7000, data: Data("CarPlay 控制连接就绪".utf8))
                         DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
                     case .failed, .cancelled:
+                        ProtocolTrace.shared.record(direction: "MARK", port: 7000, data: Data("CarPlay 控制连接关闭".utf8))
                         state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id)
                     default: break
                     }
@@ -536,6 +538,8 @@ final class NativeReceiver {
             guard let self, self.connections[id] != nil else { return }
             do {
                 if let data, !data.isEmpty {
+                    // 1.5.72：CarPlay 控制通道字节级抓包（读方向）。
+                    ProtocolTrace.shared.record(direction: "← CarPlay", port: 7000, data: data)
                     var input = data
                     while true {
                         let plaintext = try state.cipher?.receive(input) ?? input
@@ -553,6 +557,8 @@ final class NativeReceiver {
                         let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
                         let encoded = response.encoded(for: request)
                         let wire = try state.cipher?.encrypt(encoded) ?? encoded
+                        // 1.5.72：CarPlay 控制通道字节级抓包（写方向）。
+                        ProtocolTrace.shared.record(direction: "→ CarPlay", port: 7000, data: wire)
                         connection.send(content: wire, completion: .contentProcessed { [weak self] error in
                             if let error { self?.log(CWL("控制通道写入失败：{1}", [String(describing: error.localizedDescription)])); connection.cancel() }
                         })

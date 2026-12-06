@@ -271,6 +271,7 @@ final class ProtocolTrace: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String] = []
+    private var priorityLines: [String] = []
     private var header = ""
     private let limit = 3000          // 条数上限
     private let maxBytesPerEntry = 512
@@ -316,6 +317,14 @@ final class ProtocolTrace: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// 1.5.72：播放/编码主线日志优先收录（抓包文件顶部单列）。
+    func recordPriority(_ message: String) {
+        lock.lock()
+        priorityLines.append("\(formatter.string(from: Date())) \(message)")
+        if priorityLines.count > 200 { priorityLines.removeFirst(priorityLines.count - 200) }
+        lock.unlock()
+    }
+
     /// 手动保存当前抓包（成功会话也能存）。
     @discardableResult
     func saveNow(_ reason: String) -> URL? {
@@ -328,6 +337,7 @@ final class ProtocolTrace: @unchecked Sendable {
         lock.lock()
         let body = entries
         let head = header
+        let priority = priorityLines
         lock.unlock()
         guard !body.isEmpty else { return nil }
 
@@ -349,6 +359,9 @@ final class ProtocolTrace: @unchecked Sendable {
         \(head)
         失败原因：\(reason)
         记录条数：\(body.count)
+
+        —— 播放/编码主线（优先） ——
+        \(priority.joined(separator: "\n"))
 
         \(body.joined(separator: "\n"))
         """

@@ -730,10 +730,12 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func runCapability() {
         beginStep("12")
-        if owner?.diagnosticMeterNameNow != nil {
-            completeStep("12", .ok, detail: CWL("HUName 已应答")) { me in me.runMediaEcho() }
+        if owner?.diagnosticCapabilitySeen == true {
+            completeStep("12", .ok, detail: CWL("0x10020 能力已应答")) { me in me.runMediaEcho() }
+        } else if owner?.diagnosticMeterNameNow != nil {
+            completeStep("12", .info, detail: CWL("HUName 已应答（0x10020 未见到）")) { me in me.runMediaEcho() }
         } else {
-            completeStep("12", .info, detail: CWL("记录（无回执）")) { me in me.runMediaEcho() }
+            completeStep("12", .warn, detail: CWL("未见能力回执")) { me in me.runMediaEcho() }
         }
     }
 
@@ -750,10 +752,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         beginStep("14")
         if owner?.diagnosticFirstFrameSentAt != nil || owner?.diagnosticHasVideo == true {
             completeStep("14", .ok, detail: CWL("已回连，首帧已发")) { me in me.runStartCasting() }
-        } else if owner?.diagnosticMeterSizeTextNow != nil {
-            completeStep("14", .ok, detail: CWL("媒体配置已收")) { me in me.runStartCasting() }
+        } else if owner?.diagnosticConfigSeen == true || owner?.diagnosticMeterSizeTextNow != nil {
+            completeStep("14", .ok, detail: CWL("配置通知/媒体配置已收")) { me in me.runStartCasting() }
         } else {
-            completeStep("14", .warn, detail: CWL("未见回连/媒体配置")) { me in me.runStartCasting() }
+            completeStep("14", .warn, detail: CWL("未见回连/配置通知")) { me in me.runStartCasting() }
         }
     }
 

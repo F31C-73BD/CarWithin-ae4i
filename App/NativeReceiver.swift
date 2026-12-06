@@ -114,7 +114,10 @@ final class NativeReceiver {
 
     /// 主线程：运行中切换车机诊断页（传 nil 恢复 CarPlay）。
     func setDiagnosticPage(_ page: ZeehoDiagnosticPage?) {
-        queue.async { [weak self] in self?.zeeho.setDiagnosticPage(page) }
+        queue.async { [weak self] in
+            self?.zeeho.setDiagnosticPage(page)
+            self?.zeeho62.setDiagnosticPage(page)
+        }
     }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
@@ -163,6 +166,7 @@ final class NativeReceiver {
                         targetAddress: configuration.zeehoAutomaticAddress ? "" : target, phone: legacyPhone,
                         testPattern: configuration.zeehoTestPattern, testLabel: configuration.zeehoTestLabel,
                         intro: configuration.zeehoIntro,
+                        diagnosticPage: configuration.zeehoDiagnosticPage,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
                         onFrameSent: testFrame,

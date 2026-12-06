@@ -4818,6 +4818,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.sameDevice.start(configuration: live, identity: identity)
             }
             prepareExternalOutput(configuration: config)
+            log(CWL("[CONFIG] test={1} page={2}", [config.zeehoTestPattern ? "1" : "0", config.zeehoDiagnosticPage != nil ? "1" : "0"]))
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
             // 测试投屏不启动 CarPlay，也不需要在启动期间监视 CarPlay 地址切换。
             if !testingCasting { watchStartupAddress(address) }
@@ -4856,6 +4857,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if self.bluetoothSetupSwitch.isOn { self.bluetooth.start(configuration: live) }
         }
         prepareExternalOutput(configuration: config)
+        log(CWL("[CONFIG] test={1} page={2}", [config.zeehoTestPattern ? "1" : "0", config.zeehoDiagnosticPage != nil ? "1" : "0"]))
         receiver.start(configuration: config, identity: identity)
     }
 
@@ -6665,8 +6667,6 @@ extension ReceiverViewController {
         let detail = failure.map { CWL("（{1}）", [InstrumentErrorText.friendly($0)]) } ?? ""
         log(CWL("识别：{1} 未拿到数据{2}", [combo.title, detail]))
         zeehoTestGroupIndex = nil
-        diagnosticSilentStop(true)
-        if running || waitingForNetwork { stop() }
         let next = index + 1
         guard next < Self.zeehoComboCount else {
             let finalMessage: String
@@ -6675,15 +6675,20 @@ extension ReceiverViewController {
             } else {
                 finalMessage = CWL("没连上仪表：3 组都没拿到 HUName/尺寸。请确认手机连着仪表 Wi-Fi、官方 App 已打开过「投屏导航」再划掉。")
             }
-            diagnosticSilentStop(false)
             abortZeehoComboTest(finalMessage)
             return
         }
         scheduleZeehoTestDelay(3) { [weak self] in
             guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .identifying else { return }
+            self.diagnosticHoldAutoStart(true)
+            self.diagnosticSilentStop(true)
+            defer {
+                self.diagnosticSilentStop(false)
+                self.diagnosticHoldAutoStart(false)
+            }
+            if self.running || self.waitingForNetwork { self.stop() }
             self.zeehoTestGroupIndex = next
             self.startZeehoIdentificationAttempt()
-            self.diagnosticSilentStop(false)
         }
     }
 
@@ -6722,12 +6727,16 @@ extension ReceiverViewController {
         log(CWL("[COMBO] 识别完成，保留测试画面 3 秒后开始第 1 组"))
         scheduleZeehoTestDelay(3) { [weak self] in
             guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
+            self.diagnosticHoldAutoStart(true)
             self.diagnosticSilentStop(true)
+            defer {
+                self.diagnosticSilentStop(false)
+                self.diagnosticHoldAutoStart(false)
+            }
             if self.running || self.waitingForNetwork { self.stop() }
             self.log(CWL("[COMBO] start 第 1/{1} 轮 · 第 1/{2} 组", [String(Self.zeehoTestRounds), String(Self.zeehoComboCount)]))
             self.zeehoTestGroupIndex = 0
             self.startZeehoRoundAttempt()
-            self.diagnosticSilentStop(false)
         }
     }
 
@@ -6871,7 +6880,12 @@ extension ReceiverViewController {
         if nextCombo < Self.zeehoComboCount {
             scheduleZeehoTestDelay(3) { [weak self] in
                 guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
+                self.diagnosticHoldAutoStart(true)
                 self.diagnosticSilentStop(true)
+                defer {
+                    self.diagnosticSilentStop(false)
+                    self.diagnosticHoldAutoStart(false)
+                }
                 if self.running || self.waitingForNetwork { self.stop() }
                 self.log(CWL("[COMBO] start 第 {1}/{2} 轮 · 第 {3}/{4} 组", [
                     String(self.zeehoTestRound + 1), String(Self.zeehoTestRounds),
@@ -6879,7 +6893,6 @@ extension ReceiverViewController {
                 ]))
                 self.zeehoTestGroupIndex = nextCombo
                 self.startZeehoRoundAttempt()
-                self.diagnosticSilentStop(false)
             }
         } else {
             let nextRound = zeehoTestRound + 1
@@ -6889,7 +6902,12 @@ extension ReceiverViewController {
             }
             scheduleZeehoTestDelay(3) { [weak self] in
                 guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
+                self.diagnosticHoldAutoStart(true)
                 self.diagnosticSilentStop(true)
+                defer {
+                    self.diagnosticSilentStop(false)
+                    self.diagnosticHoldAutoStart(false)
+                }
                 if self.running || self.waitingForNetwork { self.stop() }
                 self.log(CWL("[COMBO] start 第 {1}/{2} 轮 · 第 1/{3} 组", [
                     String(nextRound + 1), String(Self.zeehoTestRounds), String(Self.zeehoComboCount)
@@ -6897,7 +6915,6 @@ extension ReceiverViewController {
                 self.zeehoTestRound = nextRound
                 self.zeehoTestGroupIndex = 0
                 self.startZeehoRoundAttempt()
-                self.diagnosticSilentStop(false)
             }
         }
     }
@@ -11090,8 +11107,12 @@ extension ReceiverViewController {
         zeehoStartMode = .adaptive
     }
 
-    func diagnosticStartCasting(keepPage: Bool = false, testPattern: Bool = false) {
-        guard !running else { return }
+    @discardableResult
+    func diagnosticStartCasting(keepPage: Bool = false, testPattern: Bool = false) -> Bool {
+        guard !running else {
+            log(CWL("[TEST] start 失败：running 仍为 true（stop 未退干净）"))
+            return false
+        }
         diagnosticSessionActive = true
         if !keepPage {
             diagnosticPageSnapshot = nil
@@ -11103,34 +11124,47 @@ extension ReceiverViewController {
         diagnosticFirstFrameSentAt = nil
         diagnosticCodecErrorSeen = false
         diagnosticCodecErrorCount = 0
-        diagnosticStatsLines.removeAll()
+        currentZeehoFPS = nil
+        currentZeehoBitrateBps = nil
         toggleReceiverImpl(testPatternOverride: testPattern ? true : nil)
+        return true
     }
 
     /// 诊断第 17 步：stop 会清 testPatternMode，所以用显式 override 强制测试图；
     /// 停止时不发「停止投屏」通知，仪表停留在上一帧，不露原界面。
-    func diagnosticStartTestPattern() {
+    @discardableResult
+    func diagnosticStartTestPattern() -> Bool {
         diagnosticSuppressAutoStart = true
         diagnosticSilentStop(true)
+        diagnosticCancelStrayStarts()
         log(CWL("[TEST] 测试图启动（override）"))
         defer {
             diagnosticSilentStop(false)
             diagnosticSuppressAutoStart = false
         }
         if running { stop() }
-        diagnosticStartCasting(testPattern: true)
+        return diagnosticStartCasting(testPattern: true)
     }
 
     /// 诊断中途重启会话：重启窗口内禁止自动启动，停止时不通知仪表（不露原界面），页面可选保留。
     func diagnosticRestartCasting(keepPage: Bool) {
         diagnosticSuppressAutoStart = true
         diagnosticSilentStop(true)
+        diagnosticCancelStrayStarts()
         defer {
             diagnosticSilentStop(false)
             diagnosticSuppressAutoStart = false
         }
         if running { stop() }
         diagnosticStartCasting(keepPage: keepPage)
+    }
+
+    /// 诊断切换窗口内，取消可能抢跑的正常启动路径（网络地址监视/自动重连）。
+    func diagnosticCancelStrayStarts() {
+        networkStartupTask?.cancel()
+        networkStartupTask = nil
+        autoReconnectSettleTask?.cancel()
+        autoReconnectSettleTask = nil
     }
 
     func diagnosticHoldAutoStart(_ hold: Bool) {
@@ -11483,6 +11517,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         comboBoardVisible = false
         owner?.diagnosticComboPageProvider = nil
         owner?.diagnosticHoldAutoStart(false)
+        owner?.diagnosticStatsLines.removeAll()
         uploadPending = false
         environmentFailed = false
         lastReport = nil
@@ -11620,7 +11655,6 @@ final class OneClickDiagnosisViewController: UIViewController {
         steps[index].state = state
         steps[index].detail = detail
         render(id)
-        pushPage()
         updateProgress(progressValue)
     }
 
@@ -11689,9 +11723,10 @@ final class OneClickDiagnosisViewController: UIViewController {
         let done = steps.filter {
             $0.state == .ok || $0.state == .warn || $0.state == .fail || $0.state == .info || $0.state == .skipped
         }.count
+        let stepNumber = current.flatMap { c in steps.firstIndex { $0.def.id == c.def.id } }.map { $0 + 1 } ?? 0
         return ZeehoDiagnosticPage(
             title: CWL("CarWithin 一键诊断"),
-            subtitle: CWL("{1} · v{2}", [owner?.diagnosticModelName ?? "-", version]),
+            subtitle: CWL("{1} · v{2} · 第 {3}/{4} 步", [owner?.diagnosticModelName ?? "-", version, String(stepNumber), String(steps.count)]),
             left: phases(leftDefs),
             right: phases(rightDefs),
             currentStepID: current?.def.id,
@@ -11957,7 +11992,11 @@ final class OneClickDiagnosisViewController: UIViewController {
         owner?.diagnosticUpdatePage(nil)
         guard let owner else { return }
         // 测试图方法内部先置模式再 stop/start，自动启动抢跑也只会起测试图。
-        owner.diagnosticStartTestPattern()
+        guard owner.diagnosticStartTestPattern() else {
+            failStep("17", CWL("测试图启动失败"),
+                     reason: CWL("测试图会话没起来：前一会话未退干净，重试。"), upload: true)
+            return
+        }
         let began = Date()
         poll(until: began.addingTimeInterval(15),
              { $0.owner?.diagnosticFirstFrameSentAt != nil },

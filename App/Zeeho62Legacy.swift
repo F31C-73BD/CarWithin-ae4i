@@ -19,6 +19,7 @@ enum Zeeho62Legacy {
         private var session: Session?
         private var bmsImage: CGImage?
         private var bmsConfiguration = ANTBMSCardConfiguration()
+        private var diagnosticPage: ZeehoDiagnosticPage?
 
         func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
             bmsImage = image; bmsConfiguration = configuration
@@ -29,18 +30,25 @@ enum Zeeho62Legacy {
         deinit { stop() }
 
         func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, testPattern: Bool = false,
-                   testLabel: String? = nil, intro: Bool = false,
+                   testLabel: String? = nil, intro: Bool = false, diagnosticPage: ZeehoDiagnosticPage? = nil,
                    onState: @escaping (String) -> Void,
                    onLog: @escaping (String) -> Void, onFrameSent: (() -> Void)? = nil,
                    requestKeyframe: @escaping () -> Void) {
             stop()
+            self.diagnosticPage = diagnosticPage
             let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress, phone: phone,
                                testPattern: testPattern, testLabel: testLabel, intro: intro,
+                               diagnosticPage: diagnosticPage,
                                onState: onState, onLog: onLog, onFrameSent: onFrameSent,
                                requestKeyframe: requestKeyframe)
             session = next
             queue.sync { next.setBMSOverlay(bmsImage, configuration: bmsConfiguration) }
             next.start()
+        }
+
+        func setDiagnosticPage(_ page: ZeehoDiagnosticPage?) {
+            diagnosticPage = page
+            queue.async { [weak self] in self?.session?.setDiagnosticPage(page) }
         }
 
         func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
@@ -82,6 +90,9 @@ enum Zeeho62Legacy {
             private var introSource: ZeehoIntroSource?
             private var introStartedAt = ProcessInfo.processInfo.systemUptime
             private let testCanvas = TestPatternCanvas()
+            /// 诊断页：优先级高于测试图，旧栈也走同一套 9 宫格/黑底页。
+            private var diagnosticPage: ZeehoDiagnosticPage?
+            private let diagnosticCanvas = ZeehoDiagnosticCanvas()
             private let onFrameSent: (() -> Void)?
             private var bmsOverlay: CIImage?
             private var bmsConfiguration = ANTBMSCardConfiguration()
@@ -105,6 +116,7 @@ enum Zeeho62Legacy {
 
             init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
                  testPattern: Bool = false, testLabel: String? = nil, intro: Bool = false,
+                 diagnosticPage: ZeehoDiagnosticPage? = nil,
                  onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                  onFrameSent: (() -> Void)? = nil,
                  requestKeyframe: @escaping () -> Void) {
@@ -112,12 +124,17 @@ enum Zeeho62Legacy {
                 self.testPattern = testPattern
                 self.testLabel = testLabel
                 self.intro = intro
+                self.diagnosticPage = diagnosticPage
                 self.onFrameSent = onFrameSent
                 self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                     profile: .zeeho62, phone: phone, log: onLog)
                 self.onState = onState
                 self.onLog = onLog
                 self.requestKeyframe = requestKeyframe
+            }
+
+            func setDiagnosticPage(_ page: ZeehoDiagnosticPage?) {
+                diagnosticPage = page
             }
 
             func start() {
@@ -141,14 +158,14 @@ enum Zeeho62Legacy {
                         while active {
                             try connection.checkHealth()
                             let elapsed = ProcessInfo.processInfo.systemUptime - introStartedAt
-                            let state = queue.sync { () -> (Bool, Bool) in
+                            let state = queue.sync { () -> (Bool, Bool, Bool) in
                                 let carPlayReady = latest != nil
                                 let introActive = introSource.map {
                                     !$0.canUseCarPlay(hasCarPlay: carPlayReady, elapsed: elapsed)
                                 } ?? false
-                                return (carPlayReady, introActive)
+                                return (carPlayReady, introActive, diagnosticPage != nil)
                             }
-                            let ready = testPattern || state.0 || state.1
+                            let ready = testPattern || state.2 || state.0 || state.1
                             if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
@@ -157,6 +174,12 @@ enum Zeeho62Legacy {
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active else { return nil }
+                                if let page = diagnosticPage {
+                                    guard let frame = diagnosticCanvas.render(page,
+                                        width: connection.outputDimensions.width,
+                                        height: connection.outputDimensions.height) else { return nil }
+                                    return encode(frame, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                }
                                 if testPattern {
                                     guard let frame = testCanvas.render(width: connection.outputDimensions.width,
                                                                         height: connection.outputDimensions.height,

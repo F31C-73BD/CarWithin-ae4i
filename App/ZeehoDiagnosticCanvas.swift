@@ -231,18 +231,9 @@ final class ZeehoDiagnosticCanvas {
         guard !rows.isEmpty else { return }
 
         var start = 0
-        let capacity = bottom - top
         if let currentID, let currentIndex = rows.firstIndex(where: { $0.step?.id == currentID }) {
-            // 以当前步骤为锚点往上回退，保证它和上文都尽量显示。
-            var height: CGFloat = 0
-            var index = currentIndex
-            while index >= 0 {
-                let next = height + rows[index].height
-                if next > capacity { break }
-                height = next
-                index -= 1
-            }
-            start = max(0, index + 1)
+            // 当前步骤锚定在可视区中部（往前让 2 行），保证它一定在窗口内、不被顶到顶部。
+            start = max(0, currentIndex - 2)
         }
 
         var y = top
@@ -306,40 +297,6 @@ final class ZeehoDiagnosticCanvas {
             drawText(step.detail, in: context, x: x + width - markWidth - detailWidth, y: y,
                      maxWidth: detailWidth, size: lineSize * 0.78, bold: false,
                      color: CGColor(red: 0.66, green: 0.7, blue: 0.77, alpha: 1), alignRight: true)
-        }
-    }
-
-    private static func drawIcon(_ level: ZeehoDiagnosticLine.Level, current: Bool,
-                                 in context: CGContext, x: CGFloat, y: CGFloat, size: CGFloat, color: CGColor) {
-        let rect = CGRect(x: x - size, y: y - size, width: size * 2, height: size * 2)
-        context.setStrokeColor(color)
-        context.setFillColor(color)
-        context.setLineWidth(max(2, size * 0.32))
-        switch level {
-        case .ok:
-            context.move(to: CGPoint(x: x - size * 0.8, y: y))
-            context.addLine(to: CGPoint(x: x - size * 0.15, y: y - size * 0.75))
-            context.addLine(to: CGPoint(x: x + size, y: y + size * 0.85))
-            context.strokePath()
-        case .running:
-            context.fillEllipse(in: CGRect(x: x - size * 0.7, y: y - size * 0.7,
-                                           width: size * 1.4, height: size * 1.4))
-        case .fail:
-            context.move(to: CGPoint(x: x - size * 0.8, y: y - size * 0.8))
-            context.addLine(to: CGPoint(x: x + size * 0.8, y: y + size * 0.8))
-            context.move(to: CGPoint(x: x + size * 0.8, y: y - size * 0.8))
-            context.addLine(to: CGPoint(x: x - size * 0.8, y: y + size * 0.8))
-            context.strokePath()
-        case .warn:
-            context.move(to: CGPoint(x: x, y: y + size * 0.8))
-            context.addLine(to: CGPoint(x: x, y: y - size * 0.2))
-            context.strokePath()
-            context.fillEllipse(in: CGRect(x: x - size * 0.2, y: y - size, width: size * 0.4, height: size * 0.4))
-        case .info:
-            context.strokeEllipse(in: rect.insetBy(dx: size * 0.2, dy: size * 0.2))
-            context.fillEllipse(in: CGRect(x: x - size * 0.18, y: y - size * 0.65, width: size * 0.36, height: size * 0.36))
-        case .pending:
-            context.strokeEllipse(in: rect.insetBy(dx: size * 0.25, dy: size * 0.25))
         }
     }
 

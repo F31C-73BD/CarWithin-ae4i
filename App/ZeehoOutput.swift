@@ -133,6 +133,7 @@ final class ZeehoOutput {
         private let sourceSize: InstrumentFrameSize
         private var bitrate: Int
         private var codecFailureCount = 0
+        private var didCodecFallback = false
         private let prioritizeQuality: Bool
         private let profileLevel: CFString
         private let encodeProfileName: String
@@ -750,15 +751,18 @@ final class ZeehoOutput {
                 if nsError.code == -12903 {
                     codecFailureCount += 1
                     let fallbackEnabled = UserDefaults.standard.object(forKey: "codecAutoFallback") as? Bool ?? true
-                    if fallbackEnabled, codecFailureCount >= 2, frameRate.rawValue > 30 {
+                    if fallbackEnabled, !didCodecFallback, codecFailureCount >= 2, frameRate.rawValue > 30 {
+                        didCodecFallback = true
                         codecFailureCount = 0
+                        let fromRate = frameRate.rawValue
+                        let fromBitrate = bitrate
                         frameRate = .fps30
                         bitrate = max(6_000_000, bitrate / 2)
                         encoder?.invalidate()
                         encoder = nil
                         lastKeyframe = -.infinity
-                        onLog(String(format: "编码器连续失效，降到 30 FPS / %.0f Mbit/s 重试",
-                                     Double(bitrate) / 1_000_000))
+                        onLog(String(format: "编码器连续失效，降档 %d→30 FPS / %.0f→%.0f Mbit/s 重试（本次会话只降一次）",
+                                     fromRate, Double(fromBitrate) / 1_000_000, Double(bitrate) / 1_000_000))
                     }
                     logCodecFailure(CWL("编码器会话失效，已重建并请求关键帧"), error)
                     requestKeyframe()

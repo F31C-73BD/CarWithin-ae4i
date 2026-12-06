@@ -108,11 +108,6 @@ final class TestPatternCanvas {
     private var pools: [String: CVPixelBufferPool] = [:]
     /// 上游 1.0.8：缓存颜色空间，避免每帧创建。
     private static let colorSpace = CGColorSpaceCreateDeviceRGB()
-    private static let clock: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
 
     private func pool(width: Int, height: Int) -> CVPixelBufferPool? {
         let key = "\(width)x\(height)"

@@ -19,9 +19,16 @@ struct CfmotoProfile: Equatable {
     let label: String
 
     var discoversEasyConn = false
+    var pxcVariant: PxcConnection.Variant = .standard
+    var packageOverride: String?
 
     static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
     static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "春风 6.2 寸")
+    /// AE8 备用通道（内部参数，不对外展示品牌名）：竖屏 480×720@24，EasyConn 直连 + 指定包名。
+    static let ae8FiveFallback = CfmotoProfile(width: 480, height: 720, fps: 24, bitrate: 3_500_000,
+                                               label: "AE8 备用通道", discoversEasyConn: true,
+                                               pxcVariant: .ns125la,
+                                               packageOverride: "net.easyconn.carman.easyride")
 
     var encodeWidth: Int { width - width % 2 }
     var encodeHeight: Int { height % 2 == 0 ? height : height + 1 }
@@ -145,7 +152,8 @@ final class CfmotoOutput {
                 let maxReconnectDuration: TimeInterval = 180
                 while active {
                     let conn = PxcConnection(localIP: localAddress, targetIP: targetAddress,
-                                             phone: phone, dashboard: profile.label, discoversEasyConn: profile.discoversEasyConn, log: onLog)
+                                             phone: phone, dashboard: profile.label, discoversEasyConn: profile.discoversEasyConn,
+                                             variant: profile.pxcVariant, packageOverride: profile.packageOverride, log: onLog)
                     guard installConnection(conn) else { break }
                     do {
                         try conn.start()

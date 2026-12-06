@@ -247,6 +247,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 测试投屏：下一次启动时用测试画面代替 CarPlay 画面。
     var testPatternMode = false
     private var diagnosticSuppressAutoStart = false
+    private var pendingTestPatternOverride: Bool?
+    private var ae8FallbackActive = false
     /// 当前这次投屏就是「测试投屏」（用来决定要不要保存检测到的尺寸/车型）。
     var testingCasting = false
     // MARK: 测试投屏 · 先识别锁定，再做稳定性轮测
@@ -3185,7 +3187,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         let isAE8 = zeehoDisplayModel?.contains("AE8") == true || recognizedZeehoModel?.contains("AE8") == true
-        if isAE8, !zeehoAE8Use720, !testingCasting, !zeehoTestRunning {
+        let ae8FallbackEnabled = UserDefaults.standard.object(forKey: "ae8FallbackChannel") as? Bool ?? false
+        if isAE8, ae8FallbackEnabled, !ae8FallbackActive, !testingCasting, !zeehoTestRunning {
+            ae8FallbackActive = true
+            log(CWL("[AE8-5] AE8 常规通道失败（10711 超时），切备用通道重试"))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                guard let self, !self.running else { return }
+                self.castPhase = .idle
+                self.toggleReceiver()
+            }
+        } else if isAE8, !zeehoAE8Use720, !testingCasting, !zeehoTestRunning {
             zeehoAE8Use720 = true
             log(CWL("AE8 676 失败，改用 1280×720 源画面重试一次"))
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -3680,7 +3691,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                                      subtitle: CWL("组合检测"),
                                                                      currentHint: CWL("组合检测中…")) : nil)
                 if diagnosticComboRunning {
-                    log(CWL("[PAGE] combo page={1} test=0", [config.zeehoDiagnosticPage != nil ? "1" : "0"]))
+                    let roundText = String(zeehoTestRound + 1)
+                    let groupText = String((zeehoTestGroupIndex ?? -1) + 1)
+                    log(CWL("[PAGE] combo page={1} test=0 r{2} g{3}", [
+                        config.zeehoDiagnosticPage != nil ? "1" : "0", roundText, groupText
+                    ]))
                 }
                 if zeehoTestGroupIndex == nil,
                    outputMode == .zeehoAE8
@@ -3694,6 +3709,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.cfmotoEncodeProfile = selectedCfmotoEncodeProfile
             config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
             config.zeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if ae8FallbackActive {
+                // AE8 备用通道：不走极核 10711 媒体通道，改用 EasyConn 直连（内部参数）。
+                config.zeehoAddress = nil
+                config.zeehoAutomaticAddress = false
+                config.cfmotoProfile = CfmotoProfile.ae8FiveFallback
+                config.cfmotoAddress = nil
+                log(CWL("[AE8-5] 本次使用备用通道（EasyConn 直连）"))
+            }
             // 上一次连接没出画面时申请过 JPEG 回退：这里最后再覆盖一次，
             // 否则会被上面自适应/具体车型分支的 zeehoJPEGSessionOverride 盖掉（旧版的 JPEG 回退就是这样失效的）。
             if castJPEGFallbackPending, !testingCasting, !zeehoTestRunning {
@@ -4615,6 +4638,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func toggleReceiver() { toggleReceiverImpl(testPatternOverride: nil) }
 
     private func toggleReceiverImpl(testPatternOverride: Bool?) {
+        if let testPatternOverride { pendingTestPatternOverride = testPatternOverride }
         if castPreflightInFlight {
             cancelWiFiPreflight()
             return
@@ -4667,7 +4691,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         if !performingAutoStart, !restartingAutomatically, !castPreflightPassed,
-           !castPreflightInFlight, waitsForExternalOutput, outputMode.zeehoProfile != nil {
+           !castPreflightInFlight, !diagnosticSessionActive, waitsForExternalOutput, outputMode.zeehoProfile != nil {
             beginWiFiPreflight()
             return
         }
@@ -4676,6 +4700,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if !restartingAutomatically {
             networkRestartCount = 0
+            ae8FallbackActive = false
+            pendingTestPatternOverride = nil
             // 手动启动：清掉上一次会话的 JPEG 回退标记，避免把上一轮的 JPEG 带进这次。
             didTryJPEGFallback = false
             castJPEGFallbackPending = false
@@ -4762,7 +4788,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
             configureDisplay(&config)
-            let useTestPattern = testPatternOverride ?? testPatternMode
+            let useTestPattern = testPatternOverride ?? pendingTestPatternOverride ?? testPatternMode
             // 组合检测期间永远不走测试图：只输出诊断页 9 宫格，旧测试图板不参与。
             config.zeehoTestPattern = diagnosticComboRunning ? false : useTestPattern
             config.zeehoIntro = !useTestPattern && !testingCasting
@@ -4818,6 +4844,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.sameDevice.start(configuration: live, identity: identity)
             }
             prepareExternalOutput(configuration: config)
+            pendingTestPatternOverride = nil
             log(CWL("[CONFIG] test={1} page={2}", [config.zeehoTestPattern ? "1" : "0", config.zeehoDiagnosticPage != nil ? "1" : "0"]))
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
             // 测试投屏不启动 CarPlay，也不需要在启动期间监视 CarPlay 地址切换。
@@ -4857,6 +4884,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if self.bluetoothSetupSwitch.isOn { self.bluetooth.start(configuration: live) }
         }
         prepareExternalOutput(configuration: config)
+        pendingTestPatternOverride = nil
         log(CWL("[CONFIG] test={1} page={2}", [config.zeehoTestPattern ? "1" : "0", config.zeehoDiagnosticPage != nil ? "1" : "0"]))
         receiver.start(configuration: config, identity: identity)
     }
@@ -4955,6 +4983,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if castPreflightInFlight {
             castPreflightInFlight = false
             castPreflightPassed = false
+            pendingTestPatternOverride = nil
             castPreflightStartedAt = nil
         }
         testingCasting = false
@@ -11263,9 +11292,9 @@ final class OneClickDiagnosisViewController: UIViewController {
     private var uploadPending = false
     private var environmentFailed = false
     private var lastReport: String?
-    private var pageActive = false
+    private enum PageSource { case off, steps, comboBoard }
+    private var pageSource: PageSource = .off
     private var lastFocusStepID: String?
-    private var comboBoardVisible = false
 
     init(owner: ReceiverViewController) {
         self.owner = owner
@@ -11468,9 +11497,8 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func resetToIdle() {
         generation = UUID()
-        pageActive = false
+        pageSource = .off
         lastFocusStepID = nil
-        comboBoardVisible = false
         owner?.diagnosticComboPageProvider = nil
         owner?.diagnosticHoldAutoStart(false)
         owner?.diagnosticCancelComboSweep()
@@ -11512,9 +11540,8 @@ final class OneClickDiagnosisViewController: UIViewController {
         runPhase = .running
         generation = UUID()
         startedAt = Date()
-        pageActive = false
+        pageSource = .off
         lastFocusStepID = nil
-        comboBoardVisible = false
         owner?.diagnosticComboPageProvider = nil
         owner?.diagnosticHoldAutoStart(false)
         owner?.diagnosticStatsLines.removeAll()
@@ -11687,7 +11714,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     }
 
     private func pushPage() {
-        guard runPhase == .running, pageActive, let owner else { return }
+        guard runPhase == .running, pageSource != .off, let owner else { return }
         owner.diagnosticUpdatePage(buildPage())
     }
 
@@ -11733,7 +11760,7 @@ final class OneClickDiagnosisViewController: UIViewController {
             currentHint: hintLabel.text ?? "",
             progressText: "\(done)/\(steps.count)",
             progress: Double(done) / Double(max(1, steps.count)),
-            comboBoard: comboBoardVisible ? makeComboBoard() : nil)
+            comboBoard: pageSource == .comboBoard ? makeComboBoard() : nil)
     }
 
     private func makeComboBoard() -> ZeehoComboBoard {
@@ -11914,7 +11941,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func runPXC() {
         beginStep("10")
         didStartCasting = true
-        pageActive = true
+        pageSource = .steps
         owner?.diagnosticStartCasting()
         pushPage()
         let began = Date()
@@ -11988,7 +12015,7 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runTestPattern() {
         beginStep("17")
-        pageActive = false
+        pageSource = .off
         owner?.diagnosticUpdatePage(nil)
         guard let owner else { return }
         // 测试图方法内部先置模式再 stop/start，自动启动抢跑也只会起测试图。
@@ -12018,16 +12045,24 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func runTestPatternSend() {
         beginStep("18")
         let sent = owner?.diagnosticFirstFrameSentAt != nil
-        pageActive = true
+        pageSource = .steps
         pushPage()
         owner?.diagnosticRestartCasting(keepPage: true)
         pushPage()
-        schedule(1.0) { me in
-            me.completeStep("18", sent ? .ok : .warn,
-                            detail: sent ? CWL("已送达") : CWL("未确认")) { me in
-                me.runCarPlayPort()
-            }
-        }
+        let began = Date()
+        poll(until: began.addingTimeInterval(10),
+             { $0.owner?.diagnosticFirstFrameSentAt != nil },
+             then: { me in
+                 me.completeStep("18", sent ? .ok : .warn,
+                                 detail: sent ? CWL("已送达") : CWL("未确认")) { me in
+                     me.runCarPlayPort()
+                 }
+             },
+             onTimeout: { me in
+                 me.completeStep("18", .warn, detail: CWL("未确认")) { me in
+                     me.runCarPlayPort()
+                 }
+             })
     }
 
     private func runCarPlayPort() {
@@ -12060,7 +12095,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     }
 
     private func runFirstFrame() {
-        pageActive = false
+        pageSource = .off
         beginStep("22")
         // 第 22 步起切回真实 CarPlay 画面。
         owner?.diagnosticUpdatePage(nil)
@@ -12102,7 +12137,7 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runSwitchPage() {
         beginStep("25")
-        pageActive = true
+        pageSource = .steps
         pushPage()
         poll(until: Date().addingTimeInterval(6),
              { $0.owner?.diagnosticInstrumentShowsPage == true },
@@ -12120,7 +12155,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     }
 
     private func runRestore() {
-        pageActive = true
+        pageSource = .steps
         beginStep("27")
         completeStep("27", .ok, detail: CWL("黑底保持")) { me in me.runRestoreVerify() }
     }
@@ -12168,8 +12203,7 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func beginComboSweep() {
         guard let owner else { return }
-        comboBoardVisible = true
-        pageActive = true
+        pageSource = .comboBoard
         didStartCasting = false
         owner.diagnosticComboPageProvider = { [weak self] in self?.buildPage() }
         owner.diagnosticHoldAutoStart(true)
@@ -12189,7 +12223,7 @@ final class OneClickDiagnosisViewController: UIViewController {
                 owner.onDiagnosticComboFinished = nil
                 owner.onDiagnosticComboFailed = nil
                 owner.onDiagnosticComboProgress = nil
-                self.pageActive = true
+                self.pageSource = .comboBoard
                 self.pushPage()
                 if let recommendation {
                     self.completeStep("combos", .ok, detail: CWL("推荐 ") + recommendation.combo.title) {
@@ -12207,7 +12241,7 @@ final class OneClickDiagnosisViewController: UIViewController {
                 owner.onDiagnosticComboFinished = nil
                 owner.onDiagnosticComboFailed = nil
                 owner.onDiagnosticComboProgress = nil
-                self.pageActive = true
+                self.pageSource = .comboBoard
                 self.pushPage()
                 self.completeStep("combos", .warn, detail: message) { $0.runUploadSummary() }
             }
@@ -12254,7 +12288,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func finishRun(outcome: DiagnosisOutcome, reason: String, upload: Bool) {
         guard runPhase == .running else { return }
         runPhase = .finished
-        pageActive = false
+        pageSource = .off
         owner?.diagnosticComboPageProvider = nil
         owner?.diagnosticHoldAutoStart(false)
         owner?.diagnosticCancelComboSweep()

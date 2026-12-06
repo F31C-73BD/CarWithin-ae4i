@@ -8,6 +8,12 @@ import Foundation
 /// 3. 仪表反过来连回手机的三个端口，在 10922 上驱动控制握手（通道选择、身份、SN 校验）；
 /// 4. 10921 上仪表下发采集配置与开流请求，10920 上仪表用 114 逐帧"拉"裸 H.264。
 final class PxcConnection: @unchecked Sendable {
+    /// 极核专版内部通道变体（借鉴上游 EasyConn 多车型参数，不对外展示品牌名）。
+    enum Variant: Equatable {
+        case standard
+        case ns125la
+    }
+
     struct MediaSize: Equatable {
         let width: Int
         let height: Int
@@ -44,6 +50,8 @@ final class PxcConnection: @unchecked Sendable {
     private var probePort: UInt16 = Port.probe
     private var discoveryPackage: String?
     private let discoversEasyConn: Bool
+    private let packageOverride: String?
+    private let variant: Variant
     private let phone: TailingPhoneInfo
     private let dashboard: String
     private let identityProvider: () throws -> TailingIdentity
@@ -65,8 +73,12 @@ final class PxcConnection: @unchecked Sendable {
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
          discoversEasyConn: Bool = false,
+         variant: Variant = .standard,
+         packageOverride: String? = nil,
          log: @escaping (String) -> Void) {
         self.discoversEasyConn = discoversEasyConn
+        self.variant = variant
+        self.packageOverride = packageOverride
         self.localIP = localIP
         self.targetIP = targetIP
         self.phone = phone
@@ -125,6 +137,7 @@ final class PxcConnection: @unchecked Sendable {
                 if targetIP.isEmpty { targetIP = Self.gateway(for: localIP) ?? "" }
                 log("EasyConn 未发现 mDNS，尝试用户地址/网关的 10930 完整握手；失败不会视为已找到仪表")
             }
+            if let packageOverride { discoveryPackage = packageOverride }
             guard !targetIP.isEmpty, targetIP != localIP else { throw TailingError.protocolFailure("未找到仪表地址") }
         }
         let loaded = try identityProvider()

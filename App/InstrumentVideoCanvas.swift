@@ -171,6 +171,11 @@ final class TestPatternCanvas {
             context.setFillColor(color)
             context.fill(CGRect(x: CGFloat(index) * barWidth, y: 0, width: barWidth + 1, height: barHeight))
         }
+        // 动态扫描线：每 3 秒横移一条亮线，肉眼能确认是活流（不是静态图）。
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let scanX = CGFloat(uptime.truncatingRemainder(dividingBy: 3.0) / 3.0) * width
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95))
+        context.fill(CGRect(x: scanX - 3, y: 0, width: 6, height: barHeight))
         let titleSize = max(14, width / 24)
         let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
         let grey = CGColor(red: 0.85, green: 0.85, blue: 0.85, alpha: 1)
@@ -184,7 +189,7 @@ final class TestPatternCanvas {
                      size: titleSize * 0.9, bold: true, color: accent)
             drawText("\(sizeLabel) · 目标 \(fps) FPS", in: context, centerX: width / 2,
                      y: barHeight + height * 0.30, size: titleSize * 0.8, bold: false, color: grey)
-            drawText(Self.clock.string(from: Date()), in: context, centerX: width / 2,
+            drawText(Self.liveClock(), in: context, centerX: width / 2,
                      y: barHeight + height * 0.42, size: titleSize * 1.15, bold: true, color: white)
             drawText("看到这个画面说明连接与尺寸协商正常", in: context, centerX: width / 2,
                      y: barHeight + height * 0.55, size: titleSize * 0.62, bold: false, color: dim)
@@ -194,10 +199,18 @@ final class TestPatternCanvas {
                  size: titleSize, bold: true, color: white)
         drawText("\(sizeLabel) · 目标 \(fps) FPS", in: context, centerX: width / 2,
                  y: barHeight + height * 0.28, size: titleSize * 0.8, bold: false, color: grey)
-        drawText(Self.clock.string(from: Date()), in: context, centerX: width / 2,
+        drawText(Self.liveClock(), in: context, centerX: width / 2,
                  y: barHeight + height * 0.40, size: titleSize * 1.2, bold: true, color: white)
         drawText("看到这个画面说明连接与尺寸协商正常", in: context, centerX: width / 2,
                  y: barHeight + height * 0.54, size: titleSize * 0.62, bold: false, color: dim)
+    }
+
+    /// 毫秒级时钟（基于开机时长）：每帧都在变，肉眼可确认画面是活的。
+    private static func liveClock() -> String {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let total = Int(uptime)
+        let ms = Int((uptime - Double(total)) * 1000)
+        return String(format: "%02d:%02d:%02d.%03d", total / 3600, (total % 3600) / 60, total % 60, ms)
     }
 
     private func drawText(_ text: String, in context: CGContext, centerX: CGFloat, y: CGFloat,

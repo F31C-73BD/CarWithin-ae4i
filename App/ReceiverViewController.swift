@@ -2128,16 +2128,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeUsageCard.addArrangedSubview(usageHeader)
 
         let steps = [
-            CWL("投屏前，检查手机是否连上仪表 Wi-Fi。"),
+            CWL("投屏前，检查手机是否连上仪表 Wi-Fi，并关闭极核 App。"),
             CWL("自动重连/唤醒需要开启蓝牙，并在「蓝牙绑定」里绑定车机蓝牙，App 要保持后台运行；"),
             CWL("首次使用和无法正常投屏时，点「一键诊断」，对照「排查指南」解决；无法解决请点「一键提交 BUG 和建议」详细说明问题，待后续版本更新；"),
             CWL("如果正在投屏，诊断会先停掉，结束后不会自动恢复投屏；"),
             CWL("声音从手机或蓝牙出，仪表没声音，需要手动切换蓝牙输出；如果切不过去，到 设置-声音 里再试；"),
             CWL("更新和版本记录在「关于」页。")
         ]
-        for step in steps {
+        for (index, step) in steps.enumerated() {
             let label = UILabel()
-            label.text = step
+            if index == 0 {
+                // 第 1 条里「关闭极核 App」标红提醒。
+                let attributed = NSMutableAttributedString(string: step)
+                if let range = step.range(of: CWL("关闭极核 App")) {
+                    let nsRange = NSRange(range, in: step)
+                    attributed.addAttribute(.foregroundColor, value: UIColor.systemRed, range: nsRange)
+                    attributed.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: 12.5), range: nsRange)
+                }
+                label.attributedText = attributed
+            } else {
+                label.text = step
+            }
             label.font = .systemFont(ofSize: 12.5)
             label.textColor = .secondaryLabel
             label.numberOfLines = 0
@@ -6801,7 +6812,7 @@ extension ReceiverViewController {
 
     // MARK: 稳定性轮测
 
-    private func startZeehoRoundAttempt() {
+    private func startZeehoRoundAttempt(reuseSession: Bool = false) {
         guard zeehoTestRunning, zeehoTestPhase == .rounds,
               zeehoTestRound < Self.zeehoTestRounds,
               let index = zeehoTestGroupIndex,
@@ -6820,6 +6831,12 @@ extension ReceiverViewController {
         log(text + CWL("，最多等 10 秒首帧"))
         updateZeehoStatus(text)
         testPatternMode = true
+        if reuseSession, running {
+            // 组内下一轮复用当前会话：不再 stop/start、不重新握手，直接开始测帧率。
+            log(CWL("[COMBO] 复用当前会话测帧率"))
+            zeehoTestFirstFrameArrived()
+            return
+        }
         toggleReceiver()
         guard running else {
             abortZeehoComboTest(CWL("测试投屏无法启动：{1}", [statusLabel.text ?? CWL("未知原因")]))
@@ -6930,13 +6947,30 @@ extension ReceiverViewController {
             attempt.shortLine, String(rate), String(total)
         ]))
         zeehoTestGroupIndex = nil
-        log(CWL("[COMBO] 保留上一帧 3 秒，准备下一组"))
         if zeehoTestConsecutiveNoSession >= 3 {
             abortZeehoComboTest(CWL("连续 3 次都没连上仪表（没有 0x10/回连），已停止。请检查 Wi-Fi、官方 App 的「投屏导航」是否打开过。"))
             return
         }
+        // 组-major：同组三轮先跑完，再换下一组。
+        // 组内下一轮复用当前会话（不 stop/start、不重新握手），换组才重启（全程静默 + 诊断页覆盖）。
+        let nextRound = zeehoTestRound + 1
+        if nextRound < Self.zeehoTestRounds {
+            log(CWL("[COMBO] 保留会话 3 秒，准备同组第 {1}/{2} 轮", [String(nextRound + 1), String(Self.zeehoTestRounds)]))
+            scheduleZeehoTestDelay(3) { [weak self] in
+                guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
+                self.zeehoTestRound = nextRound
+                self.zeehoTestGroupIndex = index
+                self.log(CWL("[COMBO] start 第 {1}/{2} 轮 · 第 {3}/{4} 组（复用会话）", [
+                    String(nextRound + 1), String(Self.zeehoTestRounds),
+                    String(index + 1), String(Self.zeehoComboCount)
+                ]))
+                self.startZeehoRoundAttempt(reuseSession: true)
+            }
+            return
+        }
         let nextCombo = index + 1
         if nextCombo < Self.zeehoComboCount {
+            log(CWL("[COMBO] 保留上一帧 3 秒，准备下一组"))
             scheduleZeehoTestDelay(3) { [weak self] in
                 guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
                 self.diagnosticHoldAutoStart(true)
@@ -6946,35 +6980,15 @@ extension ReceiverViewController {
                     self.diagnosticHoldAutoStart(false)
                 }
                 if self.running || self.waitingForNetwork { self.stop() }
-                self.log(CWL("[COMBO] start 第 {1}/{2} 轮 · 第 {3}/{4} 组", [
-                    String(self.zeehoTestRound + 1), String(Self.zeehoTestRounds),
-                    String(nextCombo + 1), String(Self.zeehoComboCount)
+                self.log(CWL("[COMBO] start 第 1/{1} 轮 · 第 {2}/{3} 组", [
+                    String(Self.zeehoTestRounds), String(nextCombo + 1), String(Self.zeehoComboCount)
                 ]))
+                self.zeehoTestRound = 0
                 self.zeehoTestGroupIndex = nextCombo
                 self.startZeehoRoundAttempt()
             }
         } else {
-            let nextRound = zeehoTestRound + 1
-            guard nextRound < Self.zeehoTestRounds else {
-                finishZeehoComboTest()
-                return
-            }
-            scheduleZeehoTestDelay(3) { [weak self] in
-                guard let self, self.zeehoTestRunning, self.zeehoTestPhase == .rounds else { return }
-                self.diagnosticHoldAutoStart(true)
-                self.diagnosticSilentStop(true)
-                defer {
-                    self.diagnosticSilentStop(false)
-                    self.diagnosticHoldAutoStart(false)
-                }
-                if self.running || self.waitingForNetwork { self.stop() }
-                self.log(CWL("[COMBO] start 第 {1}/{2} 轮 · 第 1/{3} 组", [
-                    String(nextRound + 1), String(Self.zeehoTestRounds), String(Self.zeehoComboCount)
-                ]))
-                self.zeehoTestRound = nextRound
-                self.zeehoTestGroupIndex = 0
-                self.startZeehoRoundAttempt()
-            }
+            finishZeehoComboTest()
         }
     }
 

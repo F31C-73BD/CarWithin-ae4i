@@ -4612,9 +4612,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UIApplication.shared.endBackgroundTask(task)
     }
 
-    @objc private func toggleReceiver() { toggleReceiver(testPatternOverride: nil) }
+    @objc private func toggleReceiver() { toggleReceiverImpl(testPatternOverride: nil) }
 
-    private func toggleReceiver(testPatternOverride: Bool?) {
+    private func toggleReceiverImpl(testPatternOverride: Bool?) {
         if castPreflightInFlight {
             cancelWiFiPreflight()
             return
@@ -11104,7 +11104,7 @@ extension ReceiverViewController {
         diagnosticCodecErrorSeen = false
         diagnosticCodecErrorCount = 0
         diagnosticStatsLines.removeAll()
-        toggleReceiver(testPatternOverride: testPattern ? true : nil)
+        toggleReceiverImpl(testPatternOverride: testPattern ? true : nil)
     }
 
     /// 诊断第 17 步：stop 会清 testPatternMode，所以用显式 override 强制测试图；

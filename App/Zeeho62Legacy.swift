@@ -6,6 +6,8 @@ import VideoToolbox
 // Original CarWithin v1.0.3 6.2-inch stack, isolated from SE+ adaptations.
 // Explicit adapters: IP discovery and AE6 1024×484 media/encoder negotiation.
 enum Zeeho62Legacy {
+    /// 诊断换组/换模式时置 true：close() 不发「停止投屏」通知，仪表停留在上一帧。
+    static var suppressStopNotify = false
     // BEGIN ORIGINAL62 output
     /// Runs codecs and UDP writes off the CarPlay receive queue.
     final class ZeehoOutput {
@@ -80,8 +82,6 @@ enum Zeeho62Legacy {
             private var introSource: ZeehoIntroSource?
             private var introStartedAt = ProcessInfo.processInfo.systemUptime
             private let testCanvas = TestPatternCanvas()
-    /// 诊断换组/换模式时置 true：close() 不发「停止投屏」通知，仪表停留在上一帧。
-    static var suppressStopNotify = false
             private let onFrameSent: (() -> Void)?
             private var bmsOverlay: CIImage?
             private var bmsConfiguration = ANTBMSCardConfiguration()

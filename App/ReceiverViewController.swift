@@ -303,6 +303,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var diagnosticRunStartAt: Date?
     var diagnosticCarPlayFirstAt: Date?
     var diagnosticStreamingAt: Date?
+    var diagnosticBlackFrames = 0
     var diagnosticFirstFrameSentAt: Date?
     var diagnosticCodecErrorSeen = false
     var diagnosticCodecErrorCount = 0
@@ -1507,7 +1508,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
-        receiver.onZeehoBlackFrames = { [weak self] in self?.handleBlackCarPlayOnce() }
+        receiver.onZeehoBlackFrames = { [weak self] in
+            self?.diagnosticBlackFrames += 1
+            self?.handleBlackCarPlayOnce()
+        }
         receiver.onZeehoCarPlayMissing = { [weak self] in self?.showCarPlayMissingOnce() }
         AutoStartCoordinator.shared.attach(
             onStart: { [weak self] reason in self?.handleAutoStart(reason: reason) },
@@ -6015,47 +6019,63 @@ extension ReceiverViewController {
         while let next = host.presentedViewController { host = next }
         host.present(progress, animated: true)
 
-        // 关键：临时文件只在回调线程内有效，必须在这里立刻搬走，不能切主线程后再搬。
-        let task = URLSession.shared.downloadTask(with: release.ipa) { [weak self] temporary, _, error in
+        // 断点续传：先写 .part，失败重试时带 Range 从已下载处继续。
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Updates", isDirectory: true)
+        let destination = directory.appendingPathComponent("CarWithin-\(release.version).ipa")
+        let partial = directory.appendingPathComponent("CarWithin-\(release.version).ipa.part")
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var request = URLRequest(url: release.ipa, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        if let existing = try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int,
+           existing > 0 {
+            request.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
+        }
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
-            let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Updates", isDirectory: true)
-            let destination = directory.appendingPathComponent("CarWithin-\(release.version).ipa")
-            var saved: URL?
             var failureMessage: String?
             if let error {
                 failureMessage = error.localizedDescription
-            } else if let temporary {
+            } else if let data {
+                let http = response as? HTTPURLResponse
+                let isPartial = http?.statusCode == 206
                 do {
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try? FileManager.default.removeItem(at: destination)
-                    try FileManager.default.moveItem(at: temporary, to: destination)
-                    saved = destination
+                    if !isPartial { try? FileManager.default.removeItem(at: partial) }
+                    let handle = try FileHandle(forWritingTo: partial)
+                    defer { try? handle.close() }
+                    if #available(iOS 13.4, *) { try handle.seekToEnd() } else { handle.seekToEndOfFile() }
+                    handle.write(data)
+                    if !isPartial || (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int) ?? 0 >= (Int(http?.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last ?? "0") ?? 0) {
+                        try? FileManager.default.removeItem(at: destination)
+                        try FileManager.default.moveItem(at: partial, to: destination)
+                    }
                 } catch {
                     failureMessage = error.localizedDescription
                 }
             } else {
-                failureMessage = CWL("下载完成，但系统临时文件已不存在")
+                failureMessage = CWL("下载完成，但没有数据")
             }
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 progress.dismiss(animated: true) {
-                    if let saved {
-                        if self.ipaDownloadIntact(saved, release: release) {
-                            self.presentDownloadedUpdate(saved, release: release)
+                    if FileManager.default.fileExists(atPath: destination.path) {
+                        if self.ipaDownloadIntact(destination, release: release) {
+                            self.presentDownloadedUpdate(destination, release: release)
                         } else if attempt < 3 {
                             self.downloadUpdate(release, attempt: attempt + 1)
                         } else {
+                            try? FileManager.default.removeItem(at: partial)
                             self.alert(CWL("更新下载失败"), CWL("文件校验不通过，请重试。"))
                         }
                         return
                     }
-                    // 失败自动重试，最多 3 次。
+                    // 失败自动重试（带 Range 续传），最多 3 次。
                     if attempt < 3 {
                         self.downloadUpdate(release, attempt: attempt + 1)
                         return
                     }
+                    try? FileManager.default.removeItem(at: partial)
                     self.alert(CWL("更新下载失败"), failureMessage ?? CWL("未知错误"))
                 }
             }
@@ -11220,6 +11240,7 @@ extension ReceiverViewController {
         diagnosticRunStartAt = Date()
         diagnosticCarPlayFirstAt = nil
         diagnosticStreamingAt = nil
+        diagnosticBlackFrames = 0
         diagnosticFirstFrameSentAt = nil
         diagnosticCodecErrorSeen = false
         diagnosticCodecErrorCount = 0
@@ -12168,7 +12189,11 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runSessionNegotiation() {
         beginStep("21")
-        completeStep("21", .info, detail: CWL("记录（无回执）")) { me in me.runFirstFrame() }
+        if owner?.diagnosticCarPlayFirstAt != nil || owner?.diagnosticStreamingAt != nil {
+            completeStep("21", .ok, detail: CWL("已协商")) { me in me.runFirstFrame() }
+        } else {
+            completeStep("21", .info, detail: CWL("记录（无回执）")) { me in me.runFirstFrame() }
+        }
     }
 
     private func runFirstFrame() {
@@ -12228,7 +12253,14 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func runKeyframeACK() {
         beginStep("26")
-        completeStep("26", .info, detail: CWL("记录（无回执）")) { me in me.runRestore() }
+        let black = owner?.diagnosticBlackFrames ?? 0
+        if owner?.diagnosticHasVideo == true, black == 0 {
+            completeStep("26", .ok, detail: CWL("无黑帧，画面稳定")) { me in me.runRestore() }
+        } else if owner?.diagnosticHasVideo == true {
+            completeStep("26", .warn, detail: CWL("黑帧 ×{1}", [String(black)])) { me in me.runRestore() }
+        } else {
+            completeStep("26", .warn, detail: CWL("无画面")) { me in me.runRestore() }
+        }
     }
 
     private func runRestore() {

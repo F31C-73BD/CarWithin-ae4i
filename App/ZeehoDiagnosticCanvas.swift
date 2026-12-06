@@ -132,22 +132,12 @@ final class ZeehoDiagnosticCanvas {
                      color: CGColor(red: 0.4, green: 0.82, blue: 1, alpha: 1), alignRight: true)
         }
 
-        // 左右两列
-        let columnGap = width * 0.035
-        let columnWidth = (width - margin * 2 - columnGap) / 2
+        // 单列滚动：所有阶段合成一列，按当前步骤自动翻页。
+        let columnWidth = width - margin * 2
         let top = height - margin - titleSize - subSize * 1.8 - phaseSize * 1.7
         let bottom = margin + footSize * 3.2
-        let leftX = margin
-        let rightX = margin + columnWidth + columnGap
-        drawColumn(page.left, currentID: page.currentStepID, x: leftX, width: columnWidth,
+        drawColumn(page.left + page.right, currentID: page.currentStepID, x: margin, width: columnWidth,
                    top: top, bottom: bottom, context: context, lineSize: lineSize, phaseSize: phaseSize)
-        drawColumn(page.right, currentID: page.currentStepID, x: rightX, width: columnWidth,
-                   top: top, bottom: bottom, context: context, lineSize: lineSize, phaseSize: phaseSize)
-
-        // 分隔线
-        context.setFillColor(CGColor(red: 0.16, green: 0.19, blue: 0.26, alpha: 1))
-        context.fill(CGRect(x: leftX + columnWidth + columnGap / 2 - 0.5,
-                            y: bottom, width: 1, height: top - bottom))
 
         // 底部进度条
         let barY = margin + footSize * 1.6

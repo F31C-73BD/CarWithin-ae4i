@@ -11929,21 +11929,9 @@ final class OneClickDiagnosisViewController: UIViewController {
     }
 
     private func runRestore() {
-        pageActive = false
+        pageActive = true
         beginStep("27")
-        owner?.diagnosticUpdatePage(nil)
-        poll(until: Date().addingTimeInterval(10),
-             { $0.owner?.diagnosticInstrumentShowsPage == false },
-             then: { me in
-                 me.completeStep("27", .ok, detail: CWL("已回切")) { me in me.runRestoreVerify() }
-             },
-             onTimeout: { me in
-                 if me.owner?.diagnosticInstrumentShowsPage == true {
-                     me.failStep("27", CWL("10 秒未回切"), reason: CWL("切回 CarPlay 失败：退出重进。"), upload: true)
-                 } else {
-                     me.completeStep("27", .ok, detail: CWL("按已回切记录")) { me in me.runRestoreVerify() }
-                 }
-             })
+        completeStep("27", .ok, detail: CWL("黑底保持")) { me in me.runRestoreVerify() }
     }
 
     private func runRestoreVerify() {
@@ -12005,6 +11993,8 @@ final class OneClickDiagnosisViewController: UIViewController {
                 owner.onDiagnosticComboFinished = nil
                 owner.onDiagnosticComboFailed = nil
                 owner.onDiagnosticComboProgress = nil
+                self.pageActive = true
+                self.pushPage()
                 if let recommendation {
                     self.completeStep("combos", .ok, detail: CWL("推荐 ") + recommendation.combo.title) {
                         $0.runUploadSummary()
@@ -12021,6 +12011,8 @@ final class OneClickDiagnosisViewController: UIViewController {
                 owner.onDiagnosticComboFinished = nil
                 owner.onDiagnosticComboFailed = nil
                 owner.onDiagnosticComboProgress = nil
+                self.pageActive = true
+                self.pushPage()
                 self.completeStep("combos", .warn, detail: message) { $0.runUploadSummary() }
             }
             owner.diagnosticStartComboSweep()

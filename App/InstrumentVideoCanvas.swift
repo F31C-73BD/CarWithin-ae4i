@@ -156,6 +156,10 @@ final class TestPatternCanvas {
         let sizeLabel = sizeText ?? "\(Int(width))×\(Int(height))"
         context.setFillColor(CGColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
+        if let label, let progress = Self.comboProgress(label) {
+            drawComboBoard(in: context, size: size, fps: fps, label: label, progress: progress)
+            return
+        }
         let bars: [CGColor] = [
             CGColor(red: 1, green: 1, blue: 1, alpha: 1),
             CGColor(red: 1, green: 1, blue: 0, alpha: 1),
@@ -212,5 +216,57 @@ final class TestPatternCanvas {
         let bounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
         context.textPosition = CGPoint(x: centerX - bounds.width / 2, y: y)
         CTLineDraw(line, context)
+    }
+
+    private static func comboProgress(_ label: String) -> (round: Int, rounds: Int, group: Int, groups: Int)? {
+        let pattern = "第\\s*(\\d+)\\s*/\\s*(\\d+)\\s*轮.*?第\\s*(\\d+)\\s*/\\s*(\\d+)\\s*组"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(label.startIndex..., in: label)
+        guard let match = regex.firstMatch(in: label, range: range), match.numberOfRanges == 5 else { return nil }
+        let ns = label as NSString
+        func value(_ index: Int) -> Int { Int(ns.substring(with: match.range(at: index))) ?? 0 }
+        return (value(1), value(2), value(3), value(4))
+    }
+
+    private func drawComboBoard(in context: CGContext, size: CGSize, fps: Int, label: String,
+                                progress: (round: Int, rounds: Int, group: Int, groups: Int)) {
+        let width = size.width, height = size.height
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let grey = CGColor(red: 0.7, green: 0.75, blue: 0.82, alpha: 1)
+        let green = CGColor(red: 0.2, green: 0.78, blue: 0.48, alpha: 1)
+        let yellow = CGColor(red: 1, green: 0.78, blue: 0.2, alpha: 1)
+        let dim = CGColor(red: 0.18, green: 0.21, blue: 0.28, alpha: 1)
+        let titleSize = max(14, width / 26)
+        drawText("CarWithin 组合检测", in: context, centerX: width / 2, y: height * 0.84,
+                 size: titleSize, bold: true, color: white)
+        let combo = label.components(separatedBy: "·").last?.trimmingCharacters(in: .whitespaces) ?? label
+        drawText(combo, in: context, centerX: width / 2, y: height * 0.76,
+                 size: titleSize * 0.72, bold: true, color: yellow)
+
+        let cols = max(1, progress.groups)
+        let rows = max(1, progress.rounds)
+        let gridW = width * 0.78
+        let gridH = height * 0.46
+        let x0 = (width - gridW) / 2
+        let y0 = height * 0.18
+        let cellW = gridW / CGFloat(cols)
+        let cellH = gridH / CGFloat(rows)
+        let current = (progress.round - 1) * cols + (progress.group - 1)
+        for row in 0..<rows {
+            for col in 0..<cols {
+                let index = row * cols + col
+                let rect = CGRect(x: x0 + CGFloat(col) * cellW + 4,
+                                  y: y0 + CGFloat(rows - 1 - row) * cellH + 4,
+                                  width: cellW - 8, height: cellH - 8)
+                context.setFillColor(index < current ? green : (index == current ? yellow : dim))
+                context.fill(rect)
+                drawText("G\(col + 1) R\(row + 1)", in: context, centerX: rect.midX, y: rect.midY - cellH * 0.12,
+                         size: max(9, cellH * 0.24), bold: true,
+                         color: CGColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1))
+            }
+        }
+        drawText("第 \(progress.group)/\(progress.groups) 组 · 第 \(progress.round)/\(progress.rounds) 轮 · 目标 \(fps) FPS",
+                 in: context, centerX: width / 2, y: height * 0.08,
+                 size: titleSize * 0.62, bold: true, color: grey)
     }
 }

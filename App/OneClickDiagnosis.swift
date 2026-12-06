@@ -1042,13 +1042,39 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         runRapidCycle()
     }
 
+    // MARK: - 5 分钟稳定性
+
+    private var stabilitySamples: [Double] = []
+
+    private func runStability() {
+        beginStep("stability")
+        stabilitySamples = []
+        stabilityTick()
+    }
+
+    private func stabilityTick() {
+        guard runPhase == .running else { return }
+        guard stabilitySamples.count < 60 else {
+            let avg = stabilitySamples.isEmpty ? 0 : stabilitySamples.reduce(0, +) / Double(stabilitySamples.count)
+            let min = stabilitySamples.min() ?? 0
+            let max = stabilitySamples.max() ?? 0
+            let detail = String(format: "平均 %.0f FPS（%.0f–%.0f）", avg, min, max)
+            completeStep("stability", avg >= 15 ? .ok : .warn, detail: detail) { me in
+                me.runUploadSummary()
+            }
+            return
+        }
+        if let fps = owner?.diagnosticFPS, fps > 0 { stabilitySamples.append(fps) }
+        schedule(5.0) { me in me.stabilityTick() }
+    }
+
     private func runRapidCycle() {
         guard rapidCyclesLeft > 0 else {
             let detail = rapidFailures == 0
                 ? CWL("3/3 首帧正常")
                 : CWL("{1}/3 首帧失败", [String(rapidFailures)])
             completeStep("rapid", rapidFailures == 0 ? .ok : .warn, detail: detail) { me in
-                me.runUploadSummary()
+                me.runStability()
             }
             return
         }

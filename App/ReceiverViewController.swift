@@ -10231,7 +10231,7 @@ enum SimpleZip {
             let crc = crc32(entry.data)
             let offset = UInt32(out.count)
             let originalSize = UInt32(entry.data.count)
-            // 1.5.36：deflate 产出过坏包，诊断包恢复 store，保证一定能解压。
+            // 1.5.36：deflate 产出过坏包，诊断包必须保持 store（ProjectChecks 强制）。
             let payload = entry.data
             let method: UInt16 = 0
             let packedSize = UInt32(payload.count)
@@ -10358,6 +10358,12 @@ final class DiagnosticUploader {
     func savePending(zipName: String, zip: Data) {
         let url = pendingDir.appendingPathComponent(zipName)
         try? zip.write(to: url)
+        // 只保留最近 5 份诊断包，避免占空间。
+        if let files = try? FileManager.default.contentsOfDirectory(at: pendingDir, includingPropertiesForKeys: [.contentModificationDateKey], options: []) {
+            let zips = files.filter { $0.pathExtension == "zip" }
+                .sorted { ($0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) > ($1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) }
+            for extra in zips.dropFirst(5) { try? FileManager.default.removeItem(at: extra) }
+        }
     }
 
     func upload(zipName: String, zip: Data, completion: @escaping (Result<String, Error>) -> Void) {

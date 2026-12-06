@@ -171,6 +171,31 @@ final class TestPatternCanvas {
         let scanX = CGFloat(uptime.truncatingRemainder(dividingBy: 3.0) / 3.0) * width
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95))
         context.fill(CGRect(x: scanX - 3, y: 0, width: 6, height: barHeight))
+        // 画面完整性测试卡：网格 + 编号，肉眼核对花屏/丢边/黑块。
+        let cols = 8, rows = 4
+        context.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.28))
+        context.setLineWidth(1)
+        for c in 1..<cols {
+            let x = CGFloat(c) * width / CGFloat(cols)
+            context.move(to: CGPoint(x: x, y: 0))
+            context.addLine(to: CGPoint(x: x, y: height))
+            context.strokePath()
+        }
+        for r in 1..<rows {
+            let y = CGFloat(r) * height / CGFloat(rows)
+            context.move(to: CGPoint(x: 0, y: y))
+            context.addLine(to: CGPoint(x: width, y: y))
+            context.strokePath()
+        }
+        for r in 0..<rows {
+            for c in 0..<cols {
+                drawText("\(r * cols + c + 1)", in: context,
+                         centerX: (CGFloat(c) + 0.5) * width / CGFloat(cols),
+                         y: (CGFloat(r) + 0.5) * height / CGFloat(rows) + height * 0.01,
+                         size: max(9, width / 60), bold: false,
+                         color: CGColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 0.5))
+            }
+        }
         let titleSize = max(14, width / 24)
         let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
         let grey = CGColor(red: 0.85, green: 0.85, blue: 0.85, alpha: 1)

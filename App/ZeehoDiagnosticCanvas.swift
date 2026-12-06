@@ -31,7 +31,19 @@ struct ZeehoDiagnosticPhaseView: Equatable {
     var steps: [ZeehoDiagnosticStepView]
 }
 
-/// 车机黑底诊断页：左右两列、阶段标题、√/●/○、底部进度条。
+struct ZeehoComboCell: Equatable {
+    var title = ""
+    var size = "-"
+    var result = "待测"
+    var level: ZeehoDiagnosticLine.Level = .pending
+}
+
+struct ZeehoComboBoard: Equatable {
+    var cells: [ZeehoComboCell] = []
+    var currentIndex: Int = -1
+}
+
+/// 车机黑底诊断页：单列滚动；组合检测时显示 3×3 进度板。
 struct ZeehoDiagnosticPage: Equatable {
     var title = ""
     var subtitle = ""
@@ -41,6 +53,7 @@ struct ZeehoDiagnosticPage: Equatable {
     var currentHint = ""
     var progressText = ""
     var progress: Double = 0
+    var comboBoard: ZeehoComboBoard?
     var footer = ""
 }
 
@@ -132,12 +145,16 @@ final class ZeehoDiagnosticCanvas {
                      color: CGColor(red: 0.4, green: 0.82, blue: 1, alpha: 1), alignRight: true)
         }
 
-        // 单列滚动：所有阶段合成一列，按当前步骤自动翻页。
-        let columnWidth = width - margin * 2
         let top = height - margin - titleSize - subSize * 1.8 - phaseSize * 1.7
         let bottom = margin + footSize * 3.2
-        drawColumn(page.left + page.right, currentID: page.currentStepID, x: margin, width: columnWidth,
-                   top: top, bottom: bottom, context: context, lineSize: lineSize, phaseSize: phaseSize)
+        if let board = page.comboBoard {
+            drawComboBoard(board, x: margin, width: width - margin * 2,
+                           top: top, bottom: bottom, lineSize: lineSize, context: context)
+        } else {
+            // 单列滚动：所有阶段合成一列，按当前步骤自动翻页。
+            drawColumn(page.left + page.right, currentID: page.currentStepID, x: margin, width: width - margin * 2,
+                       top: top, bottom: bottom, context: context, lineSize: lineSize, phaseSize: phaseSize)
+        }
 
         // 底部进度条
         let barY = margin + footSize * 1.6
@@ -153,6 +170,50 @@ final class ZeehoDiagnosticCanvas {
             drawText(hint, in: context, x: margin, y: margin, maxWidth: width - margin * 2,
                      size: footSize, bold: false,
                      color: CGColor(red: 0.55, green: 0.62, blue: 0.72, alpha: 1))
+        }
+    }
+
+    private func drawComboBoard(_ board: ZeehoComboBoard, x: CGFloat, width: CGFloat,
+                                top: CGFloat, bottom: CGFloat, lineSize: CGFloat, context: CGContext) {
+        let cols = 3, rows = 3
+        let gap = lineSize * 0.45
+        let cellW = (width - gap * 2) / 3
+        let cellH = (top - bottom - gap * 2) / 3
+        for index in 0..<(cols * rows) {
+            let row = index / cols
+            let col = index % cols
+            let rect = CGRect(x: x + CGFloat(col) * (cellW + gap),
+                              y: bottom + CGFloat(rows - 1 - row) * (cellH + gap),
+                              width: cellW, height: cellH)
+            let cell = board.cells.indices.contains(index) ? board.cells[index] : ZeehoComboCell()
+            let isCurrent = index == board.currentIndex
+            let color: CGColor
+            switch cell.level {
+            case .ok: color = CGColor(red: 0.3, green: 0.82, blue: 0.52, alpha: 1)
+            case .fail: color = CGColor(red: 1, green: 0.38, blue: 0.34, alpha: 1)
+            case .running: color = CGColor(red: 0.42, green: 0.72, blue: 1, alpha: 1)
+            case .warn: color = CGColor(red: 1, green: 0.65, blue: 0.2, alpha: 1)
+            default: color = CGColor(red: 0.45, green: 0.5, blue: 0.58, alpha: 1)
+            }
+            context.setFillColor(CGColor(red: 0.06, green: 0.08, blue: 0.12, alpha: 1))
+            let path = CGPath(roundedRect: rect, cornerWidth: 8, cornerHeight: 8, transform: nil)
+            context.addPath(path); context.fillPath()
+            if isCurrent {
+                context.setStrokeColor(color)
+                context.setLineWidth(2)
+                context.addPath(path); context.strokePath()
+            }
+            drawText(cell.title, in: context, x: rect.minX + 10,
+                     y: rect.maxY - lineSize * 1.15, maxWidth: cellW - 20,
+                     size: lineSize * 0.68, bold: true,
+                     color: isCurrent ? color : CGColor(red: 0.85, green: 0.88, blue: 0.93, alpha: 1))
+            drawText(cell.size, in: context, x: rect.minX + 10,
+                     y: rect.midY, maxWidth: cellW - 20,
+                     size: lineSize * 0.62, bold: false,
+                     color: CGColor(red: 0.6, green: 0.66, blue: 0.74, alpha: 1))
+            drawText(cell.result, in: context, x: rect.minX + 10,
+                     y: rect.minY + lineSize * 0.65, maxWidth: cellW - 20,
+                     size: lineSize * 0.68, bold: true, color: color)
         }
     }
 

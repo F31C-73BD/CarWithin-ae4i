@@ -11035,6 +11035,9 @@ extension ReceiverViewController {
     var diagnosticInstrumentShowsPage: Bool? { diagnosticInstrumentShowingPage }
     /// 只有「极核全系自适应」才把协议组合检测并进诊断。
     var diagnosticComboAvailable: Bool { outputMode == .zeehoAdaptive }
+    var diagnosticComboResults: [ZeehoComboTestResult] { zeehoTestResults }
+    var diagnosticComboGroupIndex: Int? { zeehoTestGroupIndex }
+    var diagnosticComboRoundIndex: Int { zeehoTestRound }
     var diagnosticRunning: Bool { running }
     var diagnosticMeterNameNow: String? { meterName }
     var diagnosticMeterSizeTextNow: String? { meterSizeText }
@@ -11169,6 +11172,7 @@ final class OneClickDiagnosisViewController: UIViewController {
     private var lastReport: String?
     private var pageActive = false
     private var lastFocusStepID: String?
+    private var comboBoardVisible = false
 
     init(owner: ReceiverViewController) {
         self.owner = owner
@@ -11373,6 +11377,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         generation = UUID()
         pageActive = false
         lastFocusStepID = nil
+        comboBoardVisible = false
         owner?.diagnosticCancelComboSweep()
         if didStartCasting {
             didStartCasting = false
@@ -11414,6 +11419,7 @@ final class OneClickDiagnosisViewController: UIViewController {
         startedAt = Date()
         pageActive = false
         lastFocusStepID = nil
+        comboBoardVisible = false
         uploadPending = false
         environmentFailed = false
         lastReport = nil
@@ -11624,7 +11630,39 @@ final class OneClickDiagnosisViewController: UIViewController {
             currentStepID: current?.def.id,
             currentHint: hintLabel.text ?? "",
             progressText: "\(done)/\(steps.count)",
-            progress: Double(done) / Double(max(1, steps.count))))
+            progress: Double(done) / Double(max(1, steps.count)),
+            comboBoard: comboBoardVisible ? makeComboBoard() : nil))
+    }
+
+    private func makeComboBoard() -> ZeehoComboBoard {
+        let results = owner?.diagnosticComboResults ?? []
+        let group = owner?.diagnosticComboGroupIndex
+        let round = owner?.diagnosticComboRoundIndex ?? 0
+        var cells: [ZeehoComboCell] = []
+        var currentIndex = -1
+        for r in 0..<3 {
+            for g in 0..<3 {
+                let isCurrent = group == g && round == r
+                if isCurrent { currentIndex = cells.count }
+                let title = results.indices.contains(g) ? results[g].combo.title : "组 \(g + 1)"
+                if results.indices.contains(g), results[g].attempts.indices.contains(r) {
+                    let attempt = results[g].attempts[r]
+                    let ok = attempt.isSuccess
+                    let fps = attempt.fps ?? 0
+                    cells.append(ZeehoComboCell(
+                        title: title,
+                        size: attempt.sizeText ?? "-",
+                        result: ok ? String(format: "✓ %.1f FPS", fps) : "✗ 失败",
+                        level: ok ? .ok : .fail))
+                } else {
+                    cells.append(ZeehoComboCell(
+                        title: title, size: "-",
+                        result: isCurrent ? "进行中" : "待测",
+                        level: isCurrent ? .running : .pending))
+                }
+            }
+        }
+        return ZeehoComboBoard(cells: cells, currentIndex: currentIndex)
     }
 
     // MARK: - 计时
@@ -11851,26 +11889,25 @@ final class OneClickDiagnosisViewController: UIViewController {
         pageActive = false
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticStopCasting()
-        schedule(0.5) { me in
-            guard let owner = me.owner else { return }
-            owner.diagnosticStartTestPattern()
-            let began = Date()
-            me.poll(until: began.addingTimeInterval(15),
-                     { $0.owner?.diagnosticFirstFrameSentAt != nil },
-                     then: { me in
-                         me.schedule(8.0) { me in
-                             let fps = me.owner?.diagnosticFPS ?? 0
-                             let detail = String(format: "测试图 %.1f FPS", fps)
-                             me.completeStep("17", fps >= 15 ? .ok : .warn, detail: detail) {
-                                 me in me.runTestPatternSend()
-                             }
-                         }
-                     },
-                     onTimeout: { me in
-                         me.failStep("17", CWL("测试图无首帧"),
-                                     reason: CWL("测试图投屏失败：重启仪表/App 再试。"), upload: true)
-                     })
-        }
+        guard let owner else { return }
+        // 同一个 runloop 内立刻起测试图，避免自动启动抢跑成正常 CarPlay。
+        owner.diagnosticStartTestPattern()
+        let began = Date()
+        poll(until: began.addingTimeInterval(15),
+             { $0.owner?.diagnosticFirstFrameSentAt != nil },
+             then: { me in
+                 me.schedule(8.0) { me in
+                     let fps = me.owner?.diagnosticFPS ?? 0
+                     let detail = String(format: "测试图 %.1f FPS", fps)
+                     me.completeStep("17", fps >= 15 ? .ok : .warn, detail: detail) {
+                         me in me.runTestPatternSend()
+                     }
+                 }
+             },
+             onTimeout: { me in
+                 me.failStep("17", CWL("测试图无首帧"),
+                             reason: CWL("测试图投屏失败：重启仪表/App 再试。"), upload: true)
+             })
     }
 
     private func runTestPatternSend() {
@@ -12026,16 +12063,18 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func beginComboSweep() {
         guard let owner else { return }
-        pageActive = false
+        comboBoardVisible = true
+        pageActive = true
         didStartCasting = false
-        owner.diagnosticUpdatePage(nil)
         owner.diagnosticStopCasting()
         hintLabel.text = CWL("组合检测准备中…")
+        pushPage()
         schedule(1.5) { me in
             guard let owner = me.owner else { return }
             owner.onDiagnosticComboProgress = { [weak self] text in
                 guard let self, self.runPhase == .running else { return }
                 self.hintLabel.text = text
+                self.pushPage()
             }
             owner.onDiagnosticComboFinished = { [weak self, weak owner] results, recommendation in
                 guard let self, self.runPhase == .running, let owner else { return }

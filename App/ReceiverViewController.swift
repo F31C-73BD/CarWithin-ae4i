@@ -246,6 +246,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var autoReconnectSince: Date?
     /// 测试投屏：下一次启动时用测试画面代替 CarPlay 画面。
     var testPatternMode = false
+    private var diagnosticSuppressAutoStart = false
     /// 当前这次投屏就是「测试投屏」（用来决定要不要保存检测到的尺寸/车型）。
     var testingCasting = false
     // MARK: 测试投屏 · 先识别锁定，再做稳定性轮测
@@ -287,6 +288,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var diagnosticSessionActive = false
     /// 当前诊断页快照：会话重启（组合检测）时用它继续显示同一页。
     var diagnosticPageSnapshot: ZeehoDiagnosticPage?
+    var diagnosticComboPageProvider: (() -> ZeehoDiagnosticPage?)?
     /// 车机当前是否真的显示着诊断页（来自 ZeehoOutput 的首帧回调，主线程）。
     var diagnosticInstrumentShowingPage: Bool?
     var onDiagnosticInstrumentState: ((Bool) -> Void)?
@@ -3672,7 +3674,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.zeehoIntro = false
                 config.zeehoIntroStatic = false
                 config.zeehoDiagnosticMode = true
-                config.zeehoDiagnosticPage = diagnosticPageSnapshot
+                config.zeehoDiagnosticPage = (diagnosticComboRunning ? diagnosticComboPageProvider?() : nil)
+                    ?? diagnosticPageSnapshot
+                    ?? (diagnosticComboRunning ? ZeehoDiagnosticPage(title: CWL("CarWithin 一键诊断"),
+                                                                     subtitle: CWL("组合检测"),
+                                                                     currentHint: CWL("组合检测中…")) : nil)
                 if zeehoTestGroupIndex == nil,
                    outputMode == .zeehoAE8
                     || (zeehoDisplayModel?.contains("AE8") == true)
@@ -4189,6 +4195,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func handleAutoStart(reason: String) {
+        if diagnosticSuppressAutoStart {
+            log(CWL("自动启动（{1}）：诊断切换中，忽略", [reason]))
+            return
+        }
         if autoReconnectWaiting, !running, !waitingForNetwork {
             // 新的蓝牙边沿：重置次数，重新给 3 次机会。
             if autoReconnectAttempt >= 3 {
@@ -11063,11 +11073,13 @@ extension ReceiverViewController {
         zeehoStartMode = .adaptive
     }
 
-    func diagnosticStartCasting() {
+    func diagnosticStartCasting(keepPage: Bool = false) {
         guard !running else { return }
         diagnosticSessionActive = true
-        diagnosticPageSnapshot = nil
-        diagnosticInstrumentShowingPage = nil
+        if !keepPage {
+            diagnosticPageSnapshot = nil
+            diagnosticInstrumentShowingPage = nil
+        }
         diagnosticRunStartAt = Date()
         diagnosticCarPlayFirstAt = nil
         diagnosticStreamingAt = nil
@@ -11078,11 +11090,27 @@ extension ReceiverViewController {
         toggleReceiver()
     }
 
-    /// 诊断第 17 步：起测试图会话，不启 CarPlay，画面不会露原仪表。
+    /// 诊断第 17 步：先 stop（stop 会清 testPatternMode），再置测试图模式并启动；
+    /// 整个窗口禁止自动启动，避免抢成正常 CarPlay。
     func diagnosticStartTestPattern() {
+        diagnosticSuppressAutoStart = true
+        defer { diagnosticSuppressAutoStart = false }
+        if running { stop() }
         testPatternMode = true
         diagnosticStartCasting()
         testPatternMode = false
+    }
+
+    /// 诊断中途重启会话：重启窗口内禁止自动启动，页面可选保留。
+    func diagnosticRestartCasting(keepPage: Bool) {
+        diagnosticSuppressAutoStart = true
+        defer { diagnosticSuppressAutoStart = false }
+        if running { stop() }
+        diagnosticStartCasting(keepPage: keepPage)
+    }
+
+    func diagnosticHoldAutoStart(_ hold: Bool) {
+        diagnosticSuppressAutoStart = hold
     }
 
     func diagnosticStopCasting() {
@@ -11378,6 +11406,8 @@ final class OneClickDiagnosisViewController: UIViewController {
         pageActive = false
         lastFocusStepID = nil
         comboBoardVisible = false
+        owner?.diagnosticComboPageProvider = nil
+        owner?.diagnosticHoldAutoStart(false)
         owner?.diagnosticCancelComboSweep()
         if didStartCasting {
             didStartCasting = false
@@ -11420,6 +11450,8 @@ final class OneClickDiagnosisViewController: UIViewController {
         pageActive = false
         lastFocusStepID = nil
         comboBoardVisible = false
+        owner?.diagnosticComboPageProvider = nil
+        owner?.diagnosticHoldAutoStart(false)
         uploadPending = false
         environmentFailed = false
         lastReport = nil
@@ -11591,6 +11623,10 @@ final class OneClickDiagnosisViewController: UIViewController {
 
     private func pushPage() {
         guard runPhase == .running, pageActive, let owner else { return }
+        owner.diagnosticUpdatePage(buildPage())
+    }
+
+    private func buildPage() -> ZeehoDiagnosticPage {
         let leftDefs = steps.filter { $0.def.phase == "一、前置阶段" || $0.def.phase == "二、网络与 PXC 链路" }
         let rightDefs = steps.filter { $0.def.phase == "三、编码与测试图" || $0.def.phase == "四、CarPlay" || $0.def.phase == "五、恢复与汇总" }
         let current = steps.first(where: { $0.state == .running })
@@ -11622,16 +11658,16 @@ final class OneClickDiagnosisViewController: UIViewController {
         let done = steps.filter {
             $0.state == .ok || $0.state == .warn || $0.state == .fail || $0.state == .info || $0.state == .skipped
         }.count
-        owner.diagnosticUpdatePage(ZeehoDiagnosticPage(
+        return ZeehoDiagnosticPage(
             title: CWL("CarWithin 一键诊断"),
-            subtitle: CWL("{1} · v{2}", [owner.diagnosticModelName, version]),
+            subtitle: CWL("{1} · v{2}", [owner?.diagnosticModelName ?? "-", version]),
             left: phases(leftDefs),
             right: phases(rightDefs),
             currentStepID: current?.def.id,
             currentHint: hintLabel.text ?? "",
             progressText: "\(done)/\(steps.count)",
             progress: Double(done) / Double(max(1, steps.count)),
-            comboBoard: comboBoardVisible ? makeComboBoard() : nil))
+            comboBoard: comboBoardVisible ? makeComboBoard() : nil)
     }
 
     private func makeComboBoard() -> ZeehoComboBoard {
@@ -11888,9 +11924,8 @@ final class OneClickDiagnosisViewController: UIViewController {
         beginStep("17")
         pageActive = false
         owner?.diagnosticUpdatePage(nil)
-        owner?.diagnosticStopCasting()
         guard let owner else { return }
-        // 同一个 runloop 内立刻起测试图，避免自动启动抢跑成正常 CarPlay。
+        // 测试图方法内部先置模式再 stop/start，自动启动抢跑也只会起测试图。
         owner.diagnosticStartTestPattern()
         let began = Date()
         poll(until: began.addingTimeInterval(15),
@@ -11913,9 +11948,9 @@ final class OneClickDiagnosisViewController: UIViewController {
     private func runTestPatternSend() {
         beginStep("18")
         let sent = owner?.diagnosticFirstFrameSentAt != nil
-        owner?.diagnosticStopCasting()
         pageActive = true
-        owner?.diagnosticStartCasting()
+        pushPage()
+        owner?.diagnosticRestartCasting(keepPage: true)
         pushPage()
         schedule(1.0) { me in
             me.completeStep("18", sent ? .ok : .warn,
@@ -12066,6 +12101,8 @@ final class OneClickDiagnosisViewController: UIViewController {
         comboBoardVisible = true
         pageActive = true
         didStartCasting = false
+        owner.diagnosticComboPageProvider = { [weak self] in self?.buildPage() }
+        owner.diagnosticHoldAutoStart(true)
         owner.diagnosticStopCasting()
         hintLabel.text = CWL("组合检测准备中…")
         pushPage()
@@ -12104,6 +12141,7 @@ final class OneClickDiagnosisViewController: UIViewController {
                 self.completeStep("combos", .warn, detail: message) { $0.runUploadSummary() }
             }
             owner.diagnosticStartComboSweep()
+            owner.diagnosticHoldAutoStart(false)
         }
     }
 
@@ -12145,6 +12183,8 @@ final class OneClickDiagnosisViewController: UIViewController {
         guard runPhase == .running else { return }
         runPhase = .finished
         pageActive = false
+        owner?.diagnosticComboPageProvider = nil
+        owner?.diagnosticHoldAutoStart(false)
         owner?.diagnosticCancelComboSweep()
         autoScrollLabel.text = CWL("可上下滑动")
         autoScrollLabel.isHidden = false

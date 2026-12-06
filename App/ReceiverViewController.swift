@@ -7323,6 +7323,7 @@ extension ReceiverViewController {
         if actualFPS >= 57 { return .fps60 }
         if actualFPS >= 49 { return .fps50 }
         if actualFPS >= 44 { return .fps45 }
+        if actualFPS >= 38 { return .fps40 }
         if actualFPS >= 30 { return .fps30 }
         return .fps25
     }

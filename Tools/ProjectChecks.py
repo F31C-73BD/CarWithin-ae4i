@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """1.5.33 起的固定回归检查：版本、尺寸、按键安全、诊断包能力。"""
+import json
 import plistlib
 import re
 import pathlib
@@ -37,6 +38,16 @@ check("StructuredEventLog.shared.record(\"pxc.rx\"" in connection,
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")
 check("let useDeflate" not in zip_code, "诊断包禁止启用 deflate")
+
+# 1.5.68：本地化文件必须是合法 JSON；40 FPS 档不能丢。
+try:
+    json.loads((root / "App/Localization/Localizable.xcstrings").read_text(encoding="utf-8"))
+    catalog_ok = True
+except Exception:
+    catalog_ok = False
+check(catalog_ok, "Localizable.xcstrings 不是合法 JSON")
+profile = (root / "App/TailingDisplayProfile.swift").read_text(encoding="utf-8")
+check("case fps40 = 40" in profile, "40 FPS 档缺失")
 
 if failures:
     print("项目检查失败：")

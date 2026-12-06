@@ -4,6 +4,8 @@ import CoreGraphics
 enum ZeehoFrameRate: Int, CaseIterable, Sendable {
     case fps25 = 25
     case fps30 = 30
+    /// 1.5.68：40 档（部分仪表在 30/45 之间更稳）。
+    case fps40 = 40
     /// 贴着仪表拉帧上限跑的两档：波动比「目标 60、实际 40–55」更均匀。
     case fps45 = 45
     case fps50 = 50

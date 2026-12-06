@@ -531,7 +531,16 @@ final class NativeReceiver {
                     while true {
                         let plaintext = try state.cipher?.receive(input) ?? input
                         guard let request = try state.parser.append(plaintext, maximumRequests: 1).first else { break }
-                        self.log(CWL("{1} {2} [{3} 字节]", [String(describing: request.method), String(describing: request.target.prefix(100)), String(describing: request.body.count)]))
+                        let isFeedback = request.method == "POST" && request.target.hasPrefix("/feedback")
+                        if isFeedback {
+                            // 1.5.68：/feedback 每秒一次，合并日志，每 30 次提示一条。
+                            self.feedbackTicks &+= 1
+                            if self.feedbackTicks % 30 == 0 {
+                                self.log(CWL("反馈心跳已合并 ×{1}", [String(self.feedbackTicks)]))
+                            }
+                        } else {
+                            self.log(CWL("{1} {2} [{3} 字节]", [String(describing: request.method), String(describing: request.target.prefix(100)), String(describing: request.body.count)]))
+                        }
                         let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
                         let encoded = response.encoded(for: request)
                         let wire = try state.cipher?.encrypt(encoded) ?? encoded
@@ -707,7 +716,9 @@ final class NativeReceiver {
         firstFrameLock.lock()
         loggedFirstCarPlayFrame = false
         firstFrameLock.unlock()
+        feedbackTicks = 0
     }
+    private var feedbackTicks: UInt32 = 0
 
     /// 通用诊断：CarPlay 视频链路到底有没有出首帧。只记一次，不改流程。
     private func noteFirstCarPlayFrame(bytes: Int, codec: VideoCodec, keyframe: Bool) {

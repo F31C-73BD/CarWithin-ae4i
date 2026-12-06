@@ -6039,68 +6039,115 @@ extension ReceiverViewController {
         while let next = host.presentedViewController { host = next }
         host.present(progress, animated: true)
 
-        // 断点续传：先写 .part，失败重试时带 Range 从已下载处继续。
+        // 1.5.67：4 连接分段并行下载（服务器支持 Range），拼装后校验 SHA256。
         let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Updates", isDirectory: true)
         let destination = directory.appendingPathComponent("CarWithin-\(release.version).ipa")
         let partial = directory.appendingPathComponent("CarWithin-\(release.version).ipa.part")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var request = URLRequest(url: release.ipa, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
-        if let existing = try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int,
-           existing > 0 {
-            request.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
-        }
+        try? FileManager.default.removeItem(at: partial)
+
+        var head = URLRequest(url: release.ipa, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        head.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         let session = URLSession(configuration: .ephemeral)
-        let task = session.dataTask(with: request) { [weak self] data, response, error in
+        session.dataTask(with: head) { [weak self] data, response, error in
             guard let self else { return }
-            var failureMessage: String?
-            if let error {
-                failureMessage = error.localizedDescription
-            } else if let data {
-                let http = response as? HTTPURLResponse
-                let isPartial = http?.statusCode == 206
+            let total = Self.contentRangeTotal(response)
+            guard error == nil, !(data ?? Data()).isEmpty, total > 0 else {
+                DispatchQueue.main.async {
+                    progress.dismiss(animated: true) {
+                        self.downloadRetry(release: release, attempt: attempt, message: CWL("无法获取文件大小"))
+                    }
+                }
+                return
+            }
+            self.downloadSegments(release: release, attempt: attempt, total: total,
+                                  into: partial, destination: destination, progress: progress)
+        }.resume()
+    }
+
+    private static func contentRangeTotal(_ response: URLResponse?) -> Int64 {
+        guard let http = response as? HTTPURLResponse,
+              let range = http.value(forHTTPHeaderField: "Content-Range"),
+              let totalText = range.split(separator: "/").last else { return 0 }
+        return Int64(totalText) ?? 0
+    }
+
+    private func downloadSegments(release: CarWithinRelease, attempt: Int, total: Int64,
+                                  into partial: URL, destination: URL, progress: UIAlertController) {
+        let segments = 4
+        let segSize = (total + Int64(segments - 1)) / Int64(segments)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var failures: [String] = []
+        let partsDir = partial.deletingLastPathComponent()
+        var partURLs: [URL] = []
+        let session = URLSession(configuration: .ephemeral)
+        for index in 0..<segments {
+            let start = Int64(index) * segSize
+            let end = min(start + segSize - 1, total - 1)
+            guard start <= end else { continue }
+            var request = URLRequest(url: release.ipa, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+            request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+            let partURL = partsDir.appendingPathComponent("CarWithin-\(release.version).part.\(index)")
+            partURLs.append(partURL)
+            group.enter()
+            session.dataTask(with: request) { data, response, error in
+                defer { group.leave() }
+                if let error {
+                    lock.lock(); failures.append(error.localizedDescription); lock.unlock()
+                    return
+                }
+                guard let data, let http = response as? HTTPURLResponse, http.statusCode == 206 else {
+                    lock.lock(); failures.append(CWL("分段 {1} 响应异常", [String(index + 1)])); lock.unlock()
+                    return
+                }
+                do { try data.write(to: partURL, options: .atomic) }
+                catch {
+                    lock.lock(); failures.append(error.localizedDescription); lock.unlock()
+                }
+            }.resume()
+        }
+        group.notify(queue: .global(qos: .userInitiated)) { [weak self] in
+            guard let self else { return }
+            var ok = failures.isEmpty
+            if ok {
                 do {
-                    if !isPartial { try? FileManager.default.removeItem(at: partial) }
+                    try? FileManager.default.removeItem(at: partial)
+                    FileManager.default.createFile(atPath: partial.path, contents: nil)
                     let handle = try FileHandle(forWritingTo: partial)
                     defer { try? handle.close() }
-                    if #available(iOS 13.4, *) { try handle.seekToEnd() } else { handle.seekToEndOfFile() }
-                    handle.write(data)
-                    if !isPartial || (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int) ?? 0 >= (Int(http?.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last ?? "0") ?? 0) {
-                        try? FileManager.default.removeItem(at: destination)
-                        try FileManager.default.moveItem(at: partial, to: destination)
+                    for partURL in partURLs {
+                        let data = try Data(contentsOf: partURL)
+                        handle.write(data)
                     }
-                } catch {
-                    failureMessage = error.localizedDescription
-                }
-            } else {
-                failureMessage = CWL("下载完成，但没有数据")
+                } catch { ok = false }
             }
-
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+            for partURL in partURLs { try? FileManager.default.removeItem(at: partURL) }
+            DispatchQueue.main.async {
                 progress.dismiss(animated: true) {
-                    if FileManager.default.fileExists(atPath: destination.path) {
+                    if ok, FileManager.default.fileExists(atPath: partial.path) {
+                        try? FileManager.default.removeItem(at: destination)
+                        try? FileManager.default.moveItem(at: partial, to: destination)
                         if self.ipaDownloadIntact(destination, release: release) {
                             self.presentDownloadedUpdate(destination, release: release)
-                        } else if attempt < 3 {
-                            self.downloadUpdate(release, attempt: attempt + 1)
                         } else {
-                            try? FileManager.default.removeItem(at: partial)
-                            self.alert(CWL("更新下载失败"), CWL("文件校验不通过，请重试。"))
+                            self.downloadRetry(release: release, attempt: attempt, message: CWL("文件校验不通过，请重试。"))
                         }
                         return
                     }
-                    // 失败自动重试（带 Range 续传），最多 3 次。
-                    if attempt < 3 {
-                        self.downloadUpdate(release, attempt: attempt + 1)
-                        return
-                    }
-                    try? FileManager.default.removeItem(at: partial)
-                    self.alert(CWL("更新下载失败"), failureMessage ?? CWL("未知错误"))
+                    self.downloadRetry(release: release, attempt: attempt, message: failures.first ?? CWL("分段下载失败"))
                 }
             }
         }
-        task.resume()
+    }
+
+    private func downloadRetry(release: CarWithinRelease, attempt: Int, message: String) {
+        if attempt < 3 {
+            downloadUpdate(release, attempt: attempt + 1)
+        } else {
+            alert(CWL("更新下载失败"), message)
+        }
     }
 
     /// 下载完整性：有 SHA256 就校验 SHA，没有就校验大小下限（防下载到 HTML/半截文件）。

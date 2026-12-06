@@ -175,6 +175,7 @@ final class ZeehoKeyTranslator: @unchecked Sendable {
 
     private var pendingSystemKey: (key: Int16, at: TimeInterval)?
     private var pendingSwitchFrontAt: TimeInterval?
+    private var pendingBackEcho: TimeInterval?
     private var heldCode: Int?
     private var repeatTimer: DispatchSourceTimer?
     private var repeatCount = 0
@@ -261,6 +262,16 @@ final class ZeehoKeyTranslator: @unchecked Sendable {
         if code == 0x1030 {
             handleStar(type: type)
             return
+        }
+        // 1.5.71：BACK 松开回声抑制 0.55s，防仪表回环把一次返回触发两次。
+        if code == 0x0414 {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let pendingBackEcho, now - pendingBackEcho <= 0.55 {
+                self.pendingBackEcho = nil
+                onLog(CWL("极核 BACK 已抑制回声"))
+                return
+            }
+            pendingBackEcho = now
         }
         let hex = String(format: "0x%04X", code)
         if type == 0 {

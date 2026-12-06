@@ -73,6 +73,8 @@ final class TailingSocket: @unchecked Sendable {
             }
             guard error == 0 else { throw TailingError.system(CWL("连接 TCP{1}", [String(describing: port)]), error) }
         }
+        // 1.5.71：抓包时间线标记，方便直接看哪条通道通了。
+        ProtocolTrace.shared.record(direction: "MARK", port: port, data: Data(("已连接 TCP\(port)").utf8))
     }
 
     func accept(remoteIP: String, onRejected: ((String) -> Void)? = nil) throws -> TailingSocket {
@@ -173,10 +175,14 @@ final class TailingSocket: @unchecked Sendable {
     }
 
     func close() {
+        let closingPort = peerPort
         lock.lock()
         let fd = descriptor
         descriptor = -1
         lock.unlock()
+        if fd >= 0 {
+            ProtocolTrace.shared.record(direction: "MARK", port: closingPort, data: Data(("连接关闭 TCP\(closingPort)").utf8))
+        }
         if fd >= 0 {
             // 主动 RST：仪表侧旧会话走了，否则重连时会出现“10922 能连上没有 0x10”。
             var reset = Darwin.linger(l_onoff: 1, l_linger: 0)
@@ -290,17 +296,19 @@ final class ProtocolTrace: @unchecked Sendable {
     }
 
     func record(direction: String, port: UInt16, data: Data) {
-        guard !data.isEmpty else { return }
+        guard !data.isEmpty else { return }        // 1.5.71：媒体通道放宽到 4KB（媒体配置+身份回显本来就 <1KB），其它通道保持 512B。
+        let mediaPorts: Set<UInt16> = [10711, 10921]
+        let entryLimit = mediaPorts.contains(port) ? 4096 : maxBytesPerEntry
         // 视频帧很大：只记长度，避免把控制消息挤出缓冲。
-        if data.count > 4096 {
+        if data.count > entryLimit {
             let line = "\(formatter.string(from: Date())) \(direction) \(port) \(data.count)B  [视频帧，略]"
             lock.lock(); entries.append(line)
             if entries.count > limit { entries.removeFirst(entries.count - limit) }
             lock.unlock()
             return
         }
-        let head = data.prefix(maxBytesPerEntry).map { String(format: "%02x", $0) }.joined(separator: " ")
-        let suffix = data.count > maxBytesPerEntry ? " …共 \(data.count) 字节" : ""
+        let head = data.prefix(entryLimit).map { String(format: "%02x", $0) }.joined(separator: " ")
+        let suffix = data.count > entryLimit ? " …共 \(data.count) 字节" : ""
         let line = "\(formatter.string(from: Date())) \(direction) \(port) \(data.count)B  \(head)\(suffix)"
         lock.lock()
         entries.append(line)

@@ -206,8 +206,13 @@ final class PxcConnection: @unchecked Sendable {
                 log("\(dashboard) ★ 仪表回连 TCP\(port)（来自 \(targetIP)）")
                 if port == Port.video {
                     condition.lock()
-                    if video == nil && !closed { video = socket; condition.broadcast() }
-                    else { socket.close() }
+                    // 1.5.71：10920 只服务最新连接，新连接顶掉旧连接（参考实现对旧拉帧线程的隔离）。
+                    if !closed {
+                        let previous = video
+                        video = socket
+                        previous?.close()
+                        condition.broadcast()
+                    } else { socket.close() }
                     condition.unlock()
                 }
                 DispatchQueue.global(qos: .userInitiated).async { [self] in serve(socket, port: port) }

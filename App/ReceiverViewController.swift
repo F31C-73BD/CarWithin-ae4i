@@ -3246,7 +3246,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         let isAE8 = zeehoDisplayModel?.contains("AE8") == true || recognizedZeehoModel?.contains("AE8") == true
-        let ae8FallbackEnabled = UserDefaults.standard.object(forKey: "ae8FallbackChannel") as? Bool ?? false
+        // 1.5.71：AE8 备用通道默认开启（10711 失败自动切 EasyConn 直连）；仍可在实验区关掉。
+        let ae8FallbackEnabled = UserDefaults.standard.object(forKey: "ae8FallbackChannel") as? Bool ?? true
         if isAE8, ae8FallbackEnabled, !ae8FallbackActive, !testingCasting, !zeehoTestRunning {
             ae8FallbackActive = true
             log(CWL("[AE8-5] AE8 常规通道失败（10711 超时），切备用通道重试"))
@@ -5515,7 +5516,7 @@ extension ReceiverViewController {
         zeehoExpSingleStartSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
         zeehoExpAE8CanvasSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpAE8Canvas720")
         zeehoExpAE8CanvasSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
-        ae8FallbackSwitch.isOn = UserDefaults.standard.bool(forKey: "ae8FallbackChannel")
+        ae8FallbackSwitch.isOn = (UserDefaults.standard.object(forKey: "ae8FallbackChannel") as? Bool) ?? true
         ae8FallbackSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
         zeehoExpPhoneScreenSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpPhoneScreenDisplay")
         zeehoExpPhoneScreenSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)

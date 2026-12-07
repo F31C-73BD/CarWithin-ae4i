@@ -1704,7 +1704,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         schedule(12.0) { me in
             let samples = me.owner?.diagnosticStopKeyListen() ?? []
             if samples.isEmpty {
-                me.completeStep("keylisten", .warn, detail: CWL("12 秒内没收到按键帧")) { m in m.runSourceObserve() }
+                me.completeStep("keylisten", .fail, detail: CWL("未收到按键事件或未按车把按键")) { m in m.runSourceObserve() }
             } else {
                 me.completeStep("keylisten", .ok,
                                 detail: CWL("收到 {1} 条按键帧", [String(samples.count)])) { m in m.runSourceObserve() }
@@ -2002,12 +2002,20 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         owner?.diagnosticRestoreSourceSize()
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticPreviewPage(nil)
+        // 1.6.6：只有「按键监听没收到按键」这一种失败时，结论写成「未通过（无响应）」。
+        let onlyKeyListenFailed = steps.contains { $0.def.id == "keylisten" && $0.state == .fail }
+            && steps.allSatisfy { $0.state != .fail || $0.def.id == "keylisten" }
         let title: String
         let color: UIColor
         switch outcome {
         case .pass: title = CWL("结论：通过"); color = .systemGreen
         case .warning: title = CWL("结论：通过（有警告）"); color = .systemOrange
-        case .failed: title = CWL("结论：失败"); color = .systemRed
+        case .failed:
+            if onlyKeyListenFailed {
+                title = CWL("结论：未通过（无响应）"); color = .systemOrange
+            } else {
+                title = CWL("结论：失败"); color = .systemRed
+            }
         case .aborted: title = CWL("结论：已中止"); color = .secondaryLabel
         }
         let result = UILabel()

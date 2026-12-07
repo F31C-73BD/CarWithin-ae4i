@@ -11605,30 +11605,25 @@ enum AnnouncementService {
     }
 }
 
-final class FloatingTextViewController: UIViewController, UITextViewDelegate {
+final class FloatingTextViewController: UIViewController {
     private let heading: String
     private let bodyText: String
     private let buttonTitle: String
     private let compact: Bool
     private let caption: String?
     private let footerHint: String?
-    /// 1.6.4：正文里要高亮成「小标签」的短语（注意事项里的「仍不出画面」）。
-    private let highlights: [String]
+    /// 1.6.6：需要渲染成「通栏横条」的分段标题。
+    private let sectionTitles: [String]
     private weak var captionLabelRef: UILabel?
     private weak var headingLabelRef: UILabel?
-    private weak var bodyLabelRef: UITextView?
-    /// 1.6.3：常驻细滚动条（内容超出时才出现，避免用户以为下面没内容）。
-    private let scrollIndicator = UIView()
-    private weak var scrollHost: UIView?
-    /// 1.6.4：卡片引用，用于判断点击是否落在弹窗外。
-    private weak var cardView: UIView?
+    private weak var bodyStackRef: UIStackView?
 
     init(title: String, caption: String? = nil, text: String, footer: String? = nil,
          button: String = CWL("知道了"), compact: Bool = false, highlight: [String] = []) {
         heading = title; bodyText = text; buttonTitle = button; self.compact = compact
         self.caption = caption
         self.footerHint = footer
-        self.highlights = highlight
+        self.sectionTitles = highlight
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         modalTransitionStyle = .crossDissolve
@@ -11643,38 +11638,88 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
     /// 1.5.84：内置公告弹出后，联网公告到达时替换标题和正文。
     func updateContent(title: String, body: String) {
         headingLabelRef?.text = title
-        bodyLabelRef?.attributedText = attributedBody(body)
-        updateScrollIndicator()
+        rebuildBody(body)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private func attributedBody(_ text: String) -> NSAttributedString {
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
-        let base = NSMutableAttributedString(string: text, attributes: [
-            .font: UIFont.systemFont(ofSize: 13.5),
-            .foregroundColor: UIColor.label,
-            .paragraphStyle: style
-        ])
-        // 1.6.4：把指定短语做成小标签（浅底 + 加粗），用于「仍不出画面」这类分段标题。
-        for key in highlights where !key.isEmpty {
-            var search = NSRange(location: 0, length: base.length)
-            while search.location != NSNotFound, search.length > 0 {
-                let found = (base.string as NSString).range(of: key, options: [], range: search)
-                guard found.location != NSNotFound else { break }
-                base.addAttributes([
-                    .font: UIFont.systemFont(ofSize: 12.5, weight: .bold),
-                    .foregroundColor: UIColor.secondaryLabel,
-                    .backgroundColor: UIColor.secondarySystemFill
-                ], range: found)
-                let next = NSMaxRange(found)
-                guard next < base.length else { break }
-                search = NSRange(location: next, length: base.length - next)
+    // MARK: - 正文：段落 + 通栏横条
+
+    private func rebuildBody(_ text: String) {
+        guard let stack = bodyStackRef else { return }
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var buffer: [String] = []
+
+        func flush() {
+            let joined = buffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            buffer.removeAll()
+            guard !joined.isEmpty else { return }
+            let label = UILabel()
+            label.text = joined
+            label.font = .systemFont(ofSize: 13.5)
+            label.textColor = .label
+            label.numberOfLines = 0
+            stack.addArrangedSubview(label)
+        }
+
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if let bar = barTitle(for: line) {
+                flush()
+                stack.addArrangedSubview(makeSectionBar(bar))
+            } else {
+                buffer.append(raw)
             }
         }
-        return base
+        flush()
+    }
+
+    /// 哪些行要当横条：显式指定的标题，或「—— xxx ——」这种分隔行。
+    private func barTitle(for line: String) -> String? {
+        guard !line.isEmpty else { return nil }
+        if sectionTitles.contains(line) { return line }
+        if line.hasPrefix("——") && line.hasSuffix("——") {
+            var text = line
+            text.removeFirst(2)
+            text.removeLast(2)
+            return text.trimmingCharacters(in: .whitespaces)
+        }
+        return nil
+    }
+
+    /// 通栏横条：白底、圆角、左内边距 10、左右与正文对齐。
+    private func makeSectionBar(_ title: String) -> UIView {
+        let pill = UIView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.backgroundColor = .systemBackground
+        pill.layer.cornerRadius = 8
+        pill.layer.cornerCurve = .continuous
+
+        let label = UILabel()
+        label.text = title
+        label.font = .systemFont(ofSize: 11.5, weight: .bold)
+        label.textColor = .secondaryLabel
+        label.numberOfLines = 1
+        label.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: pill.trailingAnchor, constant: -10),
+            label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -6)
+        ])
+
+        let row = UIView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(pill)
+        NSLayoutConstraint.activate([
+            pill.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            pill.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            pill.topAnchor.constraint(equalTo: row.topAnchor),
+            pill.bottomAnchor.constraint(equalTo: row.bottomAnchor)
+        ])
+        return row
     }
 
     override func viewDidLoad() {
@@ -11684,30 +11729,41 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
         dim.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(dim)
+        NSLayoutConstraint.activate([
+            dim.topAnchor.constraint(equalTo: view.topAnchor),
+            dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
 
         // 1.6.6：统一骨架——标题双行 / 中部滚动 / 底部提示 + 按钮。
         let contentHost = UIView()
         contentHost.backgroundColor = .secondarySystemBackground
         contentHost.clipsToBounds = true
-        scrollHost = contentHost
 
-        let text = UITextView()
-        text.attributedText = attributedBody(bodyText)
-        text.translatesAutoresizingMaskIntoConstraints = false
-        text.isEditable = false
-        text.isSelectable = true
-        text.backgroundColor = .clear
-        text.delegate = self
-        text.showsVerticalScrollIndicator = false
-        text.textContainerInset = UIEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
-        text.contentInset = .zero
-        bodyLabelRef = text
-        contentHost.addSubview(text)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.showsVerticalScrollIndicator = false
+        contentHost.addSubview(scroll)
 
-        scrollIndicator.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.55)
-        scrollIndicator.layer.cornerRadius = 1.5
-        scrollIndicator.isHidden = true
-        contentHost.addSubview(scrollIndicator)
+        let body = UIStackView()
+        body.axis = .vertical
+        body.spacing = 9
+        body.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(body)
+        bodyStackRef = body
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: contentHost.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 16),
+            scroll.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -16),
+            scroll.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
+            body.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 10),
+            body.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            body.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
+            body.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+        ])
 
         let captionLabel = UILabel()
         captionLabel.text = caption ?? ""
@@ -11740,26 +11796,14 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         var footer: [UIView] = [button]
         if footerHint?.isEmpty == false { footer.insert(hintLabel, at: 0) }
 
-        NSLayoutConstraint.activate([
-            dim.topAnchor.constraint(equalTo: view.topAnchor),
-            dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor)
-        ])
+        buildDialogCard(in: view, titleView: titleLabel, title: heading,
+                        subtitleView: (caption?.isEmpty == false) ? captionLabel : nil,
+                        contentHost: contentHost, footerViews: footer,
+                        closeAction: #selector(closePanel), closeTarget: self)
 
-        let card = buildDialogCard(in: view, titleView: titleLabel, title: heading,
-                                   subtitleView: (caption?.isEmpty == false) ? captionLabel : nil,
-                                   contentHost: contentHost, footerViews: footer,
-                                   closeAction: #selector(closePanel), closeTarget: self)
+        rebuildBody(bodyText)
+        _ = ScrollThumbView(scrollView: scroll)
 
-        NSLayoutConstraint.activate([
-            text.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 8),
-            text.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -8),
-            text.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 16),
-            text.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -16)
-        ])
-
-        self.cardView = card
         // 1.6.4：点弹窗外面的暗色区域关闭弹窗。
         let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped(_:)))
         tap.cancelsTouchesInView = false
@@ -11768,37 +11812,16 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
 
     /// 1.6.4：只有点到卡片外面才关闭。
     @objc private func backgroundTapped(_ gesture: UITapGestureRecognizer) {
-        guard let card = cardView else { return }
         let point = gesture.location(in: view)
+        guard let card = cardForHitTest(point) else { dismiss(animated: true); return }
         if !card.frame.contains(point) { dismiss(animated: true) }
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        updateScrollIndicator()
-    }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        updateScrollIndicator()
-    }
-
-    /// 1.6.3：常驻细滚动条——内容超出才显示，位置跟随滚动。
-    private func updateScrollIndicator() {
-        guard let host = scrollHost, let text = bodyLabelRef else { return }
-        let trackTop: CGFloat = 10
-        let trackHeight = host.bounds.height - trackTop * 2
-        let visible = text.bounds.height
-        let total = text.contentSize.height
-        guard trackHeight > 24, visible > 1, total > visible + 1 else {
-            scrollIndicator.isHidden = true
-            return
+    private func cardForHitTest(_ point: CGPoint) -> UIView? {
+        for sub in view.subviews.reversed() where sub.layer.cornerRadius == 22 {
+            if sub.frame.contains(point) { return sub }
         }
-        let thumbHeight = max(24, trackHeight * visible / total)
-        let maxOffset = max(1, total - visible)
-        let ratio = min(1, max(0, text.contentOffset.y / maxOffset))
-        let y = trackTop + (trackHeight - thumbHeight) * ratio
-        scrollIndicator.frame = CGRect(x: host.bounds.width - 7, y: y, width: 3, height: thumbHeight)
-        scrollIndicator.isHidden = false
+        return nil
     }
 
     @objc private func closePanel() {

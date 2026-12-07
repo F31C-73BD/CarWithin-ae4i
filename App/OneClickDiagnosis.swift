@@ -1114,16 +1114,30 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func runPortRelease() {
         beginStep("2")
-        // 刚停完投屏时端口可能还在 TIME_WAIT，等 1.2 秒再判定。
+        // 1.5.89：端口探测改为重试 + 只警告不中断——旧会话是异步关闭的，
+        // 1.2 秒就判死会把「能正常投屏」误判成端口被占。
         schedule(1.2) { me in
-            let ports: [UInt16] = [7000, 10922, 10711, 10710]
-            let busy = ports.filter { !PortProbe.isFree($0) }
-            if busy.isEmpty {
-                me.completeStep("2", .ok, detail: CWL("空闲")) { me in me.runVersion() }
-            } else {
-                me.failStep("2", CWL("被占用：{1}", [busy.map { String($0) }.joined(separator: ",")]),
-                            reason: CWL("端口仍被占用：结束官方 App/其他投屏，等 3 秒再试。"), upload: false)
-            }
+            me.probePorts(attempt: 1, deadline: Date().addingTimeInterval(6))
+        }
+    }
+
+    private func probePorts(attempt: Int, deadline: Date) {
+        let ports: [UInt16] = [7000, 10922, 10711, 10710]
+        let busy = ports.filter { !PortProbe.isFree($0) }
+        if busy.isEmpty {
+            let detail = attempt > 1 ? CWL("空闲（第 \(attempt) 次探测）") : CWL("空闲")
+            completeStep("2", .ok, detail: detail) { me in me.runVersion() }
+            return
+        }
+        if Date() < deadline, attempt < 7 {
+            schedule(1.0) { me in me.probePorts(attempt: attempt + 1, deadline: deadline) }
+            return
+        }
+        // 仍占用：多为 TIME_WAIT 或本机旧会话残留，实测能投屏时可忽略；不中断诊断。
+        completeStep("2", .warn,
+                     detail: CWL("被占用：") + busy.map { String($0) }.joined(separator: ",")
+                        + CWL("（多为 TIME_WAIT/本机旧会话，能投屏可忽略）")) { me in
+            me.runVersion()
         }
     }
 
@@ -1215,8 +1229,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         if busy.isEmpty {
             completeStep("9", .ok, detail: CWL("空闲")) { me in me.runSelfTest() }
         } else {
-            failStep("9", CWL("被占用：{1}", [busy.map { String($0) }.joined(separator: ",")]),
-                     reason: CWL("端口被占：关官方 App/其他投屏。"), upload: false)
+            // 1.5.89：只警告继续，避免 TIME_WAIT 误判中断诊断。
+            completeStep("9", .warn,
+                         detail: CWL("仍显示占用：") + busy.map { String($0) }.joined(separator: ",")
+                            + CWL("（能投屏可忽略）")) { me in me.runSelfTest() }
         }
     }
 

@@ -2163,7 +2163,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeAnnounceButton.configuration?.cornerStyle = .capsule
         homeAnnounceButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         homeAnnounceButton.addAction(UIAction { [weak self] _ in self?.presentAnnouncementPanel() }, for: .touchUpInside)
-        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck, homeAnnounceButton])
+        // 1.5.88：使用说明卡片加「注意事项」按钮（内容 = 干净重连 7 步 + 提示）。
+        let homeNoticeButton = UIButton(type: .system)
+        homeNoticeButton.configuration = .bordered()
+        homeNoticeButton.configuration?.title = CWL("注意事项")
+        homeNoticeButton.configuration?.baseForegroundColor = .secondaryLabel
+        homeNoticeButton.configuration?.cornerStyle = .capsule
+        homeNoticeButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        homeNoticeButton.addAction(UIAction { [weak self] _ in self?.presentNoticePanel() }, for: .touchUpInside)
+        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck, homeNoticeButton, homeAnnounceButton])
         usageHeader.axis = .horizontal
         usageHeader.alignment = .center
         usageHeader.spacing = 8
@@ -8789,6 +8797,15 @@ extension ReceiverViewController {
                     panel.updateContent(title: item.title, body: item.body)
                 }
             }
+        }
+    }
+
+    /// 1.5.88：注意事项（干净重连 7 步 + 提示）。
+    private func presentNoticePanel() {
+        let text = CWL("先做一次干净重连，按顺序，不要跳步：\n\n1  完全退出 CarWithin\n2  退出极核官方 App\n3  断开旁边其他手机与仪表的连接\n4  仪表关机再开机\n5  在仪表打开「投屏导航」\n6  手机连接仪表 Wi-Fi\n7  打开 CarWithin，只点一次「启动投屏」，不要连续点停止/启动\n\n提示：不做第 1–2 步，仪表可能还占着旧会话，表现为能连上但一直没画面。")
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.presentedViewController == nil else { return }
+            self.present(FloatingTextViewController(title: CWL("注意事项"), text: text), animated: true)
         }
     }
 

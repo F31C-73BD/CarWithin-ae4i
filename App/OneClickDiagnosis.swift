@@ -20,6 +20,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var rowLabels: [String: UILabel] = [:]
     private var rowTitles: [String: UILabel] = [:]
     private var rowContainers: [String: UIView] = [:]
+    /// 1.5.88：双行步骤的说明标签与行动条。
+    private var rowDetails: [String: UILabel] = [:]
+    private var rowBars: [String: UIView] = [:]
     private let scrollIndicator = UIView()
     private weak var scrollIndicatorHost: UIView?
     private var steps: [DiagnosisRunStep] = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
@@ -639,37 +642,85 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         rowLabels.removeAll()
         rowTitles.removeAll()
         rowContainers.removeAll()
+        rowDetails.removeAll()
+        rowBars.removeAll()
         var currentPhase = ""
         for (index, step) in steps.enumerated() {
             if step.def.phase != currentPhase {
                 currentPhase = step.def.phase
                 addPhase(currentPhase)
             }
+            // 1.5.88：双行步骤——第一行序号+名称+状态，第二行灰色说明；行底细分割线 + 行动条。
+            let container = UIView()
+            container.translatesAutoresizingMaskIntoConstraints = false
+
             let number = UILabel()
             number.text = "\(index + 1)"
-            number.font = .systemFont(ofSize: 11)
+            number.font = .systemFont(ofSize: 10)
             number.textColor = .tertiaryLabel
             number.textAlignment = .right
-            number.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            number.setContentHuggingPriority(.required, for: .horizontal)
             let name = UILabel()
             name.text = step.def.title
-            name.font = .systemFont(ofSize: 13)
-            name.numberOfLines = 1
-            name.lineBreakMode = .byTruncatingTail
+            name.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            name.numberOfLines = 0
+            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let state = UILabel()
-            state.font = .systemFont(ofSize: 11.5, weight: .semibold)
+            state.font = .systemFont(ofSize: 10.5, weight: .semibold)
             state.textAlignment = .right
-            state.numberOfLines = 1
-            state.lineBreakMode = .byTruncatingTail
-            state.widthAnchor.constraint(equalToConstant: 126).isActive = true
-            let row = UIStackView(arrangedSubviews: [number, name, state])
-            row.axis = .horizontal
-            row.spacing = 6
-            row.alignment = .center
-            stack.addArrangedSubview(row)
+            state.numberOfLines = 0
+            state.setContentHuggingPriority(.required, for: .horizontal)
+            state.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let line1 = UIStackView(arrangedSubviews: [number, name, state])
+            line1.axis = .horizontal
+            line1.spacing = 6
+            line1.alignment = .firstBaseline
+            line1.translatesAutoresizingMaskIntoConstraints = false
+            number.widthAnchor.constraint(equalToConstant: 16).isActive = true
+
+            let detailLabel = UILabel()
+            detailLabel.font = .systemFont(ofSize: 11)
+            detailLabel.textColor = .secondaryLabel
+            detailLabel.numberOfLines = 0
+            detailLabel.translatesAutoresizingMaskIntoConstraints = false
+            detailLabel.text = step.detail
+
+            let bar = UIView()
+            bar.backgroundColor = .systemGray3
+            bar.layer.cornerRadius = 1.25
+            bar.translatesAutoresizingMaskIntoConstraints = false
+
+            let separator = UIView()
+            separator.backgroundColor = .separator
+            separator.translatesAutoresizingMaskIntoConstraints = false
+
+            container.addSubview(line1)
+            container.addSubview(detailLabel)
+            container.addSubview(bar)
+            container.addSubview(separator)
+            NSLayoutConstraint.activate([
+                line1.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+                line1.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                line1.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                detailLabel.topAnchor.constraint(equalTo: line1.bottomAnchor, constant: 2),
+                detailLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 22),
+                detailLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                bar.topAnchor.constraint(equalTo: detailLabel.bottomAnchor, constant: 4),
+                bar.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 22),
+                bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                bar.heightAnchor.constraint(equalToConstant: 2.5),
+                separator.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 2),
+                separator.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                separator.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                separator.heightAnchor.constraint(equalToConstant: 0.5),
+                separator.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+            stack.addArrangedSubview(container)
             rowLabels[step.def.id] = state
             rowTitles[step.def.id] = name
-            rowContainers[step.def.id] = row
+            rowContainers[step.def.id] = container
+            rowDetails[step.def.id] = detailLabel
+            rowBars[step.def.id] = bar
         }
     }
 
@@ -695,17 +746,22 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         case .skipped: color = .tertiaryLabel
         case .pending: color = .label
         }
-        title.textColor = color
-        let mark = statusMark(step.state)
-        let detail = step.detail
-        if step.state == .running {
-            state.text = CWL("进行中")
-        } else if detail.isEmpty {
-            state.text = mark
-        } else {
-            state.text = detail + (mark.isEmpty ? "" : " " + mark)
+        title.textColor = step.state == .pending ? .label : color
+        // 1.5.88：第一行只放状态词，具体信息放到第二行。
+        let stateText: String
+        switch step.state {
+        case .ok: stateText = CWL("✓ 通过")
+        case .warn: stateText = CWL("⚠ 警告")
+        case .fail: stateText = CWL("✗ 失败")
+        case .running: stateText = CWL("● 检查中")
+        case .info: stateText = CWL("i 记录")
+        case .skipped: stateText = CWL("– 已跳过")
+        case .pending: stateText = CWL("待检")
         }
-        state.textColor = color
+        state.text = stateText
+        state.textColor = step.state == .pending ? .tertiaryLabel : color
+        rowDetails[id]?.text = step.detail
+        rowBars[id]?.backgroundColor = step.state == .pending ? .systemGray4 : color
     }
 
     private func statusMark(_ state: DiagnosisStepState) -> String {

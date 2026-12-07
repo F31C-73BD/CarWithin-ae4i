@@ -45,7 +45,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var faultSelectedModel: String?
     /// 1.6.1：第 22 步降档后的尺寸（写进报告）。
     private var downgradeSize: String?
-    /// 1.6.3：稳定性检测面板的「包含 5 分钟稳定性」勾选（默认不勾、不记忆）。
+    /// 1.6.3：稳定性检测面板的「5 分钟稳定性测试」勾选（默认不勾、不记忆）。
     private let includeStabilityButton = UIButton(type: .system)
     private var includeStability = false
 
@@ -172,20 +172,20 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         contentHost.backgroundColor = .secondarySystemBackground
         contentHost.translatesAutoresizingMaskIntoConstraints = false
         contentHost.addSubview(scrollView)
-        var bodyViews: [UIView] = [header, modelRow]
+        var bodyViews: [UIView] = [paddedHorizontal(header), paddedHorizontal(modelRow)]
         if ae8Mode {
             let banner = UILabel()
-            banner.text = CWL("诊断约 6–12 分钟，中途会反复断屏，属正常。请保持 App 在前台。")
+            banner.text = CWL("诊断约 6–12 分钟，中途会反复丢失投屏画面，请保持 App 在前台。")
             banner.font = .systemFont(ofSize: 12)
             banner.textColor = .systemOrange
             banner.numberOfLines = 0
-            bodyViews.append(banner)
+            bodyViews.append(paddedHorizontal(banner))
             let legend = UILabel()
             legend.text = CWL("图例：报仪表尺寸＝告诉仪表「我屏幕和仪表一样大」；报手机尺寸＝「和手机一样大」。正常通道＝常规链路；备用通道＝给 10711 不回话的车用。")
             legend.font = .systemFont(ofSize: 11)
             legend.textColor = .secondaryLabel
             legend.numberOfLines = 0
-            bodyViews.append(legend)
+            bodyViews.append(paddedHorizontal(legend))
         } else {
             // 1.6.3：勾选「5 分钟稳定性」——放车型行下面，不滚动就能看到。
             includeStabilityButton.contentHorizontalAlignment = .leading
@@ -195,9 +195,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             includeStabilityButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
             includeStabilityButton.addTarget(self, action: #selector(toggleStabilityInclude), for: .touchUpInside)
             includeStabilityButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            bodyViews.append(includeStabilityButton)
+            bodyViews.append(paddedHorizontal(includeStabilityButton))
         }
-        bodyViews += [contentHost, progressBar, hintLabel, buttons]
+        // 1.6.4：内容区通栏（左右到卡片边），其它元素保持 16pt 边距。
+        bodyViews += [contentHost, paddedHorizontal(progressBar), paddedHorizontal(hintLabel), paddedHorizontal(buttons)]
         let body = UIStackView(arrangedSubviews: bodyViews)
         body.axis = .vertical
         body.spacing = 8
@@ -220,8 +221,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             card.widthAnchor.constraint(equalToConstant: 340),
             card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.84),
             body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            body.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
             model.heightAnchor.constraint(equalToConstant: 30),
             scrollView.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 6),
@@ -247,7 +248,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         }
     }
 
-    /// 1.6.3：切换「包含 5 分钟稳定性」，并把预计时长写进提示。
+    /// 1.6.3：切换「5 分钟稳定性测试」，并把预计时长写进提示。
     @objc private func toggleStabilityInclude() {
         includeStability.toggle()
         refreshStabilityToggle()
@@ -256,11 +257,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func refreshStabilityToggle() {
         includeStabilityButton.setImage(
             UIImage(systemName: includeStability ? "checkmark.square.fill" : "square"), for: .normal)
-        includeStabilityButton.setTitle("  " + CWL("包含 5 分钟稳定性") + CWL("（再多 5 分钟）"), for: .normal)
+        includeStabilityButton.setTitle("  " + CWL("5 分钟稳定性测试") + CWL("（耗时较长）"), for: .normal)
         guard runPhase == .idle else { return }
         hintLabel.text = includeStability
-            ? CWL("诊断约 8–11 分钟（含 5 分钟稳定性），中途会短暂断屏，属正常。点「开始诊断」后先停当前投屏。")
-            : CWL("诊断约 3–6 分钟，中途会短暂断屏，属正常。点「开始诊断」后先停当前投屏。")
+            ? CWL("诊断约 8–11 分钟（含 5 分钟稳定性测试），中途会短暂丢失投屏画面。点开始诊断后会停止当前投屏，请将车辆停到安全处再做测试。")
+            : CWL("诊断约 3–6 分钟，中途会短暂丢失投屏画面。点开始诊断后会停止当前投屏，请将车辆停到安全处再做测试。")
     }
 
     override func viewDidLayoutSubviews() {
@@ -419,7 +420,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func confirmSafety() {
         let alert = UIAlertController(title: CWL("开始诊断前"),
-                                      message: CWL("诊断会中断当前投屏，请停车操作。确认后先停止现有投屏。\n诊断期间会反复断屏，属正常；故障诊断约 6–12 分钟，稳定性检测约 3–6 分钟。"),
+                                      message: CWL("诊断会中断当前投屏，请停车操作。确认后先停止现有投屏。\n中途会短暂丢失投屏画面。故障诊断约 6–12 分钟，稳定性检测约 3–6 分钟。"),
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: CWL("开始"), style: .default) { [weak self] _ in
@@ -943,14 +944,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             let bar = ShimmerBarView()
             bar.translatesAutoresizingMaskIntoConstraints = false
 
-            let separator = UIView()
-            separator.backgroundColor = .separator
-            separator.translatesAutoresizingMaskIntoConstraints = false
-
             container.addSubview(line1)
             container.addSubview(detailLabel)
             container.addSubview(bar)
-            container.addSubview(separator)
             NSLayoutConstraint.activate([
                 line1.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
                 line1.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -962,11 +958,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                 bar.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 22),
                 bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
                 bar.heightAnchor.constraint(equalToConstant: 2.5),
-                separator.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 2),
-                separator.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                separator.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                separator.heightAnchor.constraint(equalToConstant: 0.5),
-                separator.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+                // 1.6.4：去掉每步下面的分割线（用户要求），行距由行动条自身收尾。
+                bar.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -4)
             ])
             stack.addArrangedSubview(container)
             rowLabels[step.def.id] = state
@@ -979,29 +972,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     /// 1.6.3：阶段标题改成圆角小标签（只占文字宽度、左对齐）。
     private func addPhase(_ text: String) {
-        let pill = UIView()
-        pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.backgroundColor = .secondarySystemFill
-        pill.layer.cornerRadius = 7
-        pill.layer.cornerCurve = .continuous
-
-        let label = UILabel()
-        label.text = text
-        label.font = .systemFont(ofSize: 11.5, weight: .bold)
-        label.textColor = .secondaryLabel
-        label.numberOfLines = 1
-        label.translatesAutoresizingMaskIntoConstraints = false
-        pill.addSubview(label)
-
+        let pill = makePhasePill(text)
         let row = UIView()
         row.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(pill)
-
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
-            label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 3),
-            label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -3),
             pill.leadingAnchor.constraint(equalTo: row.leadingAnchor),
             pill.topAnchor.constraint(equalTo: row.topAnchor),
             pill.bottomAnchor.constraint(equalTo: row.bottomAnchor),
@@ -2205,5 +2180,44 @@ final class ShimmerBarView: UIView {
         sweep.timingFunction = CAMediaTimingFunction(name: .linear)
         glow.layer.add(sweep, forKey: "flow")
     }
+}
+
+/// 1.6.4：给界面元素套一层左右内边距容器——让内容区能通栏到卡片边，其它元素保持 16pt 边距。
+func paddedHorizontal(_ view: UIView, _ inset: CGFloat = 16) -> UIView {
+    let host = UIView()
+    host.translatesAutoresizingMaskIntoConstraints = false
+    view.translatesAutoresizingMaskIntoConstraints = false
+    host.addSubview(view)
+    NSLayoutConstraint.activate([
+        view.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: inset),
+        view.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -inset),
+        view.topAnchor.constraint(equalTo: host.topAnchor),
+        view.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+    ])
+    return host
+}
+
+/// 1.6.4：阶段标题圆角小标签——诊断面板与排查指南共用。
+func makePhasePill(_ text: String) -> UIView {
+    let pill = UIView()
+    pill.translatesAutoresizingMaskIntoConstraints = false
+    pill.backgroundColor = .secondarySystemFill
+    pill.layer.cornerRadius = 7
+    pill.layer.cornerCurve = .continuous
+
+    let label = UILabel()
+    label.text = text
+    label.font = .systemFont(ofSize: 11.5, weight: .bold)
+    label.textColor = .secondaryLabel
+    label.numberOfLines = 1
+    label.translatesAutoresizingMaskIntoConstraints = false
+    pill.addSubview(label)
+    NSLayoutConstraint.activate([
+        label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 8),
+        label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
+        label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 3),
+        label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -3)
+    ])
+    return pill
 }
 

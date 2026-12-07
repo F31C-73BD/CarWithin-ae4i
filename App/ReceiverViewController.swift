@@ -2184,10 +2184,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeNoticeButton.configuration?.cornerStyle = .capsule
         homeNoticeButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         homeNoticeButton.addAction(UIAction { [weak self] _ in self?.presentNoticePanel() }, for: .touchUpInside)
-        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck, homeNoticeButton, homeAnnounceButton])
-        usageHeader.axis = .horizontal
-        usageHeader.alignment = .center
-        usageHeader.spacing = 8
+        // 1.6.4：头部三件式——「使用说明」靠左、「公告」正中对齐卡片中线、「注意事项」靠右。
+        let usageHeader = UIView()
+        usageHeader.translatesAutoresizingMaskIntoConstraints = false
+        for view: UIView in [usageTitle, selfCheck, homeAnnounceButton, homeNoticeButton] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            usageHeader.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            usageHeader.heightAnchor.constraint(equalToConstant: 30),
+            usageTitle.leadingAnchor.constraint(equalTo: usageHeader.leadingAnchor),
+            usageTitle.centerYAnchor.constraint(equalTo: usageHeader.centerYAnchor),
+            homeAnnounceButton.centerXAnchor.constraint(equalTo: usageHeader.centerXAnchor),
+            homeAnnounceButton.centerYAnchor.constraint(equalTo: usageHeader.centerYAnchor),
+            homeNoticeButton.trailingAnchor.constraint(equalTo: usageHeader.trailingAnchor),
+            homeNoticeButton.centerYAnchor.constraint(equalTo: usageHeader.centerYAnchor),
+            selfCheck.trailingAnchor.constraint(equalTo: homeNoticeButton.leadingAnchor, constant: -8),
+            selfCheck.centerYAnchor.constraint(equalTo: usageHeader.centerYAnchor)
+        ])
+        usageTitle.setContentCompressionResistancePriority(.required, for: .horizontal)
         homeUsageCard.addArrangedSubview(usageHeader)
 
         let steps = [
@@ -8827,13 +8842,14 @@ extension ReceiverViewController {
         }
     }
 
-    /// 1.5.88：注意事项（干净重连 7 步 + 提示）。
+    /// 1.5.88：注意事项（干净重连 7 步 + 提示）。1.6.4：按设计稿补上「仍不出画面」整段。
     private func presentNoticePanel() {
-        let text = CWL("先做一次干净重连，按顺序，不要跳步：\n\n1  完全退出 CarWithin\n2  退出极核官方 App\n3  断开旁边其他手机与仪表的连接\n4  仪表关机再开机\n5  在仪表打开「投屏导航」\n6  手机连接仪表 Wi-Fi\n7  打开 CarWithin，只点一次「启动投屏」，不要连续点停止/启动\n\n提示：不做第 1–2 步，仪表可能还占着旧会话，表现为能连上但一直没画面。")
+        let text = CWL("先做一次干净重连，按顺序，不要跳步：\n\n1  完全退出 CarWithin\n2  退出极核官方 App\n3  断开旁边其他手机与仪表的连接\n4  仪表关机再开机\n5  在仪表打开「投屏导航」\n6  手机连接仪表 Wi-Fi\n7  打开 CarWithin，只点一次「启动投屏」，不要连续点停止/启动\n\n仍不出画面\n\n· 回到 CarWithin 点「稳定性检测」，看问题出在网络还是 CarPlay；\n· 检测通过：再点「启动投屏」；\n· 检测失败：点「故障诊断」逐组尝试，或到「关于」导出诊断包。\n\n提示：不做第 1–2 步，仪表可能还占着旧会话，表现为能连上但一直没画面。")
         DispatchQueue.main.async { [weak self] in
             guard let self, self.presentedViewController == nil else { return }
             self.present(FloatingTextViewController(title: CWL("注意事项"), text: text,
-                                                    footer: CWL("按顺序操作；任何一步失败都可以导出诊断包。")), animated: true)
+                                                    footer: CWL("按顺序操作；任何一步失败都可以导出诊断包。"),
+                                                    highlight: [CWL("仍不出画面")]), animated: true)
         }
     }
 
@@ -11229,6 +11245,7 @@ final class VersionHistoryViewController: UITableViewController {
 
     private static let groups: [Group] = [
         Group(title: "1.6.X", isCurrent: true, items: [
+            "弹窗重做：分段配色、滚动条、点外面可关闭",
             "诊断文案改人话，5 分钟稳定性可选",
             "故障诊断：失败组逐档探测并回传数据",
             "诊断首帧失败时自动降画质重试",
@@ -11595,18 +11612,23 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
     private let compact: Bool
     private let caption: String?
     private let footerHint: String?
+    /// 1.6.4：正文里要高亮成「小标签」的短语（注意事项里的「仍不出画面」）。
+    private let highlights: [String]
     private weak var captionLabelRef: UILabel?
     private weak var headingLabelRef: UILabel?
     private weak var bodyLabelRef: UITextView?
     /// 1.6.3：常驻细滚动条（内容超出时才出现，避免用户以为下面没内容）。
     private let scrollIndicator = UIView()
     private weak var scrollHost: UIView?
+    /// 1.6.4：卡片引用，用于判断点击是否落在弹窗外。
+    private weak var cardView: UIView?
 
     init(title: String, caption: String? = nil, text: String, footer: String? = nil,
-         button: String = CWL("知道了"), compact: Bool = false) {
+         button: String = CWL("知道了"), compact: Bool = false, highlight: [String] = []) {
         heading = title; bodyText = text; buttonTitle = button; self.compact = compact
         self.caption = caption
         self.footerHint = footer
+        self.highlights = highlight
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         modalTransitionStyle = .crossDissolve
@@ -11621,21 +11643,38 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
     /// 1.5.84：内置公告弹出后，联网公告到达时替换标题和正文。
     func updateContent(title: String, body: String) {
         headingLabelRef?.text = title
-        bodyLabelRef?.attributedText = Self.attributed(body)
+        bodyLabelRef?.attributedText = attributedBody(body)
         updateScrollIndicator()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private static func attributed(_ text: String) -> NSAttributedString {
+    private func attributedBody(_ text: String) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 3
-        return NSAttributedString(string: text, attributes: [
+        let base = NSMutableAttributedString(string: text, attributes: [
             .font: UIFont.systemFont(ofSize: 13.5),
             .foregroundColor: UIColor.label,
             .paragraphStyle: style
         ])
+        // 1.6.4：把指定短语做成小标签（浅底 + 加粗），用于「仍不出画面」这类分段标题。
+        for key in highlights where !key.isEmpty {
+            var search = NSRange(location: 0, length: base.length)
+            while search.location != NSNotFound, search.length > 0 {
+                let found = (base.string as NSString).range(of: key, options: [], range: search)
+                guard found.location != NSNotFound else { break }
+                base.addAttributes([
+                    .font: UIFont.systemFont(ofSize: 12.5, weight: .bold),
+                    .foregroundColor: UIColor.secondaryLabel,
+                    .backgroundColor: UIColor.secondarySystemFill
+                ], range: found)
+                let next = NSMaxRange(found)
+                guard next < base.length else { break }
+                search = NSRange(location: next, length: base.length - next)
+            }
+        }
+        return base
     }
 
     override func viewDidLoad() {
@@ -11670,8 +11709,8 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         captionLabel.text = caption ?? ""
         captionLabel.font = .systemFont(ofSize: 10)
         captionLabel.textColor = .secondaryLabel
-        captionLabel.numberOfLines = 1
-        captionLabel.lineBreakMode = .byTruncatingTail
+        captionLabel.numberOfLines = 2
+        captionLabel.lineBreakMode = .byWordWrapping
         captionLabel.translatesAutoresizingMaskIntoConstraints = false
         captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         captionLabel.isHidden = (caption?.isEmpty != false)
@@ -11701,7 +11740,7 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         scrollHost = contentHost
 
         let text = UITextView()
-        text.attributedText = Self.attributed(bodyText)
+        text.attributedText = attributedBody(bodyText)
         text.translatesAutoresizingMaskIntoConstraints = false
         text.isEditable = false
         text.isSelectable = true
@@ -11732,7 +11771,7 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
 
         let button = UIButton(type: .system)
         button.setTitle(buttonTitle, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        button.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .semibold)
         button.setTitleColor(.white, for: .normal)
         button.backgroundColor = .systemBlue
         button.layer.cornerRadius = 10
@@ -11752,7 +11791,9 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         let measured = text.sizeThatFits(CGSize(width: bodyWidth, height: .greatestFiniteMagnitude)).height
         let minimumHeight: CGFloat = compact ? 70 : 120
         let maximumHeight: CGFloat = compact ? 200 : 320
-        let chrome: CGFloat = 46 + 1 + 40 + 16 + (footerHint?.isEmpty == false ? 36 : 12)
+        let hasCaption = caption?.isEmpty == false
+        let topRowHeight: CGFloat = hasCaption ? 56 : 46
+        let chrome: CGFloat = topRowHeight + 1 + 36 + 16 + (footerHint?.isEmpty == false ? 36 : 12)
         let cardLimit = UIScreen.main.bounds.height * 0.62
         let availableForContent = max(minimumHeight, cardLimit - chrome)
         let contentHeight = min(min(max(minimumHeight, ceil(measured) + 4), maximumHeight), availableForContent)
@@ -11771,11 +11812,10 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
             topRow.topAnchor.constraint(equalTo: card.topAnchor),
             topRow.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             topRow.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            topRow.heightAnchor.constraint(equalToConstant: 46),
+            topRow.heightAnchor.constraint(equalToConstant: topRowHeight),
             title.leadingAnchor.constraint(equalTo: topRow.leadingAnchor, constant: 16),
-            title.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-            captionLabel.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 6),
-            captionLabel.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -8),
+            captionLabel.leadingAnchor.constraint(equalTo: topRow.leadingAnchor, constant: 16),
             captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -8),
             close.trailingAnchor.constraint(equalTo: topRow.trailingAnchor, constant: -12),
             close.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
@@ -11807,7 +11847,7 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
 
             button.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             button.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
-            button.heightAnchor.constraint(equalToConstant: 40),
+            button.heightAnchor.constraint(equalToConstant: 36),
             button.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16)
         ])
         // 有底部小字：分隔线 → 小字 → 按钮；没有则按钮直接贴分隔线。
@@ -11819,6 +11859,27 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         } else {
             button.topAnchor.constraint(equalTo: bottomSeparator.bottomAnchor, constant: 12).isActive = true
         }
+        // 1.6.4：标题头两行——标题大字在上，版本小字在下一行（左对齐）。
+        if hasCaption {
+            NSLayoutConstraint.activate([
+                title.topAnchor.constraint(equalTo: topRow.topAnchor, constant: 10),
+                captionLabel.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2)
+            ])
+        } else {
+            title.centerYAnchor.constraint(equalTo: topRow.centerYAnchor).isActive = true
+        }
+        self.cardView = card
+        // 1.6.4：点弹窗外面的暗色区域关闭弹窗。
+        let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped(_:)))
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
+    }
+
+    /// 1.6.4：只有点到卡片外面才关闭。
+    @objc private func backgroundTapped(_ gesture: UITapGestureRecognizer) {
+        guard let card = cardView else { return }
+        let point = gesture.location(in: view)
+        if !card.frame.contains(point) { dismiss(animated: true) }
     }
 
     override func viewDidLayoutSubviews() {
@@ -12186,12 +12247,19 @@ final class DiagnosisGuideViewController: UIViewController {
         for (index, def) in steps.enumerated() {
             if def.phase != lastPhase {
                 lastPhase = def.phase
-                let phase = UILabel()
-                phase.text = def.phase
-                phase.font = .systemFont(ofSize: 12.5, weight: .semibold)
-                phase.textColor = .secondaryLabel
-                stack.addArrangedSubview(phase)
-                stack.setCustomSpacing(8, after: phase)
+                // 1.6.4：大类也做成圆角小标签（与诊断面板一致）。
+                let pill = makePhasePill(def.phase)
+                let row = UIView()
+                row.translatesAutoresizingMaskIntoConstraints = false
+                row.addSubview(pill)
+                NSLayoutConstraint.activate([
+                    pill.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                    pill.topAnchor.constraint(equalTo: row.topAnchor),
+                    pill.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                    pill.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor)
+                ])
+                stack.addArrangedSubview(row)
+                stack.setCustomSpacing(8, after: row)
             }
             let name = UILabel()
             name.text = "\(index + 1)  \(def.title)"
@@ -12229,7 +12297,8 @@ final class DiagnosisGuideViewController: UIViewController {
         scrollHost.translatesAutoresizingMaskIntoConstraints = false
         scrollHost.addSubview(scrollView)
 
-        let body = UIStackView(arrangedSubviews: [header, subtitle, scrollHost, confirm])
+        let body = UIStackView(arrangedSubviews: [paddedHorizontal(header), paddedHorizontal(subtitle),
+                                                  scrollHost, paddedHorizontal(confirm)])
         body.axis = .vertical
         body.spacing = 10
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -12245,8 +12314,8 @@ final class DiagnosisGuideViewController: UIViewController {
             card.widthAnchor.constraint(equalToConstant: 340),
             card.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.88),
             body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            body.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
             header.heightAnchor.constraint(equalToConstant: 34),
             confirm.heightAnchor.constraint(equalToConstant: 44),

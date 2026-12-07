@@ -100,10 +100,15 @@ final class TailingConnection: @unchecked Sendable {
                                                      data: Data("10930 探测无应答".utf8))
                         return false
                     }
-                    let ok = reply.command == 0x70000011
+                    let bodyOk: Bool = {
+                        guard let dict = try? JSONSerialization.jsonObject(with: reply.payload) as? [String: Any] else { return true }
+                        if let status = dict["status"] as? Bool { return status }
+                        return true
+                    }()
+                    let ok = reply.command == 0x70000011 && bodyOk
                     ProtocolTrace.shared.record(direction: "MARK", port: ports.announcement,
-                                                 data: Data((ok ? "10930 同意投屏（0x70000011）"
-                                                               : String(format: "10930 非期望应答 0x%08x", reply.command)).utf8))
+                                                 data: Data((ok ? "10930 同意投屏（0x70000011，status 通过）"
+                                                               : String(format: "10930 非期望应答 0x%08x（status=%d）", reply.command, bodyOk ? 1 : 0)).utf8))
                     return ok
                 })
             targetIP = discovered.address
@@ -723,7 +728,7 @@ final class TailingConnection: @unchecked Sendable {
 
     /// 极核新固件：HUName 形如 `ZEEHO-` + 6 位十六进制（安卓版支持的那类表）。
     static func zeehoNewFirmware(_ name: String) -> Bool {
-        name.range(of: "^ZEEHO-[A-Fa-f0-9]{6}$", options: .regularExpression) != nil
+        name.range(of: "^(ZEEHO-[A-Fa-f0-9]{6}|CFDL[0-9]{2}-[A-Fa-f0-9]{4})$", options: .regularExpression) != nil
     }
 
     private func checkLocked() throws {

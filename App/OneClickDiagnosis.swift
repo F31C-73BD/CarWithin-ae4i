@@ -193,6 +193,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -18)
         ])
         resetButtons()
+        // 1.5.81 修复：故障诊断面板初始化也要换成 8 组组合步骤，而不是完整稳定性检测目录。
+        if ae8Mode { steps = Self.faultStepDefs.map { DiagnosisRunStep(def: $0) } }
         buildRows()
         updateProgress(0)
         hintLabel.text = CWL("点「开始诊断」后先停当前投屏。")
@@ -1428,7 +1430,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         guard let modelButton else { return }
         let seriesMenus: [UIMenu] = ZeehoModelCatalog.series.map { series in
             UIMenu(title: series.title, children: series.variants.map { variant in
-                UIAction(title: variant, state: .off) { [weak self] _ in self?.applyModel(variant) }
+                // 1.5.81：标注固化状态——固定尺寸表里有就是「已固化」，否则走自适应。
+                let mark = owner?.zeehoVariantFixedSize(variant) == true ? CWL("（已固化）") : CWL("（自适应）")
+                return UIAction(title: variant + " " + mark, state: .off) { [weak self] _ in self?.applyModel(variant) }
             })
         }
         let other = UIAction(title: CWL("其他极核车型（自适应）")) { [weak self] _ in self?.applyModel("") }

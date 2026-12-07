@@ -5527,6 +5527,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         "正在投屏", "首帧", "编码", "黑帧", "关键帧", "回连", "媒体配置", "开始投屏", "超时", "失败"
     ]
 
+    /// 1.5.81：车型固化标注用——车型在固定尺寸表里就是「已固化」，否则「自适应」。
+    func zeehoVariantFixedSize(_ name: String) -> Bool {
+        Self.zeehoYearVariantSizes[name] != nil
+    }
+
+    /// 1.5.81：断线重连后保底（每次启动只做一次）：补关键帧并再触发拉帧。
+    private var didReconnectCarPlayHint = false
+
     private func log(_ message: String) {
         let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         lines.append("\(timestamp)  \(message)"); if lines.count > 5000 { lines.removeFirst(lines.count - 5000) }
@@ -5560,6 +5568,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 一键诊断头部要能看到“本次启动第几次才连上/是否连续失败”。
         if message.contains(CWL("次尝试连上仪表")) || message.contains(CWL("次连接成功")) || message.contains(CWL("已自动重连")) {
             castAttemptSummary = message
+            if message.contains(CWL("已自动重连")), !didReconnectCarPlayHint {
+                didReconnectCarPlayHint = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                    guard let self, self.running else { return }
+                    self.log(CWL("[RECON] 重连后保底：补关键帧并再次触发拉帧"))
+                    self.receiver.requestKeyFrame(reason: CWL("重连保底"))
+                    self.receiver.nudgeZeehoIfStale(threshold: 0)
+                }
+            }
         }
         if message.contains(CWL("极核首帧已发送")) { diagnosticFirstFrameSentAt = diagnosticFirstFrameSentAt ?? Date() }
         if message.contains("-12903") || message.contains("-12905") {
@@ -7838,7 +7855,7 @@ extension ReceiverViewController {
         if let name = huName {
             if name.hasPrefix("CFDL29-F200") { return true }
             if name.hasPrefix("CFDL29-FE4V") || name.hasPrefix("CFDL29-FB71") { return false }
-            if name.range(of: "^ZEEHO-[A-Fa-f0-9]{6}$", options: .regularExpression) != nil { return true }
+            if name.range(of: "^(ZEEHO-[A-Fa-f0-9]{6}|CFDL[0-9]{2}-[A-Fa-f0-9]{4})$", options: .regularExpression) != nil { return true }
         }
         if size.width >= 1800 || (size.width == 1024 && size.height == 600) { return true }
         if size.width == 1600 || (size.width == 1024 && size.height == 484) { return false }
@@ -8643,18 +8660,20 @@ extension ReceiverViewController {
         didOfferLaunchAnnouncement = true
         AnnouncementService.fetch { [weak self] item in
             guard let self, let item, item.enabled else { return }
-            // 1.5.79：标题下方小字显示当前版本与更新状态（有更新 vX / 最新版）。
-            var caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion + "）"
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let release = try? await CarWithinUpdateService.latest() {
-                    let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
-                    caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion
-                        + (release.build > installed ? " · " + CWL("有更新 v") + release.version : " · " + CWL("最新版")) + "）"
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                    guard let self, self.presentedViewController == nil else { return }
-                    self.present(FloatingTextViewController(title: item.title, caption: caption, text: item.body), animated: true)
+            // 1.5.81 修复：先弹公告（基础版本小字），版本检查结果回来再更新小字，网络慢也不挡弹窗。
+            let baseCaption = "（" + CWL("当前 App 版本：") + self.installedAppVersion + "）"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.presentedViewController == nil else { return }
+                let panel = FloatingTextViewController(title: item.title, caption: baseCaption, text: item.body)
+                self.present(panel, animated: true)
+                Task { @MainActor [weak self, weak panel] in
+                    guard let self else { return }
+                    if let release = try? await CarWithinUpdateService.latest() {
+                        let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+                        let caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion
+                            + (release.build > installed ? " · " + CWL("有更新 v") + release.version : " · " + CWL("最新版")) + "）"
+                        panel?.updateCaption(caption)
+                    }
                 }
             }
         }
@@ -11239,6 +11258,7 @@ final class FloatingTextViewController: UIViewController {
     private let buttonTitle: String
     private let compact: Bool
     private let caption: String?
+    private weak var captionLabelRef: UILabel?
 
     init(title: String, caption: String? = nil, text: String, button: String = CWL("确定"), compact: Bool = false) {
         heading = title; bodyText = text; buttonTitle = button; self.compact = compact
@@ -11246,6 +11266,12 @@ final class FloatingTextViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         modalTransitionStyle = .crossDissolve
+    }
+
+    /// 1.5.81：公告版本小字可在弹窗弹出后更新（版本检查异步返回）。
+    func updateCaption(_ text: String) {
+        captionLabelRef?.text = text
+        captionLabelRef?.isHidden = false
     }
 
     @available(*, unavailable)
@@ -11280,6 +11306,7 @@ final class FloatingTextViewController: UIViewController {
         captionLabel.textAlignment = .center
         captionLabel.numberOfLines = 1
         captionLabel.isHidden = (caption?.isEmpty != false)
+        captionLabelRef = captionLabel
 
         let text = UITextView()
         text.text = bodyText

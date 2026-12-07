@@ -905,7 +905,7 @@ enum Zeeho62Legacy {
 
         /// 极核新固件：HUName 形如 `ZEEHO-` + 6 位十六进制（安卓版支持的那类表）。
         static func zeehoNewFirmware(_ name: String) -> Bool {
-            name.range(of: "^ZEEHO-[A-Fa-f0-9]{6}$", options: .regularExpression) != nil
+            name.range(of: "^(ZEEHO-[A-Fa-f0-9]{6}|CFDL[0-9]{2}-[A-Fa-f0-9]{4})$", options: .regularExpression) != nil
         }
 
         private func checkLocked() throws {

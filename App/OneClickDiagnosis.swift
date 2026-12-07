@@ -412,6 +412,18 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var savedFaultDefaults: [String: Any] = [:]
     /// 1.5.82：8 组全部测试的结果记录（index/名称/成败/断点）。
     private var faultResults: [(index: Int, name: String, ok: Bool, stage: String)] = []
+    /// 1.5.84：失败组的断点轨迹（每 2 秒采一次）。
+    private var faultStageTrail: [String] = []
+
+    /// 1.5.84：当前断点（等级越高越接近出画）。
+    private func faultStageNow() -> (rank: Int, text: String) {
+        if owner?.diagnosticFirstFrameSentAt != nil { return (5, CWL("首帧")) }
+        if owner?.diagnosticMeterSizeTextNow != nil { return (4, CWL("媒体配置")) }
+        if owner?.diagnosticConfigSeen == true { return (3, CWL("配置通知")) }
+        if owner?.diagnosticCapabilitySeen == true { return (2, CWL("能力回执")) }
+        if owner?.diagnosticMeterNameNow != nil { return (1, CWL("HUName")) }
+        return (0, CWL("10930/握手"))
+    }
 
     private func beginFaultRun() {
         savedFaultDefaults = [
@@ -453,30 +465,47 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         let id = "fault-\(index + 1)"
         beginStep(id)
         applyFaultCombo(combo)
+        faultStageTrail.removeAll()
+        var bestRank = 0
+        var bestText = CWL("10930/握手")
+        var stageTimer: Timer?
         owner?.diagnosticStopCasting()
         schedule(1.2) { me in
             guard me.runPhase == .running else { return }
             me.owner?.diagnosticRestartCasting(keepPage: false)
             let began = Date()
-            // 1.5.82：首帧必须发生在本次启动之后，防残留时间戳造成“秒结束”。
-            me.poll(until: began.addingTimeInterval(18),
+            // 1.5.84：失败组每 2 秒记录一次断点轨迹（取走到的最远阶段）。
+            stageTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak me] _ in
+                guard let me else { return }
+                let stage = me.faultStageNow()
+                if stage.rank > bestRank { bestRank = stage.rank; bestText = stage.text }
+                if me.faultStageTrail.last != stage.text { me.faultStageTrail.append(stage.text) }
+            }
+            me.poll(until: began.addingTimeInterval(28),
                     { $0.owner?.diagnosticFirstFrameSentAt.map { $0 >= began } == true },
                     then: { m in
-                        m.faultResults.append((index, combo.name, true, CWL("投上了")))
-                        m.completeStep(id, .ok, detail: combo.name + " → " + CWL("投上了")) { mm in
-                            mm.runFaultCombo(index + 1)
+                        stageTimer?.invalidate()
+                        // 1.5.84：出画后再采样 10 秒，判断是稳定投屏还是出一下画面。
+                        m.hintLabel.text = combo.name + CWL("：出画，采样 10 秒稳定性…")
+                        m.schedule(10.0) { mm in
+                            let fps = mm.owner?.diagnosticFPS ?? 0
+                            let stable = mm.owner?.diagnosticHasVideo == true && fps > 0.5
+                            let detail = stable
+                                ? String(format: CWL("%@ → 稳定 %.1f FPS"), combo.name, fps)
+                                : String(format: CWL("%@ → 出画但 10 秒内掉线（%.1f FPS）"), combo.name, fps)
+                            mm.faultResults.append((index, combo.name, stable, stable ? CWL("稳定") : CWL("掉线")))
+                            mm.completeStep(id, stable ? .ok : .warn, detail: detail) { m2 in
+                                m2.runFaultCombo(index + 1)
+                            }
                         }
                     },
                     onTimeout: { m in
-                        let stage: String
-                        if m.owner?.diagnosticFirstFrameSentAt != nil { stage = CWL("首帧") }
-                        else if m.owner?.diagnosticMeterSizeTextNow != nil { stage = CWL("媒体配置") }
-                        else if m.owner?.diagnosticConfigSeen == true { stage = CWL("配置通知") }
-                        else if m.owner?.diagnosticCapabilitySeen == true { stage = CWL("能力回执") }
-                        else if m.owner?.diagnosticMeterNameNow != nil { stage = CWL("HUName") }
-                        else { stage = CWL("10930/握手") }
-                        m.faultResults.append((index, combo.name, false, stage))
-                        m.completeStep(id, .warn, detail: combo.name + " → " + CWL("断在 ") + stage) { mm in
+                        stageTimer?.invalidate()
+                        let stageText = bestRank > 0 ? bestText : CWL("10930/握手")
+                        let trail = m.faultStageTrail.suffix(4).joined(separator: "→")
+                        let suffix = m.faultStageTrail.count > 1 ? "（轨迹 \(trail)）" : ""
+                        m.faultResults.append((index, combo.name, false, stageText))
+                        m.completeStep(id, .warn, detail: combo.name + " → " + CWL("断在 ") + stageText + suffix) { mm in
                             mm.runFaultCombo(index + 1)
                         }
                     })
@@ -736,15 +765,25 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                     let attempt = results[g].attempts[r]
                     let ok = attempt.isSuccess
                     let fps = attempt.fps ?? 0
+                    // 1.5.84：没测到帧率时显示「已出画」，不再显示 0.0 FPS。
+                    let resultText: String
+                    if ok {
+                        resultText = fps > 0.5 ? String(format: "✓ %.1f FPS", fps) : CWL("✓ 已出画")
+                    } else {
+                        resultText = CWL("✗ 失败")
+                    }
                     cells.append(ZeehoComboCell(
                         title: title,
                         size: attempt.sizeText ?? "-",
-                        result: ok ? String(format: "✓ %.1f FPS", fps) : "✗ 失败",
+                        result: resultText,
                         level: ok ? .ok : .fail))
                 } else {
+                    let runningText = isCurrent
+                        ? String(format: CWL("进行中 %.0f FPS"), owner?.diagnosticFPS ?? 0)
+                        : CWL("待测")
                     cells.append(ZeehoComboCell(
                         title: title, size: "-",
-                        result: isCurrent ? "进行中" : "待测",
+                        result: runningText,
                         level: isCurrent ? .running : .pending))
                 }
             }

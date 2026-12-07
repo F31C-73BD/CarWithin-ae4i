@@ -8445,9 +8445,8 @@ extension ReceiverViewController {
         controller.onSubmit = { [weak self] model, issue in
             self?.performDiagnosticUpload(model: model, issue: issue)
         }
-        let nav = UINavigationController(rootViewController: controller)
-        nav.modalPresentationStyle = .pageSheet
-        (settingsNavigation ?? self).present(nav, animated: true)
+        // 1.5.84：弹窗形式展示（不再包导航控制器）。
+        (settingsNavigation ?? self).present(controller, animated: true)
     }
 
     // MARK: - 上传诊断日志（1.5.22）
@@ -8688,25 +8687,33 @@ extension ReceiverViewController {
 
     /// 1.5.82：随时查看公告（首页使用说明行按钮）。
     private func presentAnnouncementPanel() {
-        AnnouncementService.fetch { [weak self] item in
-            guard let self else { return }
-            DispatchQueue.main.async {
-                guard self.presentedViewController == nil else { return }
-                guard let item, item.enabled else {
-                    self.alert(CWL("公告"), CWL("暂无公告"))
-                    return
+        presentAnnouncementPanel(initial: AnnouncementService.cached())
+    }
+
+    /// 1.5.84：内置公告兜底 + 联网公告到达后替换（启动与首页按钮共用）。
+    private func presentAnnouncementPanel(initial: AnnouncementItem?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.presentedViewController == nil else { return }
+            let validInitial = initial.flatMap { $0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            let fallback = validInitial ?? AnnouncementItem.builtin
+            let caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion + "）"
+            let panel = FloatingTextViewController(title: fallback.title, caption: caption, text: fallback.body)
+            self.present(panel, animated: true)
+            Task { @MainActor [weak self, weak panel] in
+                guard let self else { return }
+                if let release = try? await CarWithinUpdateService.latest() {
+                    let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+                    let caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion
+                        + (release.build > installed ? " · " + CWL("有更新 v") + release.version : " · " + CWL("最新版")) + "）"
+                    panel?.updateCaption(caption)
                 }
-                let caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion + "）"
-                let panel = FloatingTextViewController(title: item.title, caption: caption, text: item.body)
-                self.present(panel, animated: true)
-                Task { @MainActor [weak self, weak panel] in
-                    guard let self else { return }
-                    if let release = try? await CarWithinUpdateService.latest() {
-                        let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
-                        let caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion
-                            + (release.build > installed ? " · " + CWL("有更新 v") + release.version : " · " + CWL("最新版")) + "）"
-                        panel?.updateCaption(caption)
-                    }
+            }
+            // 联网公告到达（含超时后返回）就替换内置/缓存内容。
+            AnnouncementService.fetch { item in
+                guard let item, item.enabled,
+                      !item.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                DispatchQueue.main.async {
+                    panel.updateContent(title: item.title, body: item.body)
                 }
             }
         }
@@ -8715,24 +8722,9 @@ extension ReceiverViewController {
     private func presentLaunchAnnouncementIfNeeded() {
         guard !didOfferLaunchAnnouncement else { return }
         didOfferLaunchAnnouncement = true
-        AnnouncementService.fetch { [weak self] item in
-            guard let self, let item, item.enabled else { return }
-            // 1.5.81 修复：先弹公告（基础版本小字），版本检查结果回来再更新小字，网络慢也不挡弹窗。
-            let baseCaption = "（" + CWL("当前 App 版本：") + self.installedAppVersion + "）"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                guard let self, self.presentedViewController == nil else { return }
-                let panel = FloatingTextViewController(title: item.title, caption: baseCaption, text: item.body)
-                self.present(panel, animated: true)
-                Task { @MainActor [weak self, weak panel] in
-                    guard let self else { return }
-                    if let release = try? await CarWithinUpdateService.latest() {
-                        let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
-                        let caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion
-                            + (release.build > installed ? " · " + CWL("有更新 v") + release.version : " · " + CWL("最新版")) + "）"
-                        panel?.updateCaption(caption)
-                    }
-                }
-            }
+        // 1.5.84：0.6 秒后直接弹（缓存/内置兜底），联网公告回来再替换，网络慢也不影响弹窗。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.presentAnnouncementPanel(initial: AnnouncementService.cached())
         }
     }
 
@@ -10911,6 +10903,8 @@ final class BugReportViewController: UIViewController, UITextViewDelegate {
     init(selected: String?) {
         self.selectedModel = selected
         super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
     }
 
     @available(*, unavailable)
@@ -10918,14 +10912,33 @@ final class BugReportViewController: UIViewController, UITextViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = CWL("一键提交BUG和建议")
-        view.backgroundColor = .systemGroupedBackground
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: CWL("取消"), style: .plain,
-                                                           target: self, action: #selector(cancel))
+        view.backgroundColor = .clear
+        let dim = UIView()
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        dim.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(dim)
+        let card = UIView()
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        card.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(card)
+
+        // 1.5.84：改弹窗样式，复用一键诊断的三段式卡片（顶部/内容/底部）。
+        let titleLabel = UILabel()
+        titleLabel.text = CWL("一键提交BUG和建议")
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        let close = UIButton(type: .system)
+        close.setTitle("×", for: .normal)
+        close.titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
+        close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), close])
+        header.axis = .horizontal
+        header.alignment = .center
 
         let modelLabel = UILabel()
         modelLabel.text = CWL("车型（必选）")
-        modelLabel.font = .preferredFont(forTextStyle: .subheadline)
+        modelLabel.font = .systemFont(ofSize: 12)
         modelLabel.textColor = .secondaryLabel
 
         modelButton.contentHorizontalAlignment = .leading
@@ -10940,42 +10953,81 @@ final class BugReportViewController: UIViewController, UITextViewDelegate {
 
         let issueLabel = UILabel()
         issueLabel.text = CWL("问题描述（必填）")
-        issueLabel.font = .preferredFont(forTextStyle: .subheadline)
+        issueLabel.font = .systemFont(ofSize: 12)
         issueLabel.textColor = .secondaryLabel
 
-        textView.font = .preferredFont(forTextStyle: .body)
-        textView.backgroundColor = .secondarySystemGroupedBackground
-        textView.layer.cornerRadius = 12
-        textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        textView.font = .systemFont(ofSize: 13.5)
+        textView.backgroundColor = .systemBackground
+        textView.layer.cornerRadius = 10
+        textView.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
         textView.delegate = self
         textView.heightAnchor.constraint(equalToConstant: 150).isActive = true
 
         placeholder.text = CWL("例如：启动后仪表黑屏；或希望增加的功能")
-        placeholder.font = .preferredFont(forTextStyle: .body)
+        placeholder.font = .systemFont(ofSize: 13.5)
         placeholder.textColor = .placeholderText
         placeholder.translatesAutoresizingMaskIntoConstraints = false
         textView.addSubview(placeholder)
         NSLayoutConstraint.activate([
-            placeholder.topAnchor.constraint(equalTo: textView.topAnchor, constant: 14),
-            placeholder.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 14),
+            placeholder.topAnchor.constraint(equalTo: textView.topAnchor, constant: 12),
+            placeholder.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 12),
             placeholder.trailingAnchor.constraint(equalTo: textView.trailingAnchor, constant: -12)
+        ])
+
+        let contentStack = UIStackView(arrangedSubviews: [modelLabel, modelButton, issueLabel, textView])
+        contentStack.axis = .vertical
+        contentStack.spacing = 8
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        let contentHost = UIView()
+        contentHost.backgroundColor = .secondarySystemBackground
+        contentHost.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(contentStack)
+        NSLayoutConstraint.activate([
+            contentStack.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 8),
+            contentStack.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 8),
+            contentStack.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -8),
+            contentStack.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -8)
         ])
 
         submitButton.setTitle(CWL("提交"), for: .normal)
         submitButton.configuration = .filled()
         submitButton.configuration?.cornerStyle = .large
-        submitButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20)
+        submitButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
+        submitButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         submitButton.addTarget(self, action: #selector(submit), for: .touchUpInside)
+        let cancelButton = UIButton(type: .system)
+        cancelButton.setTitle(CWL("取消"), for: .normal)
+        cancelButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        cancelButton.layer.borderWidth = 1
+        cancelButton.layer.borderColor = UIColor.systemGray4.cgColor
+        cancelButton.layer.cornerRadius = 10
+        cancelButton.addTarget(self, action: #selector(cancel), for: .touchUpInside)
+        let buttons = UIStackView(arrangedSubviews: [cancelButton, submitButton])
+        buttons.axis = .horizontal
+        buttons.spacing = 12
+        buttons.distribution = .fillEqually
 
-        let stack = UIStackView(arrangedSubviews: [modelLabel, modelButton, issueLabel, textView, submitButton])
-        stack.axis = .vertical
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        let body = UIStackView(arrangedSubviews: [header, contentHost, buttons])
+        body.axis = .vertical
+        body.spacing = 10
+        body.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(body)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+            dim.topAnchor.constraint(equalTo: view.topAnchor),
+            dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 340),
+            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.80),
+            body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+            header.heightAnchor.constraint(equalToConstant: 34),
+            close.widthAnchor.constraint(equalToConstant: 30),
+            buttons.heightAnchor.constraint(equalToConstant: 44)
         ])
     }
 
@@ -11277,12 +11329,34 @@ struct AnnouncementItem: Codable {
     var minBuild: Int?
     var updatedAt: String?
 
+    /// 1.5.84：随包内置公告——联网拉取失败/超时时的兜底，保证弹窗永远有正文。
+    static var builtin: AnnouncementItem {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
+        let body = """
+        【功能指引】[一键诊断]
+        • 顶部「一键诊断」：全面排查环境与投屏链路；
+        • 右侧「故障诊断」：8 组组合全测，自动定位并上传诊断包；
+        • 设置「实验区」：极核实验开关、遥测、车把音量键。
+
+        —— v\(version) 内置公告 ——
+        联网公告暂时拉取失败，先显示本内容；恢复联网后会自动替换为最新公告。
+        """
+        return AnnouncementItem(id: "builtin-\(version)", enabled: true,
+                                title: "极核专用版 v\(version)", body: body,
+                                button: nil, minBuild: nil, updatedAt: nil)
+    }
+
     var buttonTitle: String { (button?.isEmpty == false) ? button! : CWL("知道了") }
 }
 
 enum AnnouncementService {
     static let endpoint = URL(string: "http://106.13.205.116:8787/announcement.json")!
     private static let cacheKey = "launchAnnouncementCache"
+
+    static func cached() -> AnnouncementItem? {
+        guard let cached = UserDefaults.standard.data(forKey: cacheKey) else { return nil }
+        return try? JSONDecoder().decode(AnnouncementItem.self, from: cached)
+    }
 
     static func fetch(completion: @escaping (AnnouncementItem?) -> Void) {
         var request = URLRequest(url: endpoint)
@@ -11316,6 +11390,8 @@ final class FloatingTextViewController: UIViewController {
     private let compact: Bool
     private let caption: String?
     private weak var captionLabelRef: UILabel?
+    private weak var headingLabelRef: UILabel?
+    private weak var bodyLabelRef: UITextView?
 
     init(title: String, caption: String? = nil, text: String, button: String = CWL("确定"), compact: Bool = false) {
         heading = title; bodyText = text; buttonTitle = button; self.compact = compact
@@ -11329,6 +11405,18 @@ final class FloatingTextViewController: UIViewController {
     func updateCaption(_ text: String) {
         captionLabelRef?.text = text
         captionLabelRef?.isHidden = false
+    }
+
+    /// 1.5.84：内置公告弹出后，联网公告到达时替换标题和正文。
+    func updateContent(title: String, body: String) {
+        headingLabelRef?.text = title
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 2
+        bodyLabelRef?.attributedText = NSAttributedString(string: body, attributes: [
+            .font: UIFont.systemFont(ofSize: 13.5),
+            .foregroundColor: UIColor.label,
+            .paragraphStyle: style
+        ])
     }
 
     @available(*, unavailable)
@@ -11354,6 +11442,7 @@ final class FloatingTextViewController: UIViewController {
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         title.textAlignment = .center
         title.numberOfLines = 0
+        headingLabelRef = title
 
         // 1.5.79：标题下方版本小字（公告弹窗用）。
         let captionLabel = UILabel()
@@ -11376,6 +11465,7 @@ final class FloatingTextViewController: UIViewController {
         ])
         text.isEditable = false
         text.backgroundColor = .clear
+        bodyLabelRef = text
         text.textContainerInset = compact ? UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
             : UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         text.textAlignment = .left
@@ -11728,7 +11818,8 @@ final class DiagnosisGuideViewController: UIViewController {
             scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -18),
+            // 1.5.84：内容宽度锁死成框宽，只允许上下滚动，不再左右滑动。
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -18),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
         ])

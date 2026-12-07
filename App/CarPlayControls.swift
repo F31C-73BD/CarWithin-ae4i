@@ -187,7 +187,8 @@ final class ZeehoKeyTranslator: @unchecked Sendable {
 
     private static let repeatDelay: TimeInterval = 0.40
     private static let repeatInterval: TimeInterval = 0.15
-    private static let maximumRepeats = 30
+    /// 1.5.74：连发最多 8 次（约 1.6 秒）强制停，兜底“收不到松开帧”的车型。
+    private static let maximumRepeats = 8
     private static let starLongDelay: TimeInterval = 0.45
     private static let doubleTapWindow: TimeInterval = 0.28
 
@@ -298,7 +299,8 @@ final class ZeehoKeyTranslator: @unchecked Sendable {
         }
         onLog(CWL("极核按键 {1}（type={2}）→ {3}", [hex, String(type), mapped.title]))
         onControl(mapped)
-        if mapped == .knobPrevious || mapped == .knobNext {
+        // 1.5.74：只有“按下”（type=1）才启动连发；AE6 Ultra 不发松开帧，type=2 再连发会停不下来。
+        if type == 1, mapped == .knobPrevious || mapped == .knobNext {
             startRepeat(code: code, control: mapped)
         }
     }

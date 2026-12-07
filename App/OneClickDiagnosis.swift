@@ -874,13 +874,15 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         beginStep("22")
         // 第 22 步起切回真实 CarPlay 画面。
         owner?.diagnosticUpdatePage(nil)
-        poll(until: Date().addingTimeInterval(15),
+        // 1.5.74：先补一次关键帧请求，等 20 秒（AE4 Pro/iOS16 偶发 15 秒才出画）。
+        owner?.diagnosticRequestKeyframe()
+        poll(until: Date().addingTimeInterval(20),
              { $0.owner?.diagnosticHasVideo == true },
              then: { me in
                  me.completeStep("22", .ok, detail: CWL("已出画")) { me in me.runRealContent() }
              },
              onTimeout: { me in
-                 me.failStep("22", CWL("15 秒无画面"), reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
+                 me.failStep("22", CWL("20 秒无画面"), reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
              })
     }
 

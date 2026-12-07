@@ -4068,6 +4068,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if modeControl.selectedSegmentIndex != 2 { UserDefaults.standard.set(config.name, forKey: "receiverName") }
         return true
     }
+    /// 诊断用：补发一次关键帧请求（首帧等待前）。
+    func diagnosticRequestKeyframe() {
+        receiver.requestKeyFrame(reason: "诊断首帧")
+    }
+
     /// 诊断用：注入一次合成触摸，验证输入链路（仪表的实际反应需肉眼确认）。
     func diagnosticInjectTouch() -> Bool {
         guard running else { return false }

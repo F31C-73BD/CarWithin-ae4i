@@ -172,6 +172,8 @@ final class ZeehoOutput {
         private var relayPullTime = 0.0
         private var relayWriteTime = 0.0
         private var decoder: TailingH264Decoder?
+        /// 1.5.74：连续解码失败计数（成功即清零），用于持续黑屏提示。
+        private var decodeFailureCount = 0
         private var encoder: H264Encoder?
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
@@ -687,12 +689,16 @@ final class ZeehoOutput {
                     return (decoded, decodeError)
                 }
                 if let error { throw error }
-                if let image { latest = image; fresh = true }
+                if let image { latest = image; fresh = true; decodeFailureCount = 0 }
             } catch {
                 decoder?.invalidate()
                 decoder = nil
                 lock.withLock { decoded = nil; decodeError = nil }
                 waitingForIDR = true
+                decodeFailureCount += 1
+                if decodeFailureCount == 3 {
+                    onLog(CWL("解码连续失败 ×3：若持续黑屏，可试 JPEG 会话（实验）"))
+                }
                 logCodecFailure(CWL("解码"), error)
                 requestKeyframe()
             }

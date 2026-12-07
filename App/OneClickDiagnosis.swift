@@ -141,6 +141,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         scrollView.showsVerticalScrollIndicator = true
 
         progressBar.translatesAutoresizingMaskIntoConstraints = false
+        progressBar.sweepDuration = 1.6
         progressBar.heightAnchor.constraint(equalToConstant: 4).isActive = true
         hintLabel.font = .systemFont(ofSize: 12)
         hintLabel.textColor = .secondaryLabel
@@ -393,7 +394,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         steps = ae8Mode ? Self.faultStepDefs.map { DiagnosisRunStep(def: $0) }
                         : DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
         buildRows()
-        progressBar.beginFlow()
+        progressBar.setProgress(0)
         resetButtons()
         scrollView.isScrollEnabled = false
         scrollView.setContentOffset(.zero, animated: false)
@@ -862,6 +863,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         steps[index].state = state
         steps[index].detail = detail
         render(id)
+        progressBar.setProgress(progressValue)
     }
     /// 每步至少停留 1.2 秒，但不显示读秒。
     private func completeStep(_ id: String, _ state: DiagnosisStepState, detail: String = "",
@@ -878,6 +880,14 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         completeStep(id, .fail, detail: detail) { me in
             me.finishRun(outcome: .failed, reason: reason, upload: upload)
         }
+    }
+
+    /// 已跑完的步数占比（跳过/记录也算跑完）。
+    private var progressValue: CGFloat {
+        let done = steps.filter {
+            $0.state == .ok || $0.state == .warn || $0.state == .fail || $0.state == .info || $0.state == .skipped
+        }.count
+        return CGFloat(done) / CGFloat(max(1, steps.count))
     }
 
     private func pushPage() {
@@ -917,18 +927,20 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             return result
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
         let done = steps.filter {
             $0.state == .ok || $0.state == .warn || $0.state == .fail || $0.state == .info || $0.state == .skipped
         }.count
         let stepNumber = current.flatMap { c in steps.firstIndex { $0.def.id == c.def.id } }.map { $0 + 1 } ?? 0
         return ZeehoDiagnosticPage(
             title: CWL("CarWithin 一键诊断"),
-            subtitle: CWL("{1} · v{2} · 第 {3}/{4} 步", [owner?.diagnosticModelName ?? "-", version, String(stepNumber), String(steps.count)]),
+            subtitle: CWL("{1} · v{2} · 第 {3}/{4} 步", [owner?.diagnosticModelName ?? "-", "\(version)（\(build)）", String(stepNumber), String(steps.count)]),
             left: phases(leftDefs),
             right: phases(rightDefs),
             currentStepID: current?.def.id,
             currentHint: hintLabel.text ?? "",
             progressText: "\(done)/\(steps.count)",
+            progress: Double(done) / Double(max(1, steps.count)),
             comboBoard: pageSource == .comboBoard ? makeComboBoard() : nil)
     }
 
@@ -1693,7 +1705,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             uploadPending = false
         }
         resetButtons()
-        progressBar.endFlow(color: .systemBlue, filled: true)
+        progressBar.finishProgress()
     }
 
     // MARK: - 指南 / 车型
@@ -1758,81 +1770,113 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 }
 
-/// 1.5.90：统一进度条——运行中只有一道循环高光，不预估时长；结束按状态色铺满。
+/// 1.6.0：统一的细进度条。
+/// - 步骤条：`beginFlow()` 整条扫光（不预估时长），`endFlow(color:filled:)` 结束按状态色铺满或清空；
+/// - 总进度条：`setProgress(_:)` 按步数比例填充（单一颜色），光只在已完成那段里循环；`finishProgress()` 停光并保持满格。
 final class ShimmerBarView: UIView {
     private let fill = UIView()
     private let glow = UIView()
-    private lazy var fillFull = fill.widthAnchor.constraint(equalTo: widthAnchor)
-    private lazy var fillEmpty = fill.widthAnchor.constraint(equalToConstant: 0)
+    /// 0…1 的填充比例。
+    private var fraction: CGFloat = 0
     private var flowing = false
+    private var lastSweepWidth: CGFloat = -1
+    /// 扫光一圈的时长：步骤条 0.95 秒，总进度条 1.6 秒（错开，避免整屏同频抽动）。
+    var sweepDuration: TimeInterval = 0.95
 
     init() {
         super.init(frame: .zero)
         backgroundColor = .quaternaryLabel
         clipsToBounds = true
-        fill.translatesAutoresizingMaskIntoConstraints = false
-        fill.isHidden = true
+        fill.clipsToBounds = true
+        fill.backgroundColor = .clear
         glow.isHidden = true
-        glow.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.9)
+        glow.backgroundColor = UIColor.white.withAlphaComponent(0.7)
         addSubview(fill)
-        addSubview(glow)
-        fillEmpty.isActive = true
-        NSLayoutConstraint.activate([
-            fill.leadingAnchor.constraint(equalTo: leadingAnchor),
-            fill.topAnchor.constraint(equalTo: topAnchor),
-            fill.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        fill.addSubview(glow)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// 面板刚打开/重置：空条、无动效。
-    func reset() {
-        haltFlow()
-        fill.isHidden = true
-        fillFull.isActive = false
-        fillEmpty.isActive = true
-    }
+    // MARK: - 步骤条
 
     /// 运行中：整条只流动一道高光。
     func beginFlow() {
+        fraction = 1
+        fill.backgroundColor = .clear
+        glow.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.9)
         flowing = true
-        fill.isHidden = true
-        fillFull.isActive = false
-        fillEmpty.isActive = true
         glow.isHidden = false
-        setNeedsLayout()
+        lastSweepWidth = -1
+        animateFrames()
     }
 
     /// 结束：按状态色铺满，或清空（跳过/待检）。
     func endFlow(color: UIColor, filled: Bool) {
         haltFlow()
-        fill.backgroundColor = color
-        fill.isHidden = !filled
-        fillEmpty.isActive = !filled
-        fillFull.isActive = filled
-        if filled { UIView.animate(withDuration: 0.25) { self.layoutIfNeeded() } }
+        fill.backgroundColor = filled ? color : .clear
+        fraction = filled ? 1 : 0
+        animateFrames()
     }
 
-    /// 只停扫光，保留已铺满的填充（换步/收尾时用）。
+    // MARK: - 总进度条
+
+    /// 顶部总进度：按比例填充（单一蓝色），光只在已完成那段里循环。
+    func setProgress(_ value: CGFloat) {
+        fraction = min(1, max(0, value))
+        fill.backgroundColor = .systemBlue
+        glow.backgroundColor = UIColor.white.withAlphaComponent(0.7)
+        flowing = true
+        glow.isHidden = false
+        animateFrames()
+    }
+
+    /// 跑完：停光，保持满格蓝色。
+    func finishProgress() {
+        haltFlow()
+        fraction = 1
+        fill.backgroundColor = .systemBlue
+        animateFrames()
+    }
+
+    /// 面板刚打开/重置：空条、无动效。
+    func reset() {
+        haltFlow()
+        fraction = 0
+        fill.backgroundColor = .clear
+        animateFrames()
+    }
+
+    /// 只停扫光，保留填充状态（换步/收尾时用）。
     func haltFlow() {
         flowing = false
         glow.isHidden = true
         glow.layer.removeAllAnimations()
+        lastSweepWidth = -1
+    }
+
+    private func animateFrames() {
+        UIView.animate(withDuration: 0.3) { self.layoutIfNeeded() }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = bounds.height / 2
-        glow.frame = CGRect(x: 0, y: 0, width: max(6, bounds.width * 0.3), height: bounds.height)
-        guard flowing, bounds.width > 1, glow.layer.animation(forKey: "flow") == nil else { return }
+        let width = bounds.width
+        let fillWidth = width * fraction
+        fill.frame = CGRect(x: 0, y: 0, width: fillWidth, height: bounds.height)
+        let sweepWidth = max(6, fillWidth * 0.3)
+        glow.frame = CGRect(x: 0, y: 0, width: sweepWidth, height: bounds.height)
+        guard flowing, fillWidth > 1 else { return }
+        guard lastSweepWidth != fillWidth || glow.layer.animation(forKey: "flow") == nil else { return }
+        lastSweepWidth = fillWidth
+        glow.layer.removeAnimation(forKey: "flow")
         let sweep = CABasicAnimation(keyPath: "transform.translation.x")
-        sweep.fromValue = -glow.frame.width
-        sweep.toValue = bounds.width
-        sweep.duration = 0.95
+        sweep.fromValue = -sweepWidth
+        sweep.toValue = fillWidth
+        sweep.duration = sweepDuration
         sweep.repeatCount = .infinity
-        sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        sweep.timingFunction = CAMediaTimingFunction(name: .linear)
         glow.layer.add(sweep, forKey: "flow")
     }
 }

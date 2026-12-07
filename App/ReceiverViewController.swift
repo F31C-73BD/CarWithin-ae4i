@@ -8416,7 +8416,7 @@ extension ReceiverViewController {
     /// 导出诊断日志（日志页与关于页共用）。直接导出界面上的最新缓冲，
     /// 不再依赖 LocalDiagnosticLog 落盘（锁屏时写文件可能失败，导致导出内容不更新）。
     fileprivate func exportDiagnosticLog() {
-        let header = CWL("CarWithin {1}（{2}）日志", [Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-",
+        let header = CWL("CarWithin {1}（{2}）日志", ["v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"),
                                                       Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"])
         let content = header + "\n" + lines.joined(separator: "\n")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("CarWithin-diagnostics.txt")
@@ -8715,7 +8715,7 @@ extension ReceiverViewController {
 
     fileprivate func logPage() -> SettingsPageController {        let controller = page(CWL("日志")) { [unowned self] in
             [
-                SettingsSection(footer: CWL("版本 {1}（{2}）· 最近 5000 条，不含 Wi-Fi 密码和 MFi 私钥。停止 CarPlay 时会自动存档到「文件」App → 我的 iPhone → CarWithin。", [Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-", Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"]), [.view(logView)]),
+                SettingsSection(footer: CWL("版本 {1}（{2}）· 最近 5000 条，不含 Wi-Fi 密码和 MFi 私钥。停止 CarPlay 时会自动存档到「文件」App → 我的 iPhone → CarWithin。", ["v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"), Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"]), [.view(logView)]),
                 SettingsSection([.action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
                     self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
                 }, .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
@@ -8839,7 +8839,7 @@ extension ReceiverViewController {
             .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in self.exportDiagnosticLog() },
             .action(CWL("骑行打点（对照协议）"), icon: ("flag.checkered", .systemOrange)) { [unowned self] in self.presentRideMarker() },
             .info(CWL("本机仪表上报"), meterSizeText ?? CWL("未获取")),
-            .info(CWL("版本"), installedAppVersion + "（" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-") + "）"),
+            .info(CWL("版本"), "v" + installedAppVersion + "（" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-") + "）"),
             .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
             .info(CWL("MFi 身份"), identity != nil ? CWL("已载入") : CWL("未载入"))
         ])
@@ -8934,7 +8934,7 @@ extension ReceiverViewController {
         name.adjustsFontForContentSizeCategory = true
         name.accessibilityTraits.insert(.header)
         let version = UILabel()
-        version.text = CWL("版本 {1}（{2}）· 天涯过客", [String(describing: info["CFBundleShortVersionString"] as? String ?? "-"), String(describing: info["CFBundleVersion"] as? String ?? "-")])
+        version.text = CWL("版本 {1}（{2}）· 天涯过客", ["v" + String(describing: info["CFBundleShortVersionString"] as? String ?? "-"), String(describing: info["CFBundleVersion"] as? String ?? "-")])
         version.font = .preferredFont(forTextStyle: .subheadline)
         version.textColor = .secondaryLabel
         version.textAlignment = .center
@@ -11192,9 +11192,68 @@ final class BugReportViewController: UIViewController, UITextViewDelegate {
 // MARK: - 应用更新（自有服务器）
 
 
+/// 1.6.0：版本记录改为「按大版本归类」的内置摘要——离线也能看，不再逐条拉历史。
 final class VersionHistoryViewController: UITableViewController {
-    private var entries: [CarWithinHistoryEntry] = []
-    private let spinner = UIActivityIndicatorView(style: .medium)
+    private struct Group {
+        let title: String
+        let isCurrent: Bool
+        let items: [String]
+    }
+
+    private static let groups: [Group] = [
+        Group(title: "1.6.X", isCurrent: true, items: [
+            "进度条改为真实进度 + 流动光",
+            "版本号改为 1.6.0 起，构建号连续递增",
+            "版本记录改为大版本摘要"
+        ]),
+        Group(title: "1.5.X", isCurrent: false, items: [
+            "极核全系自适应，AE8 备用通道打通",
+            "一键诊断 30 多步 + 车机黑底诊断页",
+            "故障排查 10 组组合，自动上传诊断包",
+            "投屏更稳：断线自愈、首帧重试、失败降档",
+            "车把按键：长按连发、同键去重、星键三档",
+            "检查更新 + 应用内下载：续传、校验",
+            "界面：四弹窗统一、未投屏底图、注意事项"
+        ]),
+        Group(title: "1.4.X", isCurrent: false, items: [
+            "车把按键全部打通，加按键映射页",
+            "开场动画：每次播 / 只播一次",
+            "自动启动门禁 + 蓝牙预设绑定",
+            "登录改为手机号 + 验证码",
+            "AE8 完整握手后再投屏",
+            "后台保活加固"
+        ]),
+        Group(title: "1.3.X", isCurrent: false, items: [
+            "换官方最新底包重做",
+            "车型按仪表上报自动匹配，全系自适应",
+            "新增 AE4 MAX / AE5i Pro / AE4 Pro / AE8",
+            "出画修复：自动换编码、换握手、1600×770",
+            "断线重试撑 3 分钟，后台保活两档",
+            "修掉长时间投屏内存暴涨",
+            "自动抓包，补车型与版本信息",
+            "声音可选手机 / 仪表"
+        ]),
+        Group(title: "1.2.X", isCurrent: false, items: [
+            "加入仪表识别",
+            "自动重连，最多 5 次",
+            "日志带版本号",
+            "提示改大白话，失败给诊断摘要"
+        ]),
+        Group(title: "1.1.X", isCurrent: false, items: [
+            "内置 MFi 身份",
+            "车型改两级菜单，加快捷输出",
+            "连上才显示画面，全屏可退出",
+            "手动填 IP、日志导出、状态行"
+        ]),
+        Group(title: "1.0.X", isCurrent: false, items: [
+            "新增 2048×968 档",
+            "帧率 / 码率 / 画质可调，支持 45 / 50 帧",
+            "加入输入诊断"
+        ])
+    ]
+
+    /// 当前展开的分组；默认只展开「当前大版本」。
+    private var expanded: Set<Int> = [0]
 
     init() {
         super.init(style: .insetGrouped)
@@ -11208,57 +11267,50 @@ final class VersionHistoryViewController: UITableViewController {
         super.viewDidLoad()
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("完成"), style: .done,
                                                             target: self, action: #selector(closePanel))
-        spinner.startAnimating()
-        tableView.backgroundView = spinner
-        load()
+        tableView.sectionHeaderHeight = 42
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 40
     }
 
     @objc private func closePanel() { dismiss(animated: true) }
 
-    private func load() {
-        guard let url = URL(string: "http://106.13.205.116:8787/history.json") else { return }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
-            var parsed: [CarWithinHistoryEntry] = []
-            if let data,
-               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                parsed = list.compactMap { item in
-                    guard let version = item["version"] as? String else { return nil }
-                    let date = item["date"] as? String ?? ""
-                    let notes = item["notes"] as? String ?? ""
-                    return CarWithinHistoryEntry(version: version, date: date, notes: notes)
-                }
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.entries = parsed
-                self.tableView.backgroundView = parsed.isEmpty ? self.makeEmptyLabel() : nil
-                self.tableView.reloadData()
-            }
-        }.resume()
+    override func numberOfSections(in tableView: UITableView) -> Int { Self.groups.count }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        expanded.contains(section) ? Self.groups[section].items.count : 0
     }
 
-    private func makeEmptyLabel() -> UILabel {
-        let label = UILabel()
-        label.text = CWL("暂时拿不到版本记录，请检查网络")
-        label.textColor = .secondaryLabel
-        label.textAlignment = .center
-        label.numberOfLines = 0
-        return label
+    override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        let group = Self.groups[section]
+        let button = UIButton(type: .system)
+        var config = UIButton.Configuration.plain()
+        config.title = group.title + (group.isCurrent ? "  " + CWL("当前") : "")
+        config.image = UIImage(systemName: expanded.contains(section) ? "chevron.down" : "chevron.right")
+        config.imagePlacement = .trailing
+        config.imagePadding = 8
+        config.baseForegroundColor = group.isCurrent ? .systemBlue : .label
+        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+        button.configuration = config
+        button.contentHorizontalAlignment = .leading
+        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.tag = section
+        button.addTarget(self, action: #selector(toggleSection(_:)), for: .touchUpInside)
+        return button
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { 1 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { entries.count }
+    @objc private func toggleSection(_ sender: UIButton) {
+        let section = sender.tag
+        guard Self.groups.indices.contains(section) else { return }
+        if expanded.contains(section) { expanded.remove(section) } else { expanded.insert(section) }
+        tableView.reloadSections(IndexSet(integer: section), with: .automatic)
+    }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        let entry = entries[indexPath.row]
-        cell.textLabel?.text = entry.version + (entry.date.isEmpty ? "" : " · " + entry.date)
-        cell.detailTextLabel?.text = entry.notes
-        cell.detailTextLabel?.numberOfLines = 0
-        cell.detailTextLabel?.textColor = .secondaryLabel
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.textLabel?.text = "· " + Self.groups[indexPath.section].items[indexPath.row]
+        cell.textLabel?.numberOfLines = 0
+        cell.textLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        cell.textLabel?.textColor = .secondaryLabel
         cell.selectionStyle = .none
         return cell
     }
@@ -11454,6 +11506,7 @@ struct AnnouncementItem: Codable {
     /// 1.5.84：随包内置公告——联网拉取失败/超时时的兜底，保证弹窗永远有正文。
     static var builtin: AnnouncementItem {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
         let body = """
         【功能指引】[一键诊断]
         • 顶部「一键诊断」：全面排查环境与投屏链路；
@@ -11464,7 +11517,7 @@ struct AnnouncementItem: Codable {
         联网公告暂时拉取失败，先显示本内容；恢复联网后会自动替换为最新公告。
         """
         return AnnouncementItem(id: "builtin-\(version)", enabled: true,
-                                title: "极核专用版 v\(version)", body: body,
+                                title: "极核专用版 v\(version)（\(build)）", body: body,
                                 button: nil, minBuild: nil, updatedAt: nil)
     }
 

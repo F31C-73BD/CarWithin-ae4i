@@ -36,10 +36,4 @@ enum CarWithinUpdateService {
     }
 }
 
-// MARK: - 自有版本记录
-
-struct CarWithinHistoryEntry {
-    let version: String
-    let date: String
-    let notes: String
-}
+// MARK: - 自有版本记录（1.6.0 起改为内置大版本摘要，见 VersionHistoryViewController）

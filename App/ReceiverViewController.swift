@@ -5654,10 +5654,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         list.append(entry)
         if list.count > 30 { list.removeFirst(list.count - 30) }
         UserDefaults.standard.set(list, forKey: Self.zeehoPendingHUNamesKey)
-        log(CWL("[车型] 新增待确认仪表名 ") + entry)
+        log(CWL("[车型] 新增未识别仪表 ") + entry)
     }
 
-    /// 1.5.87：待确认仪表名列表（手动诊断页查看）。
+    /// 1.5.87：未识别仪表列表（手动诊断页查看）。
     func pendingZeehoHUNameText() -> String {
         let list = (UserDefaults.standard.array(forKey: Self.zeehoPendingHUNamesKey) as? [String]) ?? []
         guard !list.isEmpty else { return CWL("暂无。出现新仪表名字时会自动记录在这里。") }
@@ -8870,10 +8870,10 @@ extension ReceiverViewController {
         return SettingsSection(CWL("诊断信息"), [
             .page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in self.logPage() },
             .action(CWL("最近一次协议抓包"), icon: ("doc.text.magnifyingglass", .systemTeal)) { [unowned self] in self.openLatestProtocolTrace() },
-            // 1.5.87：待确认仪表名（攒够实车包后转白名单固化）。
-            .action(CWL("待确认仪表名"), icon: ("questionmark.circle", .systemIndigo)) { [unowned self] in
-                self.present(FloatingTextViewController(title: CWL("待确认仪表名"),
-                                                        caption: nil,
+            // 1.6.6：改名「未识别仪表」——原「待确认仪表名」用户看不懂。
+            .action(CWL("未识别仪表"), icon: ("questionmark.circle", .systemIndigo)) { [unowned self] in
+                self.present(FloatingTextViewController(title: CWL("未识别仪表"),
+                                                        caption: CWL("App 还没认出来的仪表，自动记在这"),
                                                         text: self.pendingZeehoHUNameText(),
                                                         footer: nil,
                                                         compact: true), animated: true)

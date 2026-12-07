@@ -994,7 +994,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             CWL("手机＝握手时向仪表报手机尺寸"),
             CWL("可扩展＝连接时声明支持扩展能力"),
             CWL("不扩展＝不声明支持扩展能力"),
-            CWL("旧协议＝6.2 寸老实现")
+            CWL("旧协议＝一代屏老协议")
         ]
         let label = UILabel()
         label.text = lines.joined(separator: "\n")
@@ -2365,7 +2365,9 @@ func buildDialogCard(in host: UIView,
 
     card.addSubview(header)
     card.addSubview(headerSeparator)
-    card.addSubview(fixedStack)
+    // 1.6.6 修复：没有固定内容时不要放空 UIStackView——空栈没有固有高度，
+    // 会让 contentHost 的高度无法确定（内容区塌成 0，正文整片消失）。
+    if !fixedViews.isEmpty { card.addSubview(fixedStack) }
     card.addSubview(contentHost)
     card.addSubview(footerStack)
 
@@ -2384,11 +2386,6 @@ func buildDialogCard(in host: UIView,
         headerSeparator.trailingAnchor.constraint(equalTo: card.trailingAnchor),
         headerSeparator.heightAnchor.constraint(equalToConstant: 0.5),
 
-        fixedStack.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor, constant: 8),
-        fixedStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-        fixedStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-
-        contentHost.topAnchor.constraint(equalTo: fixedStack.bottomAnchor, constant: 8),
         contentHost.leadingAnchor.constraint(equalTo: card.leadingAnchor),
         contentHost.trailingAnchor.constraint(equalTo: card.trailingAnchor),
 
@@ -2397,6 +2394,16 @@ func buildDialogCard(in host: UIView,
         footerStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
         footerStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16)
     ]
+    if fixedViews.isEmpty {
+        constraints.append(contentHost.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor))
+    } else {
+        constraints += [
+            fixedStack.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor, constant: 8),
+            fixedStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            fixedStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            contentHost.topAnchor.constraint(equalTo: fixedStack.bottomAnchor, constant: 8)
+        ]
+    }
     NSLayoutConstraint.activate(constraints)
     return card
 }

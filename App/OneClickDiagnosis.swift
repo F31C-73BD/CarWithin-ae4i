@@ -180,12 +180,6 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             banner.textColor = .systemOrange
             banner.numberOfLines = 0
             bodyViews.append(paddedHorizontal(banner))
-            let legend = UILabel()
-            legend.text = CWL("图例：报仪表尺寸＝告诉仪表「我屏幕和仪表一样大」；报手机尺寸＝「和手机一样大」。正常通道＝常规链路；备用通道＝给 10711 不回话的车用。")
-            legend.font = .systemFont(ofSize: 11)
-            legend.textColor = .secondaryLabel
-            legend.numberOfLines = 0
-            bodyViews.append(paddedHorizontal(legend))
         } else {
             // 1.6.3：勾选「5 分钟稳定性」——放车型行下面，不滚动就能看到。
             includeStabilityButton.contentHorizontalAlignment = .leading
@@ -474,16 +468,16 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private static let faultCombos: [FaultCombo] = [
-        .init(name: "正常通道·报仪表尺寸·报支持扩展", fallback: false, phoneScreen: false, noSupport: false),
-        .init(name: "正常通道·报手机尺寸·报支持扩展", fallback: false, phoneScreen: true, noSupport: false),
-        .init(name: "正常通道·报仪表尺寸·不报支持扩展", fallback: false, phoneScreen: false, noSupport: true),
-        .init(name: "正常通道·报手机尺寸·不报支持扩展", fallback: false, phoneScreen: true, noSupport: true),
-        .init(name: "备用通道·报仪表尺寸·报支持扩展", fallback: true, phoneScreen: false, noSupport: false),
-        .init(name: "备用通道·报手机尺寸·报支持扩展", fallback: true, phoneScreen: true, noSupport: false),
-        .init(name: "备用通道·报仪表尺寸·不报支持扩展", fallback: true, phoneScreen: false, noSupport: true),
-        .init(name: "备用通道·报手机尺寸·不报支持扩展", fallback: true, phoneScreen: true, noSupport: true),
-        .init(name: "老方式（旧协议）·报仪表尺寸·报支持扩展", fallback: false, phoneScreen: false, noSupport: false, legacy: true),
-        .init(name: "老方式（旧协议）·报手机尺寸·报支持扩展", fallback: false, phoneScreen: true, noSupport: false, legacy: true)
+        .init(name: "正常·仪表·可扩展", fallback: false, phoneScreen: false, noSupport: false),
+        .init(name: "正常·手机·可扩展", fallback: false, phoneScreen: true, noSupport: false),
+        .init(name: "正常·仪表·不扩展", fallback: false, phoneScreen: false, noSupport: true),
+        .init(name: "正常·手机·不扩展", fallback: false, phoneScreen: true, noSupport: true),
+        .init(name: "备用·仪表·可扩展", fallback: true, phoneScreen: false, noSupport: false),
+        .init(name: "备用·手机·可扩展", fallback: true, phoneScreen: true, noSupport: false),
+        .init(name: "备用·仪表·不扩展", fallback: true, phoneScreen: false, noSupport: true),
+        .init(name: "备用·手机·不扩展", fallback: true, phoneScreen: true, noSupport: true),
+        .init(name: "旧协议·仪表·可扩展", fallback: false, phoneScreen: false, noSupport: false, legacy: true),
+        .init(name: "旧协议·手机·可扩展", fallback: false, phoneScreen: true, noSupport: false, legacy: true)
     ]
 
     private static var faultStepDefs: [DiagnosisStepDef] {
@@ -900,6 +894,12 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         rowContainers.removeAll()
         rowDetails.removeAll()
         rowBars.removeAll()
+        // 1.6.5：故障诊断的「说明」放进可滚动区顶部，每条一行，不固定占高。
+        if ae8Mode {
+            let legend = makeFaultLegendLabel()
+            stack.addArrangedSubview(legend)
+            stack.setCustomSpacing(10, after: legend)
+        }
         var currentPhase = ""
         for (index, step) in steps.enumerated() {
             if step.def.phase != currentPhase {
@@ -971,6 +971,26 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     /// 1.6.3：阶段标题改成圆角小标签（只占文字宽度、左对齐）。
+    /// 1.6.5：故障诊断顶部「说明」——每条一行。
+    private func makeFaultLegendLabel() -> UILabel {
+        let lines = [
+            CWL("说明："),
+            CWL("正常＝走常规链路"),
+            CWL("备用＝给 10711 不回话的车用"),
+            CWL("仪表＝握手时向仪表报仪表尺寸"),
+            CWL("手机＝握手时向仪表报手机尺寸"),
+            CWL("可扩展＝连接时声明支持扩展能力"),
+            CWL("不扩展＝不声明支持扩展能力"),
+            CWL("旧协议＝6.2 寸老实现")
+        ]
+        let label = UILabel()
+        label.text = lines.joined(separator: "\n")
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .secondaryLabel
+        label.numberOfLines = 0
+        return label
+    }
+
     private func addPhase(_ text: String) {
         let pill = makePhasePill(text)
         let row = UIView()

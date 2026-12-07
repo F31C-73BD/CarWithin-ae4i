@@ -350,6 +350,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         }
         // 1.6.1：降过档就还原，下次正常投屏仍按原画质。
         owner?.diagnosticRestoreSourceSize()
+        // 1.6.2：中断/关面板也要清掉探测状态、还原实验开关（诊断只取数，不动用户设置）。
+        owner?.diagnosticClearProbe()
+        if ae8Mode { restoreFaultDefaults() }
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticPreviewPage(nil)
         runPhase = .idle
@@ -470,12 +473,47 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private var savedFaultDefaults: [String: Any] = [:]
-    /// 1.5.82：8 组全部测试的结果记录（index/名称/成败/断点）。
-    private var faultResults: [(index: Int, name: String, ok: Bool, stage: String)] = []
+    /// 1.6.2：一组组合的完整结果——基线数据 + 阶段 B 探测记录。
+    private struct FaultGroupResult {
+        enum Outcome { case ok, downgraded, failed }
+        var index: Int
+        var name: String
+        var outcome: Outcome
+        var stage: String = ""
+        var firstFrameSeconds: Double?
+        var fps: Double?
+        var bitrateMbps: Double?
+        var size: String = "-"
+        var probes: [String] = []
+    }
+    private var faultResults: [FaultGroupResult] = []
     /// 1.5.84：失败组的断点轨迹（每 2 秒采一次）。
     private var faultStageTrail: [String] = []
     /// 1.5.86：CarPlay 前置检查结果——未出画时 8 组失败要归因到 CarPlay，而不是仪表。
     private var faultCarPlayOK = true
+
+    /// 1.6.2：阶段 B 定向探测（只对「握手通了、就差画面」的组，一命中即停）。
+    private enum FaultProbe: Int, CaseIterable {
+        case frame30, sizeThreeQuarters, jpeg, frame25, sizeHalf, legacyNoSupport
+        var title: String {
+            switch self {
+            case .frame30: return CWL("帧率 30")
+            case .sizeThreeQuarters: return CWL("缩到 3/4")
+            case .jpeg: return CWL("改 JPEG")
+            case .frame25: return CWL("帧率 25")
+            case .sizeHalf: return CWL("缩到 1/2")
+            case .legacyNoSupport: return CWL("旧协议不带能力")
+            }
+        }
+    }
+    private var faultProbeIndex = 0
+    private var faultProbeGroups = 0
+    private var faultProbeDeadline: Date?
+    private var faultProbeBaseSize: InstrumentFrameSize?
+    private var faultPending: FaultGroupResult?
+    private static let faultProbeGroupLimit = 3
+    private static let faultProbeWindow: TimeInterval = 20
+    private static let faultStageBBudget: TimeInterval = 360
 
     /// 1.5.84：当前断点（等级越高越接近出画）。
     private func faultStageNow() -> (rank: Int, text: String) {
@@ -499,7 +537,19 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             "zeehoExpPhoneScreenDisplay": UserDefaults.standard.object(forKey: "zeehoExpPhoneScreenDisplay") as Any,
             "zeehoExpNoSupportFunctionEx": UserDefaults.standard.object(forKey: "zeehoExpNoSupportFunctionEx") as Any
         ]
+        // 1.6.2：把原始开关值另存一份——万一诊断中途崩溃/被杀，下次启动也能还原，绝不留下改动。
+        var snapshot: [String] = []
+        for key in ["ae8FallbackChannel", "zeehoExpPhoneScreenDisplay", "zeehoExpNoSupportFunctionEx"] {
+            if let value = UserDefaults.standard.object(forKey: key) as? Bool {
+                snapshot.append(key + "=" + (value ? "1" : "0"))
+            }
+        }
+        UserDefaults.standard.set(snapshot.joined(separator: ";"), forKey: Self.faultSwitchBackupKey)
         faultResults.removeAll()
+        faultProbeGroups = 0
+        faultProbeDeadline = nil
+        faultProbeBaseSize = nil
+        faultPending = nil
         owner?.diagnosticStopCasting()
         hintLabel.text = CWL("先做 CarPlay 前置检查，再逐组测试 10 个组合")
         runFaultCarPlayCheck()
@@ -547,7 +597,12 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         if let v = savedFaultDefaults["zeehoExpNoSupportFunctionEx"] {
             UserDefaults.standard.set(v, forKey: "zeehoExpNoSupportFunctionEx")
         }
+        // 1.6.2：还原完成就撤掉崩溃兜底标记。
+        UserDefaults.standard.removeObject(forKey: Self.faultSwitchBackupKey)
     }
+
+    /// 1.6.2：故障诊断改动过的那三个实验开关——崩溃后下次启动据此还原。
+    static let faultSwitchBackupKey = "faultDiagnosisSwitchBackup"
 
     private func runFaultCombo(_ index: Int) {
         guard runPhase == .running else { return }
@@ -558,6 +613,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         let combo = Self.faultCombos[index]
         let id = "fault-\(index + 1)"
         beginStep(id)
+        owner?.diagnosticClearProbe()
         applyFaultCombo(combo)
         owner?.diagnosticForceLegacyStack = combo.legacy
         faultStageTrail.removeAll()
@@ -583,45 +639,161 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                         // 1.5.90：出画后照样采样 10 秒；行动条只流动高光，不按这 10 秒推进。
                         m.startBar(id)
                         m.hintLabel.text = combo.name + CWL("：出画，采样 10 秒稳定性…")
+                        let firstFrame = Date().timeIntervalSince(began)
                         m.schedule(10.0) { mm in
                             let fps = mm.owner?.diagnosticFPS ?? 0
                             let stable = mm.owner?.diagnosticHasVideo == true && fps > 0.5
-                            let detail = stable
-                                ? String(format: CWL("%@ → 稳定 %.1f FPS"), combo.name, fps)
-                                : String(format: CWL("%@ → 出画但 10 秒内掉线（%.1f FPS）"), combo.name, fps)
-                            mm.faultResults.append((index, combo.name, stable, stable ? CWL("稳定") : CWL("掉线")))
-                            mm.completeStep(id, stable ? .ok : .warn, detail: detail) { m2 in
-                                m2.runFaultCombo(index + 1)
-                            }
+                            var result = FaultGroupResult(index: index, name: combo.name,
+                                                          outcome: stable ? .ok : .failed)
+                            result.firstFrameSeconds = firstFrame
+                            result.fps = fps
+                            result.bitrateMbps = mm.owner?.diagnosticBitrateMbps
+                            result.size = mm.owner?.diagnosticMeterSizeTextNow ?? "-"
+                            if !stable { result.stage = CWL("出画后掉线") }
+                            mm.finishFaultGroup(result)
                         }
                     },
                     onTimeout: { m in
                         stageTimer?.invalidate()
                         let stageText = bestRank > 0 ? bestText : CWL("10930/握手")
                         let trail = m.faultStageTrail.suffix(4).joined(separator: "→")
-                        let suffix = m.faultStageTrail.count > 1 ? "（轨迹 \(trail)）" : ""
-                        let cpNote = m.faultCarPlayOK ? "" : CWL("（CarPlay 未出画）")
-                        m.faultResults.append((index, combo.name, false, stageText))
-                        m.completeStep(id, .warn, detail: combo.name + " → " + CWL("断在 ") + stageText + suffix + cpNote) { mm in
-                            mm.runFaultCombo(index + 1)
+                        var result = FaultGroupResult(index: index, name: combo.name, outcome: .failed)
+                        result.stage = stageText + (m.faultStageTrail.count > 1 ? "（轨迹 \(trail)）" : "")
+                        // 1.6.2：握手通了、只差画面 → 进阶段 B 定向探测，而不是直接判死。
+                        if bestRank >= 2, m.faultProbeGroups < Self.faultProbeGroupLimit {
+                            m.startFaultProbes(result, combo: combo)
+                        } else {
+                            if !m.faultCarPlayOK { result.stage += CWL("（CarPlay 未出画）") }
+                            m.finishFaultGroup(result)
                         }
                     })
         }
     }
 
-    /// 1.5.82：8 组全测完——汇总 + 用最早成功的组合重连保持投屏（全部失败则留断点表）。
+    /// 1.6.2：阶段 B——对「握手通了、就差画面」的组逐档探测，一命中即停。
+    private func startFaultProbes(_ result: FaultGroupResult, combo: FaultCombo) {
+        guard runPhase == .running else { return }
+        faultProbeGroups += 1
+        faultProbeIndex = 0
+        faultProbeDeadline = Date().addingTimeInterval(Self.faultStageBBudget)
+        faultProbeBaseSize = owner?.diagnosticCurrentSourceSize
+        faultPending = result
+        hintLabel.text = combo.name + CWL("：未出画，开始逐档探测…")
+        runNextFaultProbe(combo: combo)
+    }
+
+    private func runNextFaultProbe(combo: FaultCombo) {
+        guard runPhase == .running, let pending = faultPending else { return }
+        guard faultProbeIndex < FaultProbe.allCases.count,
+              Date() < (faultProbeDeadline ?? .distantPast) else {
+            var ended = pending
+            if Date() >= (faultProbeDeadline ?? .distantPast) {
+                ended.probes.append(CWL("（阶段 B 超时，剩余档未试）"))
+            }
+            finishFaultGroup(ended)
+            return
+        }
+        let probe = FaultProbe.allCases[faultProbeIndex]
+        faultProbeIndex += 1
+        applyFaultCombo(combo)
+        owner?.diagnosticForceLegacyStack = combo.legacy
+        applyFaultProbe(probe)
+        owner?.diagnosticStopCasting()
+        schedule(1.2) { me in
+            guard me.runPhase == .running else { return }
+            me.owner?.diagnosticRestartCasting(keepPage: false)
+            let began = Date()
+            me.hintLabel.text = combo.name + CWL("：探测 ") + probe.title + CWL("…")
+            me.poll(until: began.addingTimeInterval(Self.faultProbeWindow),
+                    { $0.owner?.diagnosticFirstFrameSentAt.map { $0 >= began } == true },
+                    then: { m in
+                        let seconds = Date().timeIntervalSince(began)
+                        let fps = m.owner?.diagnosticFPS ?? 0
+                        var result = m.faultPending ?? pending
+                        result.outcome = .downgraded
+                        result.firstFrameSeconds = seconds
+                        result.fps = fps
+                        result.bitrateMbps = m.owner?.diagnosticBitrateMbps
+                        result.size = m.owner?.diagnosticMeterSizeTextNow ?? "-"
+                        result.probes.append(String(format: CWL("%@ → 出画 %.1f 秒 / %.1f FPS"), probe.title, seconds, fps))
+                        m.faultPending = result
+                        m.finishFaultGroup(result)
+                    },
+                    onTimeout: { m in
+                        var result = m.faultPending ?? pending
+                        result.probes.append(probe.title + CWL(" → 20 秒无画面"))
+                        m.faultPending = result
+                        m.runNextFaultProbe(combo: combo)
+                    })
+        }
+    }
+
+    /// 应用一档探测（只改本次会话，不写用户设置）。
+    private func applyFaultProbe(_ probe: FaultProbe) {
+        owner?.diagnosticClearProbe()
+        switch probe {
+        case .frame30:
+            owner?.diagnosticProbeFrameRate = .fps30
+        case .frame25:
+            owner?.diagnosticProbeFrameRate = .fps25
+        case .jpeg:
+            owner?.diagnosticProbeJPEG = true
+        case .sizeThreeQuarters:
+            if let base = faultProbeBaseSize, let next = base.lowered() {
+                owner?.diagnosticSetProbeSize(next, base: base)
+            }
+        case .sizeHalf:
+            if let base = faultProbeBaseSize, let next = base.lowered(factor: 0.5) {
+                owner?.diagnosticSetProbeSize(next, base: base)
+            }
+        case .legacyNoSupport:
+            UserDefaults.standard.set(true, forKey: "zeehoExpNoSupportFunctionEx")
+            owner?.diagnosticForceLegacyStack = true
+        }
+    }
+
+    /// 收尾一组：写步骤行、清探测状态、进下一组。
+    private func finishFaultGroup(_ result: FaultGroupResult) {
+        faultResults.append(result)
+        faultPending = nil
+        owner?.diagnosticClearProbe()
+        owner?.diagnosticForceLegacyStack = false
+        if let base = faultProbeBaseSize { owner?.diagnosticSetProbeSize(nil, base: base) }
+        faultProbeBaseSize = nil
+        let id = "fault-\(result.index + 1)"
+        let detail: String
+        let state: DiagnosisStepState
+        switch result.outcome {
+        case .ok:
+            detail = String(format: CWL("%@ → 稳定 %.1f FPS"), result.name, result.fps ?? 0)
+            state = .ok
+        case .downgraded:
+            detail = result.name + CWL(" → 需降档 ") + result.size + String(format: " 才出画 · %.1f FPS", result.fps ?? 0)
+            state = .warn
+        case .failed:
+            detail = result.name + " → " + CWL("断在 ") + result.stage +
+                (result.probes.isEmpty ? "" : CWL("（已试 ") + "\(result.probes.count)" + CWL(" 档）"))
+            state = .warn
+        }
+        completeStep(id, state, detail: detail) { m in m.runFaultCombo(result.index + 1) }
+    }
+
+    /// 1.6.2：10 组跑完——汇总；有「直接可用」的组合才重连保持投屏。
     private func faultSweepFinished() {
         owner?.diagnosticForceLegacyStack = false
-        let successes = faultResults.filter { $0.ok }
+        owner?.diagnosticClearProbe()
+        let successes = faultResults.filter { $0.outcome == .ok }
+        let downgraded = faultResults.filter { $0.outcome == .downgraded }
         guard !successes.isEmpty else {
-            // 1.5.86：三类结论——CarPlay 未出画 / 仪表断点 / 全部失败。
             let reason: String
-            if !faultCarPlayOK {
+            if !downgraded.isEmpty {
+                reason = String(format: CWL("没有直接可用的组合；%d 组需降档才能出画（已记录，可据此改默认值）。"), downgraded.count)
+            } else if !faultCarPlayOK {
                 reason = CWL("全部组合失败，且 CarPlay 未出画：问题在 CarPlay 侧（iOS/CarPlay 会话），不是仪表协议。")
             } else {
-                reason = CWL("10 组组合全部无法投屏，各组断点已记录。")
+                reason = CWL("10 组组合全部无法投屏，各组断点与探测记录已保存。")
             }
-            finishRun(outcome: .failed, reason: reason, upload: true)
+            finishRun(outcome: downgraded.isEmpty ? .failed : .warning, reason: reason, upload: true)
             return
         }
         let best = successes[0]
@@ -633,20 +805,44 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             guard me.runPhase == .running else { return }
             me.owner?.diagnosticRestartCasting(keepPage: false)
             let began = Date()
+            let extra = downgraded.isEmpty ? "" : String(format: CWL("；%d 组需降档"), downgraded.count)
             me.poll(until: began.addingTimeInterval(18),
                     { $0.owner?.diagnosticFirstFrameSentAt.map { $0 >= began } == true },
                     then: { m in
                         m.didStartCasting = false
                         m.finishRun(outcome: .pass,
-                                    reason: String(format: CWL("可用组合 %d/10，推荐："), successes.count) + combo.name + CWL("（已保持投屏）"),
+                                    reason: String(format: CWL("可用组合 %d/10，推荐："), successes.count) + combo.name + extra + CWL("（已保持投屏）"),
                                     upload: true)
                     },
                     onTimeout: { m in
                         m.finishRun(outcome: .warning,
-                                    reason: String(format: CWL("可用组合 %d/10，推荐："), successes.count) + combo.name + CWL("（重连未保持，可手动启动）"),
+                                    reason: String(format: CWL("可用组合 %d/10，推荐："), successes.count) + combo.name + extra + CWL("（重连未保持，可手动启动）"),
                                     upload: true)
                     })
         }
+    }
+
+    /// 1.6.2：报告里的【10 组结果】固定段（成功的、降档的、失败的都记）。
+    private func faultSummaryText() -> String {
+        guard ae8Mode, !faultResults.isEmpty else { return "" }
+        var lines: [String] = []
+        for r in faultResults.sorted(by: { $0.index < $1.index }) {
+            let outcome: String
+            switch r.outcome {
+            case .ok: outcome = "通过"
+            case .downgraded: outcome = "需降档"
+            case .failed: outcome = "失败"
+            }
+            var line = "\(r.index + 1) \(r.name) \(outcome)"
+            if let s = r.firstFrameSeconds { line += String(format: " 首帧 %.1fs", s) }
+            if let f = r.fps { line += String(format: " · %.1f FPS", f) }
+            if let b = r.bitrateMbps { line += String(format: " · %.1f Mbit/s", b) }
+            line += " · " + r.size
+            if !r.stage.isEmpty { line += " · 断在 " + r.stage }
+            lines.append(line)
+            for probe in r.probes { lines.append("    " + probe) }
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - 步骤
@@ -1702,8 +1898,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         runPhase = .finished
         pageSource = .off
         owner?.diagnosticForceLegacyStack = false
-        // 1.5.78：AE8 故障诊断全部失败时恢复用户原实验开关；成功则保留获胜组合便于复现。
-        if ae8Mode, outcome == .failed { restoreFaultDefaults() }
+        // 1.6.2：故障诊断只当提示和参考——不管成败都恢复用户原实验开关，绝不留下修改。
+        if ae8Mode { restoreFaultDefaults() }
         owner?.diagnosticComboPageProvider = nil
         owner?.diagnosticHoldAutoStart(false)
         owner?.diagnosticCancelComboSweep()
@@ -1746,7 +1942,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             sizeText: owner?.diagnosticMeterSizeTextNow,
             target: owner?.diagnosticTargetText ?? "-",
             steps: steps, outcome: outcome,
-            startedAt: startedAt ?? Date(), finishedAt: Date())
+            startedAt: startedAt ?? Date(), finishedAt: Date(),
+            faultSummary: faultSummaryText())
         lastReport = report.text()
         // 1.5.79：故障诊断成败都自动上传完整抓包（FD 包），不等用户点按钮。
         if ae8Mode, let lastReport {

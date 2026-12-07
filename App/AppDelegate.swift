@@ -11,6 +11,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         AutoStartCoordinator.shared.bootstrapOnLaunch()
         // 1.5.90：「按实测时长猜进度条」已作废，清掉旧版本留下的缓存。
         UserDefaults.standard.removeObject(forKey: "diagnosisStepDurations")
+        // 1.6.2：故障诊断若中途崩溃，下次启动把实验开关还原（诊断只取数，不动用户设置）。
+        if let backup = UserDefaults.standard.string(forKey: OneClickDiagnosisViewController.faultSwitchBackupKey),
+           !backup.isEmpty {
+            for pair in backup.split(separator: ";") {
+                let parts = pair.split(separator: "=")
+                guard parts.count == 2 else { continue }
+                UserDefaults.standard.set(parts[1] == "1", forKey: String(parts[0]))
+            }
+            UserDefaults.standard.removeObject(forKey: OneClickDiagnosisViewController.faultSwitchBackupKey)
+        }
         return true
     }
 

@@ -267,6 +267,8 @@ struct DiagnosisReport {
     let outcome: DiagnosisOutcome
     let startedAt: Date
     let finishedAt: Date
+    /// 1.6.2：故障诊断的【10 组结果】固定段（含每组基线与阶段 B 探测记录）。
+    var faultSummary: String? = nil
 
     func text() -> String {
         var lines: [String] = []
@@ -279,6 +281,11 @@ struct DiagnosisReport {
         lines.append("startedAt=\(ISO8601DateFormatter().string(from: startedAt))")
         lines.append("finishedAt=\(ISO8601DateFormatter().string(from: finishedAt))")
         lines.append("duration=\(String(format: "%.1f", finishedAt.timeIntervalSince(startedAt)))s")
+        if let faultSummary, !faultSummary.isEmpty {
+            lines.append("")
+            lines.append("[10 组结果]")
+            lines.append(contentsOf: faultSummary.split(separator: "\n", omittingEmptySubsequences: false).map(String.init))
+        }
         for (index, step) in steps.enumerated() {
             let seconds = step.duration.map { String(format: "%.1fs", $0) } ?? "-"
             let detail = step.detail.isEmpty ? "" : " \(step.detail)"

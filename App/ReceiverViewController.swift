@@ -311,6 +311,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var diagnosticSourceBeforeDowngrade: InstrumentFrameSize?
     /// 1.6.1：降档重连的时刻，用来做首帧时间戳守卫，避免把旧画面当成降档成功。
     private(set) var diagnosticDowngradeAt: Date?
+    /// 1.6.2：故障诊断阶段 B 的探测开关——只影响本次会话，结束必须清掉（不动用户设置）。
+    var diagnosticProbeFrameRate: ZeehoFrameRate?
+    var diagnosticProbeJPEG = false
+    private(set) var diagnosticProbeSize: InstrumentFrameSize?
     /// 1.5.72：协议回执标记（0x10020 会话能力 / 0x103a0 配置通知），诊断步真判定用。
     var diagnosticCapabilitySeen = false
     var diagnosticConfigSeen = false
@@ -3804,6 +3808,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.zeehoFrameRate = .fps25
                 config.zeehoBitrate = .auto
                 ReceiverConfiguration.zeehoJPEGSessionOverride = false
+            }
+            // 1.6.2：故障诊断阶段 B 的定向探测——只影响本次会话，绝不写用户设置。
+            if let rate = diagnosticProbeFrameRate {
+                config.zeehoFrameRate = rate
+                activeZeehoFrameRate = rate
+            }
+            if diagnosticProbeJPEG {
+                ReceiverConfiguration.zeehoJPEGSessionOverride = true
             }
             if diagnosticSessionActive || diagnosticComboRunning {
                 // 诊断会话：跳过开场动画，直接等 CarPlay 首帧；AE8 诊断强制新协议。
@@ -11212,6 +11224,7 @@ final class VersionHistoryViewController: UITableViewController {
 
     private static let groups: [Group] = [
         Group(title: "1.6.X", isCurrent: true, items: [
+            "故障诊断：失败组逐档探测并回传数据",
             "诊断首帧失败时自动降画质重试",
             "进度条改为真实进度 + 流动光",
             "版本号改为 1.6.0 起，构建号连续递增",
@@ -11881,6 +11894,35 @@ extension ReceiverViewController {
                      "（" + String(format: "%.1f", elapsed) + CWL(" 秒）"))
             completion(started ? next : nil)
         }
+    }
+
+    // MARK: - 1.6.2 故障诊断阶段 B 探测
+
+    /// 当前会话的源画布尺寸（探测降档时以它为基准）。
+    var diagnosticCurrentSourceSize: InstrumentFrameSize? { zeehoSourcePreset ?? zeehoAdaptiveSourceSize }
+
+    /// 当前实测码率（Mbit/s），写报告用。
+    var diagnosticBitrateMbps: Double { Double(currentZeehoBitrateBps ?? 0) / 1_000_000.0 }
+
+    /// 设置/还原探测用的画布尺寸；诊断结束必须传 nil 还原。
+    func diagnosticSetProbeSize(_ size: InstrumentFrameSize?, base: InstrumentFrameSize) {
+        diagnosticProbeSize = size
+        if let size {
+            zeehoForcedSourceSize = size
+            zeehoAdaptiveSourceSize = size
+        } else {
+            zeehoForcedSourceSize = nil
+            zeehoAdaptiveSourceSize = base
+        }
+        log(CWL("[PROBE] 画布 ") + (size?.description ?? base.description))
+    }
+
+    /// 清掉所有探测开关（阶段 B 结束/中断时调用）。
+    func diagnosticClearProbe() {
+        diagnosticProbeFrameRate = nil
+        diagnosticProbeJPEG = false
+        diagnosticProbeSize = nil
+        zeehoForcedSourceSize = nil
     }
 
     /// 1.6.1：诊断结束时还原降档前的尺寸，下次正常投屏仍按原画质。

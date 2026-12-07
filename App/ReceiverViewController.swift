@@ -741,6 +741,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let connectionHelp = UILabel()
     private let logView = UITextView()
     private let videoSurface = H264Surface()
+    /// 1.5.83：未投屏时预览框的底图（动态图片集，日夜自动切换）。
+    private let idlePreviewImageView = UIImageView()
     private let inlineVideoContainer = UIView()
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
@@ -1227,6 +1229,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         inlineVideoContainer.clipsToBounds = true
         inlineVideoContainer.layer.cornerRadius = 20
         inlineVideoContainer.layer.cornerCurve = .continuous
+        // 1.5.83：未投屏时的底图（日间白底/夜间黑底，随系统外观自动切换）。
+        idlePreviewImageView.image = UIImage(named: "ZeehoIdlePreview")
+        idlePreviewImageView.contentMode = .scaleAspectFill
+        idlePreviewImageView.clipsToBounds = true
+        idlePreviewImageView.isUserInteractionEnabled = false
+        idlePreviewImageView.translatesAutoresizingMaskIntoConstraints = false
+        inlineVideoContainer.addSubview(idlePreviewImageView)
+        NSLayoutConstraint.activate([
+            idlePreviewImageView.topAnchor.constraint(equalTo: inlineVideoContainer.topAnchor),
+            idlePreviewImageView.leadingAnchor.constraint(equalTo: inlineVideoContainer.leadingAnchor),
+            idlePreviewImageView.trailingAnchor.constraint(equalTo: inlineVideoContainer.trailingAnchor),
+            idlePreviewImageView.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor)
+        ])
         videoSurface.translatesAutoresizingMaskIntoConstraints = false
         restoreInlineVideoSurface()
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
@@ -1235,9 +1250,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoHeight.isActive = true
         stack.insertArrangedSubview(inlineVideoContainer, at: 1)
         homePreviewPlaceholder.text = CWL("等待启动投屏")
-        homePreviewPlaceholder.textColor = .secondaryLabel
-        homePreviewPlaceholder.font = .preferredFont(forTextStyle: .headline)
-        homePreviewPlaceholder.adjustsFontForContentSizeCategory = true
+        homePreviewPlaceholder.textColor = .label
+        homePreviewPlaceholder.font = .systemFont(ofSize: 15, weight: .semibold)
+        homePreviewPlaceholder.layer.shadowColor = UIColor.black.cgColor
+        homePreviewPlaceholder.layer.shadowOpacity = 0.45
+        homePreviewPlaceholder.layer.shadowRadius = 3
+        homePreviewPlaceholder.layer.shadowOffset = CGSize(width: 0, height: 1)
         homePreviewPlaceholder.translatesAutoresizingMaskIntoConstraints = false
         inlineVideoContainer.addSubview(homePreviewPlaceholder)
         NSLayoutConstraint.activate([
@@ -3486,6 +3504,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let showVideo = displayedVideo && ready && (streaming || !waitsForExternalOutput)
         inlineVideoContainer.isHidden = home ? false : !showVideo
         videoSurface.isHidden = !showVideo
+        // 1.5.83：出画面或测试图/诊断页覆盖时隐藏底图。
+        idlePreviewImageView.isHidden = showVideo || testing
         homePreviewPlaceholder.isHidden = showVideo || testing
         switch castPhase {
         case .connecting:
@@ -3640,6 +3660,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homePreviewCaption.isHidden = !isHome
         inlineVideoContainer.isHidden = !isHome && !displayedVideo
         homePreviewPlaceholder.isHidden = displayedVideo
+        idlePreviewImageView.isHidden = displayedVideo
         zeehoCard.isHidden = true
         refreshOverview()
         if !running {
@@ -5196,6 +5217,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshInlinePreview()
         videoSurface.reset(); inlineVideoContainer.isHidden = !showsUnifiedHome
         homePreviewPlaceholder.isHidden = false
+        idlePreviewImageView.isHidden = false
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
         modeControl.isEnabled = true

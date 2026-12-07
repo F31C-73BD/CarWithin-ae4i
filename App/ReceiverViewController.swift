@@ -4080,6 +4080,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return diagnosticKeySamples
     }
 
+    /// 1.5.76：断线自愈——30 秒内连续 3 次“会话失效/解码连续失败/会话关闭”信号触发一次。
+    private var healTroubleTimes: [TimeInterval] = []
+    private var lastHealAt: TimeInterval = 0
+
+    private func performZeehoSelfHeal() {
+        guard running else { return }
+        log(CWL("[HEAL] 断线自愈：补发开始投屏 + 关键帧，3 秒后仍无首帧则仅重连仪表"))
+        receiver.reassertZeeho(reason: CWL("断线自愈"))
+        receiver.requestKeyFrame(reason: CWL("断线自愈"))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.running else { return }
+            self.receiver.nudgeZeehoIfStale(threshold: 0)
+        }
+    }
+
     /// 1.5.75：把诊断页渲染到手机预览框，显示内容与仪表一致（1 秒 1 帧节流，避免耗电）。
     private var lastPagePreviewAt: TimeInterval = 0
     func diagnosticPreviewPage(_ page: ZeehoDiagnosticPage?) {
@@ -5105,6 +5120,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             castPreflightPassed = false
             pendingTestPatternOverride = nil
             didAutoSkip10930 = false
+            healTroubleTimes.removeAll()
+            lastHealAt = 0
             castPreflightStartedAt = nil
         }
         testingCasting = false
@@ -5523,6 +5540,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if message.contains("会话能力 0x00010020") { diagnosticCapabilitySeen = true }
         if message.contains("FTP 配置通知 0x103a0") { diagnosticConfigSeen = true }
+        // 1.5.76：断线自愈信号采集（只收会话失效类，普通日志不触发）。
+        if message.contains("编码器会话失效") || message.contains("解码连续失败") || message.contains("仪表会话已关闭") {
+            let now = ProcessInfo.processInfo.systemUptime
+            healTroubleTimes.append(now)
+            healTroubleTimes.removeAll { now - $0 > 30 }
+            if healTroubleTimes.count >= 3, running, !testingCasting, !zeehoTestRunning, now - lastHealAt > 60 {
+                lastHealAt = now
+                healTroubleTimes.removeAll()
+                performZeehoSelfHeal()
+            }
+        }
         if diagnosticKeyListenActive,
            message.contains("0x10350") || message.contains("媒体按键 0x20") || message.contains("极核按键") {
             if diagnosticKeySamples.count < 40 { diagnosticKeySamples.append(message) }

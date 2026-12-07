@@ -880,15 +880,26 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         // 第 22 步起切回真实 CarPlay 画面。
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticPreviewPage(nil)
-        // 1.5.74：先补一次关键帧请求，等 20 秒（AE4 Pro/iOS16 偶发 15 秒才出画）。
+        // 1.5.74：先补一次关键帧请求。
         owner?.diagnosticRequestKeyframe()
-        poll(until: Date().addingTimeInterval(20),
+        waitFirstFrame(attempt: 1)
+    }
+
+    /// 1.5.76：首帧阶梯——第一轮等 20 秒，失败补关键帧再等 15 秒，两次都失败才判 fail。
+    private func waitFirstFrame(attempt: Int) {
+        poll(until: Date().addingTimeInterval(attempt == 1 ? 20 : 15),
              { $0.owner?.diagnosticHasVideo == true },
              then: { me in
-                 me.completeStep("22", .ok, detail: CWL("已出画")) { me in me.runRealContent() }
+                 me.completeStep("22", .ok, detail: CWL("已出画")) { m in m.runRealContent() }
              },
              onTimeout: { me in
-                 me.failStep("22", CWL("20 秒无画面"), reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
+                 if attempt == 1 {
+                     me.hintLabel.text = CWL("仍未出画：补发关键帧并重试一次…")
+                     me.owner?.diagnosticRequestKeyframe()
+                     me.waitFirstFrame(attempt: 2)
+                 } else {
+                     me.failStep("22", CWL("35 秒无画面"), reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
+                 }
              })
     }
 

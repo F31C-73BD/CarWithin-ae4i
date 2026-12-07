@@ -62,7 +62,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         // header：一键诊断（左）+ 排查指南（中）+ ×（右）
         let title = UILabel()
         title.text = ae8Mode ? CWL("故障诊断") : CWL("稳定性检测")
-        title.font = .preferredFont(forTextStyle: .title3)
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
         title.translatesAutoresizingMaskIntoConstraints = false
         guideButton.setTitle(CWL("排查指南"), for: .normal)
         guideButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
@@ -109,6 +109,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             let ae8Button = UIButton(type: .system)
             ae8Button.setTitle(CWL("故障诊断"), for: .normal)
             ae8Button.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            ae8Button.backgroundColor = .systemOrange
+            ae8Button.setTitleColor(.white, for: .normal)
+            ae8Button.layer.cornerRadius = 12
+            ae8Button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
             ae8Button.setContentHuggingPriority(.required, for: .horizontal)
             ae8Button.setContentCompressionResistancePriority(.required, for: .horizontal)
             ae8Button.addTarget(self, action: #selector(presentAE8Diagnosis), for: .touchUpInside)
@@ -127,16 +131,16 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         progressBar.progressTintColor = .systemBlue
         progressBar.trackTintColor = .systemGray5
         progressBar.translatesAutoresizingMaskIntoConstraints = false
-        hintLabel.font = .preferredFont(forTextStyle: .caption1)
+        hintLabel.font = .systemFont(ofSize: 12)
         hintLabel.textColor = .secondaryLabel
         hintLabel.numberOfLines = 2
 
-        primaryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        primaryButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         primaryButton.setTitleColor(.white, for: .normal)
         primaryButton.layer.cornerRadius = 10
         primaryButton.addTarget(self, action: #selector(primaryTapped), for: .touchUpInside)
         secondaryButton.setTitle(CWL("关闭"), for: .normal)
-        secondaryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        secondaryButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         secondaryButton.layer.borderWidth = 1
         secondaryButton.layer.borderColor = UIColor.systemGray4.cgColor
         secondaryButton.layer.cornerRadius = 10
@@ -150,7 +154,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         if ae8Mode {
             let banner = UILabel()
             banner.text = CWL("故障诊断：车型可选（默认当前车型），逐组「重握手 → 等首帧」试投屏，成功即停；无论成败自动上传完整抓包。")
-            banner.font = .preferredFont(forTextStyle: .footnote)
+            banner.font = .systemFont(ofSize: 12)
             banner.textColor = .systemOrange
             banner.numberOfLines = 0
             bodyViews.insert(banner, at: 2)
@@ -184,9 +188,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             scrollView.heightAnchor.constraint(equalToConstant: 230),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -10),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -18),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -10)
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -18)
         ])
         resetButtons()
         buildRows()
@@ -215,7 +219,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         let thumb = max(28, track * (scrollView.bounds.height / scrollView.contentSize.height))
         let y = scrollView.contentOffset.y / content * (track - thumb)
         let frameInHost = scrollView.convert(scrollView.bounds, to: host)
-        scrollIndicator.frame = CGRect(x: frameInHost.maxX - 6, y: frameInHost.minY + y, width: 4, height: thumb)
+        scrollIndicator.frame = CGRect(x: frameInHost.maxX - 6, y: frameInHost.minY + y, width: 3, height: thumb)
         scrollIndicator.isHidden = false
     }
 
@@ -478,17 +482,17 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             }
             let number = UILabel()
             number.text = "\(index + 1)"
-            number.font = .systemFont(ofSize: 12)
+            number.font = .systemFont(ofSize: 11)
             number.textColor = .tertiaryLabel
             number.textAlignment = .right
             number.widthAnchor.constraint(equalToConstant: 22).isActive = true
             let name = UILabel()
             name.text = step.def.title
-            name.font = .preferredFont(forTextStyle: .subheadline)
+            name.font = .systemFont(ofSize: 13)
             name.numberOfLines = 1
             name.lineBreakMode = .byTruncatingTail
             let state = UILabel()
-            state.font = .systemFont(ofSize: 12)
+            state.font = .systemFont(ofSize: 11.5, weight: .semibold)
             state.textAlignment = .right
             state.numberOfLines = 1
             state.lineBreakMode = .byTruncatingTail
@@ -507,7 +511,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func addPhase(_ text: String) {
         let label = UILabel()
         label.text = text
-        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.font = .systemFont(ofSize: 12.5, weight: .bold)
         label.textColor = .secondaryLabel
         stack.addArrangedSubview(label)
         stack.setCustomSpacing(7, after: label)

@@ -2087,7 +2087,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeStartButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 18)
 
         homeTestButton.configuration = .tinted()
-        homeTestButton.configuration?.title = CWL("稳定性检测")
+        homeTestButton.configuration?.title = CWL("一键诊断")
         homeTestButton.configuration?.baseForegroundColor = .systemBlue
         homeTestButton.configuration?.cornerStyle = .large
         homeTestButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 18)
@@ -2128,7 +2128,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         usageTitle.adjustsFontForContentSizeCategory = true
         let selfCheck = UIButton(type: .system)
         selfCheck.configuration = .bordered()
-        selfCheck.configuration?.title = CWL("稳定性检测")
+        selfCheck.configuration?.title = CWL("一键诊断")
         selfCheck.configuration?.baseForegroundColor = .systemOrange
         selfCheck.configuration?.cornerStyle = .capsule
         selfCheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
@@ -2251,7 +2251,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStartButton.isEnabled = true
             homeStartButton.configuration?.title = CWL("取消等待")
             homeStartButton.configuration?.image = UIImage(systemName: "xmark")
-            homeTestButton.configuration?.title = CWL("稳定性检测")
+            homeTestButton.configuration?.title = CWL("一键诊断")
             homeTestButton.isEnabled = false
             return
         }
@@ -2279,7 +2279,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
             homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
         }
-        homeTestButton.configuration?.title = CWL("稳定性检测")
+        homeTestButton.configuration?.title = CWL("一键诊断")
         homeTestButton.isEnabled = outputMode.zeehoProfile != nil
     }
 
@@ -11268,7 +11268,7 @@ final class FloatingTextViewController: UIViewController {
 
         let title = UILabel()
         title.text = heading
-        title.font = compact ? .systemFont(ofSize: 17, weight: .semibold) : .preferredFont(forTextStyle: .title3)
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
         title.textAlignment = .center
         title.numberOfLines = 0
 
@@ -11283,17 +11283,13 @@ final class FloatingTextViewController: UIViewController {
 
         let text = UITextView()
         text.text = bodyText
-        if compact {
-            let style = NSMutableParagraphStyle()
-            style.lineSpacing = 2
-            text.attributedText = NSAttributedString(string: bodyText, attributes: [
-                .font: UIFont.systemFont(ofSize: 13.5),
-                .foregroundColor: UIColor.label,
-                .paragraphStyle: style
-            ])
-        } else {
-            text.font = .preferredFont(forTextStyle: .body)
-        }
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 2
+        text.attributedText = NSAttributedString(string: bodyText, attributes: [
+            .font: UIFont.systemFont(ofSize: 13.5),
+            .foregroundColor: UIColor.label,
+            .paragraphStyle: style
+        ])
         text.isEditable = false
         text.backgroundColor = .clear
         text.textContainerInset = compact ? UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
@@ -11303,7 +11299,7 @@ final class FloatingTextViewController: UIViewController {
 
         let button = UIButton(type: .system)
         button.setTitle(buttonTitle, for: .normal)
-        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         button.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [title, captionLabel, text, button])
@@ -11542,7 +11538,7 @@ final class DiagnosisGuideViewController: UIViewController {
 
         let title = UILabel()
         title.text = CWL("排查指南")
-        title.font = .systemFont(ofSize: 20, weight: .bold)
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
         let close = UIButton(type: .system)
         close.setTitle("×", for: .normal)
         close.titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
@@ -11553,7 +11549,7 @@ final class DiagnosisGuideViewController: UIViewController {
 
         let subtitle = UILabel()
         subtitle.text = CWL("按步骤查看失败原因和解决办法")
-        subtitle.font = .systemFont(ofSize: 12)
+        subtitle.font = .systemFont(ofSize: 11.5)
         subtitle.textColor = .secondaryLabel
 
         stack.axis = .vertical
@@ -11600,7 +11596,7 @@ final class DiagnosisGuideViewController: UIViewController {
 
         let confirm = UIButton(type: .system)
         confirm.setTitle(CWL("确定"), for: .normal)
-        confirm.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        confirm.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         confirm.backgroundColor = .systemBlue
         confirm.setTitleColor(.white, for: .normal)
         confirm.layer.cornerRadius = 10
@@ -11630,7 +11626,7 @@ final class DiagnosisGuideViewController: UIViewController {
             scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -18),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
         ])

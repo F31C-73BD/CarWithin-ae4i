@@ -11224,6 +11224,7 @@ final class VersionHistoryViewController: UITableViewController {
 
     private static let groups: [Group] = [
         Group(title: "1.6.X", isCurrent: true, items: [
+            "诊断文案改人话，5 分钟稳定性可选",
             "故障诊断：失败组逐档探测并回传数据",
             "诊断首帧失败时自动降画质重试",
             "进度条改为真实进度 + 流动光",

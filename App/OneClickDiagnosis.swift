@@ -45,6 +45,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var faultSelectedModel: String?
     /// 1.6.1：第 22 步降档后的尺寸（写进报告）。
     private var downgradeSize: String?
+    /// 1.6.3：稳定性检测面板的「包含 5 分钟稳定性」勾选（默认不勾、不记忆）。
+    private let includeStabilityButton = UIButton(type: .system)
+    private var includeStability = false
 
     init(owner: ReceiverViewController, ae8Mode: Bool = false) {
         self.owner = owner
@@ -169,15 +172,32 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         contentHost.backgroundColor = .secondarySystemBackground
         contentHost.translatesAutoresizingMaskIntoConstraints = false
         contentHost.addSubview(scrollView)
-        var bodyViews: [UIView] = [header, modelRow, contentHost, progressBar, hintLabel, buttons]
+        var bodyViews: [UIView] = [header, modelRow]
         if ae8Mode {
             let banner = UILabel()
-            banner.text = CWL("故障诊断：车型可选，10 组组合全部测试（含 2 组旧协议），每组干净重握手等首帧；成败自动上传完整抓包。")
+            banner.text = CWL("诊断约 6–12 分钟，中途会反复断屏，属正常。请保持 App 在前台。")
             banner.font = .systemFont(ofSize: 12)
             banner.textColor = .systemOrange
             banner.numberOfLines = 0
-            bodyViews.insert(banner, at: 2)
+            bodyViews.append(banner)
+            let legend = UILabel()
+            legend.text = CWL("图例：报仪表尺寸＝告诉仪表「我屏幕和仪表一样大」；报手机尺寸＝「和手机一样大」。正常通道＝常规链路；备用通道＝给 10711 不回话的车用。")
+            legend.font = .systemFont(ofSize: 11)
+            legend.textColor = .secondaryLabel
+            legend.numberOfLines = 0
+            bodyViews.append(legend)
+        } else {
+            // 1.6.3：勾选「5 分钟稳定性」——放车型行下面，不滚动就能看到。
+            includeStabilityButton.contentHorizontalAlignment = .leading
+            includeStabilityButton.tintColor = .systemBlue
+            includeStabilityButton.titleLabel?.font = .systemFont(ofSize: 12)
+            includeStabilityButton.setTitleColor(.secondaryLabel, for: .normal)
+            includeStabilityButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+            includeStabilityButton.addTarget(self, action: #selector(toggleStabilityInclude), for: .touchUpInside)
+            includeStabilityButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            bodyViews.append(includeStabilityButton)
         }
+        bodyViews += [contentHost, progressBar, hintLabel, buttons]
         let body = UIStackView(arrangedSubviews: bodyViews)
         body.axis = .vertical
         body.spacing = 8
@@ -198,7 +218,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             card.widthAnchor.constraint(equalToConstant: 340),
-            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.80),
+            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.84),
             body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
@@ -220,7 +240,27 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         if ae8Mode { steps = Self.faultStepDefs.map { DiagnosisRunStep(def: $0) } }
         buildRows()
         progressBar.reset()
-        hintLabel.text = CWL("点「开始诊断」后先停当前投屏。")
+        if ae8Mode {
+            hintLabel.text = CWL("点「开始诊断」后逐组干净重握手试投屏，成功即停。")
+        } else {
+            refreshStabilityToggle()
+        }
+    }
+
+    /// 1.6.3：切换「包含 5 分钟稳定性」，并把预计时长写进提示。
+    @objc private func toggleStabilityInclude() {
+        includeStability.toggle()
+        refreshStabilityToggle()
+    }
+
+    private func refreshStabilityToggle() {
+        includeStabilityButton.setImage(
+            UIImage(systemName: includeStability ? "checkmark.square.fill" : "square"), for: .normal)
+        includeStabilityButton.setTitle("  " + CWL("包含 5 分钟稳定性") + CWL("（再多 5 分钟）"), for: .normal)
+        guard runPhase == .idle else { return }
+        hintLabel.text = includeStability
+            ? CWL("诊断约 8–11 分钟（含 5 分钟稳定性），中途会短暂断屏，属正常。点「开始诊断」后先停当前投屏。")
+            : CWL("诊断约 3–6 分钟，中途会短暂断屏，属正常。点「开始诊断」后先停当前投屏。")
     }
 
     override func viewDidLayoutSubviews() {
@@ -365,8 +405,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         lastReport = nil
         buildRows()
         progressBar.reset()
-        hintLabel.text = ae8Mode ? CWL("点「开始诊断」后逐组干净重握手试投屏，成功即停。")
-                                 : CWL("点「开始诊断」后先停当前投屏。")
+        if ae8Mode {
+            hintLabel.text = CWL("点「开始诊断」后逐组干净重握手试投屏，成功即停。")
+        } else {
+            refreshStabilityToggle()
+        }
         scrollView.isScrollEnabled = true
         DispatchQueue.main.async { [weak self] in
             self?.scrollView.setContentOffset(.zero, animated: false)
@@ -376,7 +419,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func confirmSafety() {
         let alert = UIAlertController(title: CWL("开始诊断前"),
-                                      message: CWL("诊断会中断当前投屏，请停车操作。确认后先停止现有投屏。"),
+                                      message: CWL("诊断会中断当前投屏，请停车操作。确认后先停止现有投屏。\n诊断期间会反复断屏，属正常；故障诊断约 6–12 分钟，稳定性检测约 3–6 分钟。"),
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: CWL("开始"), style: .default) { [weak self] _ in
@@ -430,16 +473,16 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private static let faultCombos: [FaultCombo] = [
-        .init(name: "常规·仪表屏·带能力", fallback: false, phoneScreen: false, noSupport: false),
-        .init(name: "常规·手机屏·带能力", fallback: false, phoneScreen: true, noSupport: false),
-        .init(name: "常规·仪表屏·不带能力", fallback: false, phoneScreen: false, noSupport: true),
-        .init(name: "常规·手机屏·不带能力", fallback: false, phoneScreen: true, noSupport: true),
-        .init(name: "备用·仪表屏·带能力", fallback: true, phoneScreen: false, noSupport: false),
-        .init(name: "备用·手机屏·带能力", fallback: true, phoneScreen: true, noSupport: false),
-        .init(name: "备用·仪表屏·不带能力", fallback: true, phoneScreen: false, noSupport: true),
-        .init(name: "备用·手机屏·不带能力", fallback: true, phoneScreen: true, noSupport: true),
-        .init(name: "旧协议·仪表屏·带能力", fallback: false, phoneScreen: false, noSupport: false, legacy: true),
-        .init(name: "旧协议·手机屏·带能力", fallback: false, phoneScreen: true, noSupport: false, legacy: true)
+        .init(name: "正常通道·报仪表尺寸·报支持扩展", fallback: false, phoneScreen: false, noSupport: false),
+        .init(name: "正常通道·报手机尺寸·报支持扩展", fallback: false, phoneScreen: true, noSupport: false),
+        .init(name: "正常通道·报仪表尺寸·不报支持扩展", fallback: false, phoneScreen: false, noSupport: true),
+        .init(name: "正常通道·报手机尺寸·不报支持扩展", fallback: false, phoneScreen: true, noSupport: true),
+        .init(name: "备用通道·报仪表尺寸·报支持扩展", fallback: true, phoneScreen: false, noSupport: false),
+        .init(name: "备用通道·报手机尺寸·报支持扩展", fallback: true, phoneScreen: true, noSupport: false),
+        .init(name: "备用通道·报仪表尺寸·不报支持扩展", fallback: true, phoneScreen: false, noSupport: true),
+        .init(name: "备用通道·报手机尺寸·不报支持扩展", fallback: true, phoneScreen: true, noSupport: true),
+        .init(name: "老方式（旧协议）·报仪表尺寸·报支持扩展", fallback: false, phoneScreen: false, noSupport: false, legacy: true),
+        .init(name: "老方式（旧协议）·报手机尺寸·报支持扩展", fallback: false, phoneScreen: true, noSupport: false, legacy: true)
     ]
 
     private static var faultStepDefs: [DiagnosisStepDef] {
@@ -550,6 +593,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         faultProbeDeadline = nil
         faultProbeBaseSize = nil
         faultPending = nil
+        // 1.6.3：故障诊断从空条开始，之后每完成一组推进一格。
+        progressBar.setProgress(0)
         owner?.diagnosticStopCasting()
         hintLabel.text = CWL("先做 CarPlay 前置检查，再逐组测试 10 个组合")
         runFaultCarPlayCheck()
@@ -1838,7 +1883,14 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                 ? CWL("3/3 首帧正常")
                 : CWL("{1}/3 首帧失败", [String(rapidFailures)])
             completeStep("rapid", rapidFailures == 0 ? .ok : .warn, detail: detail) { me in
-                me.runStability()
+                // 1.6.3：没勾选就跳过 5 分钟稳定性，直接进汇总。
+                if me.includeStability {
+                    me.runStability()
+                } else {
+                    me.completeStep("stability", .skipped, detail: CWL("未勾选，已跳过")) { m in
+                        m.runUploadSummary()
+                    }
+                }
             }
             return
         }
@@ -2103,6 +2155,8 @@ final class ShimmerBarView: UIView {
     }
 
     private func animateFrames() {
+        // 1.6.3 修复：比例是自己画的，必须显式标记「需要重排」，否则顶部总进度条永远不刷新。
+        setNeedsLayout()
         UIView.animate(withDuration: 0.3) { self.layoutIfNeeded() }
     }
 

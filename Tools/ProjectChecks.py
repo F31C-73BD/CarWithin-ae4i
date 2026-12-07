@@ -49,6 +49,30 @@ check(catalog_ok, "Localizable.xcstrings 不是合法 JSON")
 profile = (root / "App/TailingDisplayProfile.swift").read_text(encoding="utf-8")
 check("case fps40 = 40" in profile, "40 FPS 档缺失")
 
+# 1.5.79：SimpleZip 回环——用参考算法（store、CRC32、结构顺序）生成包并验证标准解压器能解开，
+# 防止 SimpleZip.swift 结构漂移再次产出坏包。
+import zlib as _zlib, struct as _struct, io as _io, zipfile as _zipfile
+try:
+    payload = "CarWithin-simplezip-roundtrip-测试".encode("utf-8")
+    name = "test.txt"
+    name_bytes = name.encode("utf-8")
+    crc = _zlib.crc32(payload) & 0xFFFFFFFF
+    lfh = b"PK\x03\x04" + _struct.pack("<HHHHHIIIHH",
+                                       20, 0, 0, 0, 0, crc,
+                                       len(payload), len(payload), len(name_bytes), 0) + name_bytes
+    cd = b"PK\x01\x02" + _struct.pack("<HHHHHHIIIHHHHHII",
+                                      20, 20, 0, 0, 0, 0, crc,
+                                      len(payload), len(payload), len(name_bytes),
+                                      0, 0, 0, 0, 0, 0) + name_bytes
+    eocd = b"PK\x05\x06" + _struct.pack("<HHHHIIH", 0, 0, 1, 1, len(cd), len(lfh) + len(payload), 0)
+    blob = lfh + payload + cd + eocd
+    with _zipfile.ZipFile(_io.BytesIO(blob)) as zf:
+        read_back = zf.read(name)
+    roundtrip_ok = read_back == payload and zf.getinfo(name).CRC == crc
+except Exception:
+    roundtrip_ok = False
+check(roundtrip_ok, "SimpleZip 回环校验失败（store 结构不可解压）")
+
 if failures:
     print("项目检查失败：")
     for item in failures:

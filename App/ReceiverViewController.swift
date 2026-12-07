@@ -8636,13 +8636,24 @@ extension ReceiverViewController {
         (settingsNavigation ?? self).present(alert, animated: true)
     }
 
-    private func presentLaunchAnnouncementIfNeeded() {        guard !didOfferLaunchAnnouncement else { return }
+    private func presentLaunchAnnouncementIfNeeded() {
+        guard !didOfferLaunchAnnouncement else { return }
         didOfferLaunchAnnouncement = true
         AnnouncementService.fetch { [weak self] item in
             guard let self, let item, item.enabled else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                guard self.presentedViewController == nil else { return }
-                self.present(FloatingTextViewController(title: item.title, text: item.body), animated: true)
+            // 1.5.79：标题下方小字显示当前版本与更新状态（有更新 vX / 最新版）。
+            var caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion + "）"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let release = try? await CarWithinUpdateService.latest() {
+                    let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+                    caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion
+                        + (release.build > installed ? " · " + CWL("有更新 v") + release.version : " · " + CWL("最新版")) + "）"
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    guard let self, self.presentedViewController == nil else { return }
+                    self.present(FloatingTextViewController(title: item.title, caption: caption, text: item.body), animated: true)
+                }
             }
         }
     }
@@ -11225,9 +11236,11 @@ final class FloatingTextViewController: UIViewController {
     private let bodyText: String
     private let buttonTitle: String
     private let compact: Bool
+    private let caption: String?
 
-    init(title: String, text: String, button: String = CWL("确定"), compact: Bool = false) {
+    init(title: String, caption: String? = nil, text: String, button: String = CWL("确定"), compact: Bool = false) {
         heading = title; bodyText = text; buttonTitle = button; self.compact = compact
+        self.caption = caption
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         modalTransitionStyle = .crossDissolve
@@ -11257,6 +11270,15 @@ final class FloatingTextViewController: UIViewController {
         title.textAlignment = .center
         title.numberOfLines = 0
 
+        // 1.5.79：标题下方版本小字（公告弹窗用）。
+        let captionLabel = UILabel()
+        captionLabel.text = caption ?? ""
+        captionLabel.font = .systemFont(ofSize: 11)
+        captionLabel.textColor = .secondaryLabel
+        captionLabel.textAlignment = .center
+        captionLabel.numberOfLines = 1
+        captionLabel.isHidden = (caption?.isEmpty != false)
+
         let text = UITextView()
         text.text = bodyText
         if compact {
@@ -11282,7 +11304,7 @@ final class FloatingTextViewController: UIViewController {
         button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         button.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [title, text, button])
+        let stack = UIStackView(arrangedSubviews: [title, captionLabel, text, button])
         stack.axis = .vertical
         stack.spacing = compact ? 8 : 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -11471,6 +11493,8 @@ extension ReceiverViewController {
         cancelZeehoComboTest()
     }
 
+    /// 1.5.79：诊断上传包名标签（稳定性检测 / 故障诊断）。
+    var diagnosticUploadLabel = CWL("稳定性检测")
     func diagnosticUpload(_ report: String) {
         // 同一份报告 60 秒内只传一次，避免连点/重试造成重复包。
         if diagnosticLastReport == report, let last = diagnosticLastUploadAt,
@@ -11482,7 +11506,7 @@ extension ReceiverViewController {
         diagnosticLastUploadAt = Date()
         StructuredEventLog.shared.record("diagnosis.result", ["report": report])
         log("[DIAG] " + report.replacingOccurrences(of: "\n", with: " | "))
-        performDiagnosticUpload(model: CWL("稳定性检测"), issue: report, force: true)
+        performDiagnosticUpload(model: diagnosticUploadLabel, issue: report, force: true)
     }
 }
 

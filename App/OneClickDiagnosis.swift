@@ -33,7 +33,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private enum PageSource { case off, steps, comboBoard }
     private var pageSource: PageSource = .off
     private var lastFocusStepID: String?
-    /// 1.5.77：AE8 专用诊断模式——车型锁定 AE8 S+ MY25，备用通道自动启用。
+    /// 1.5.79：故障诊断模式——车型可选，逐组重握手试投屏，成败自动上传完整抓包。
     private var ae8Mode = false
 
     init(owner: ReceiverViewController, ae8Mode: Bool = false) {
@@ -61,7 +61,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
         // header：一键诊断（左）+ 排查指南（中）+ ×（右）
         let title = UILabel()
-        title.text = ae8Mode ? CWL("AE8 故障诊断") : CWL("稳定性检测")
+        title.text = ae8Mode ? CWL("故障诊断") : CWL("稳定性检测")
         title.font = .preferredFont(forTextStyle: .title3)
         title.translatesAutoresizingMaskIntoConstraints = false
         guideButton.setTitle(CWL("排查指南"), for: .normal)
@@ -107,7 +107,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         modelRow.addArrangedSubview(model)
         if !ae8Mode {
             let ae8Button = UIButton(type: .system)
-            ae8Button.setTitle(CWL("AE8 故障诊断"), for: .normal)
+            ae8Button.setTitle(CWL("故障诊断"), for: .normal)
             ae8Button.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
             ae8Button.setContentHuggingPriority(.required, for: .horizontal)
             ae8Button.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -115,9 +115,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             modelRow.addArrangedSubview(ae8Button)
         }
 
-        if ae8Mode {
-            owner?.diagnosticSetModel("AE8 S+ MY25")
-        }
+        // 1.5.79：故障诊断不再强制车型，保留用户当前选择。
 
         stack.axis = .vertical
         stack.spacing = 3
@@ -151,7 +149,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         var bodyViews: [UIView] = [header, modelRow, scrollView, progressBar, hintLabel, buttons]
         if ae8Mode {
             let banner = UILabel()
-            banner.text = CWL("AE8 故障诊断：锁定 AE8 S+ MY25，逐组「重握手 → 等首帧」试投屏，成功即停；全部失败自动上报断点。")
+            banner.text = CWL("故障诊断：车型可选（默认当前车型），逐组「重握手 → 等首帧」试投屏，成功即停；无论成败自动上传完整抓包。")
             banner.font = .preferredFont(forTextStyle: .footnote)
             banner.textColor = .systemOrange
             banner.numberOfLines = 0
@@ -232,7 +230,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func resetButtons() {
         switch runPhase {
         case .idle:
-            primaryButton.setTitle(CWL("开始诊断"), for: .normal)
+            primaryButton.setTitle(ae8Mode ? CWL("开始组合尝试") : CWL("开始诊断"), for: .normal)
             primaryButton.backgroundColor = .systemBlue
             primaryButton.isEnabled = true
             secondaryButton.setTitle(CWL("关闭"), for: .normal)
@@ -287,6 +285,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     @objc private func closePanel() {
         if runPhase == .running { resetToIdle() }
+        // 1.5.79：关面板时恢复上传标签，避免影响稳定性检测包命名。
+        owner?.diagnosticUploadLabel = CWL("稳定性检测")
         dismiss(animated: true)
     }
 
@@ -304,14 +304,17 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticPreviewPage(nil)
         runPhase = .idle
-        steps = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
+        // 1.5.78 修复：AE8 故障诊断面板初始化时也只显示 8 组组合，而不是整条稳定性检测链。
+        steps = ae8Mode ? Self.faultStepDefs.map { DiagnosisRunStep(def: $0) }
+                        : DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
         startedAt = nil
         uploadPending = false
         environmentFailed = false
         lastReport = nil
         buildRows()
         updateProgress(0)
-        hintLabel.text = CWL("点「开始诊断」后先停当前投屏。")
+        hintLabel.text = ae8Mode ? CWL("点「开始诊断」后逐组干净重握手试投屏，成功即停。")
+                                 : CWL("点「开始诊断」后先停当前投屏。")
         scrollView.isScrollEnabled = true
         DispatchQueue.main.async { [weak self] in
             self?.scrollView.setContentOffset(.zero, animated: false)
@@ -1388,6 +1391,12 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             steps: steps, outcome: outcome,
             startedAt: startedAt ?? Date(), finishedAt: Date())
         lastReport = report.text()
+        // 1.5.79：故障诊断成败都自动上传完整抓包（FD 包），不等用户点按钮。
+        if ae8Mode, let lastReport {
+            owner?.diagnosticUploadLabel = CWL("故障诊断")
+            owner?.diagnosticUpload(lastReport)
+            uploadPending = false
+        }
         resetButtons()
         updateProgress(1)
     }

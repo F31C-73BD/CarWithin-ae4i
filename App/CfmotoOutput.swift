@@ -173,15 +173,11 @@ final class CfmotoOutput {
                         onLog("\(profile.label)协商尺寸 \(size.width)×\(size.height)@\(size.fps)，编码 \(effectiveFps) FPS / \(String(format: "%.1f", Double(effectiveBitrate) / 1_000_000)) Mbit/s")
                         report("仪表已连接，等待 CarPlay 画面…")
                         var first = true
-                        var nextFrame = ProcessInfo.processInfo.systemUptime
                         while active {
                             try conn.checkHealth()
-                            let ready = queue.sync { latest != nil }
-                            if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
-                            let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
-                            if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
-                            try conn.waitForH264Request()
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(effectiveFps)
+                            // 1.5.77：2 秒内没有拉帧请求就回 4 字节空帧保活（对齐参考实现）。
+                            do { try conn.waitForH264Request(timeout: 2) }
+                            catch { try conn.sendEmptyFrame(); continue }
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active, let image = latest else { return nil }
@@ -198,7 +194,11 @@ final class CfmotoOutput {
                                         return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
                                     }
                                 }
-                                guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
+                                // 1.5.77：3 秒内编码仍恢复不了就回空帧保活，不再把会话判死。
+                                guard let recovered else {
+                                    try conn.sendEmptyFrame()
+                                    continue
+                                }
                                 try conn.sendH264(recovered.data)
                                 retryAttempt = 0; disconnectedSince = nil
                                 first = false

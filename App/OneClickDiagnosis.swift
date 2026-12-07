@@ -33,9 +33,12 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private enum PageSource { case off, steps, comboBoard }
     private var pageSource: PageSource = .off
     private var lastFocusStepID: String?
+    /// 1.5.77：AE8 专用诊断模式——车型锁定 AE8 S+ MY25，备用通道自动启用。
+    private var ae8Mode = false
 
-    init(owner: ReceiverViewController) {
+    init(owner: ReceiverViewController, ae8Mode: Bool = false) {
         self.owner = owner
+        self.ae8Mode = ae8Mode
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         modalTransitionStyle = .crossDissolve
@@ -58,7 +61,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
         // header：一键诊断（左）+ 排查指南（中）+ ×（右）
         let title = UILabel()
-        title.text = CWL("一键诊断")
+        title.text = ae8Mode ? CWL("AE8 专用诊断") : CWL("一键诊断")
         title.font = .preferredFont(forTextStyle: .title3)
         title.translatesAutoresizingMaskIntoConstraints = false
         guideButton.setTitle(CWL("排查指南"), for: .normal)
@@ -96,6 +99,26 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         modelButton = model
         installModelMenu()
 
+        // 1.5.77：车型行居右新增「AE8 专用诊断」入口（AE8 模式内不显示）。
+        let modelRow = UIStackView()
+        modelRow.axis = .horizontal
+        modelRow.spacing = 8
+        modelRow.translatesAutoresizingMaskIntoConstraints = false
+        modelRow.addArrangedSubview(model)
+        if !ae8Mode {
+            let ae8Button = UIButton(type: .system)
+            ae8Button.setTitle(CWL("AE8 专用诊断"), for: .normal)
+            ae8Button.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            ae8Button.setContentHuggingPriority(.required, for: .horizontal)
+            ae8Button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            ae8Button.addTarget(self, action: #selector(presentAE8Diagnosis), for: .touchUpInside)
+            modelRow.addArrangedSubview(ae8Button)
+        }
+
+        if ae8Mode {
+            owner?.diagnosticSetModel("AE8 S+ MY25")
+        }
+
         stack.axis = .vertical
         stack.spacing = 3
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -125,7 +148,16 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         buttons.spacing = 12
         buttons.distribution = .fillEqually
 
-        let body = UIStackView(arrangedSubviews: [header, model, scrollView, progressBar, hintLabel, buttons])
+        var bodyViews: [UIView] = [header, modelRow, scrollView, progressBar, hintLabel, buttons]
+        if ae8Mode {
+            let banner = UILabel()
+            banner.text = CWL("AE8 专用诊断：车型锁定 AE8 S+ MY25，备用通道自动启用；按步骤测完自动上传 AE8D 包。")
+            banner.font = .preferredFont(forTextStyle: .footnote)
+            banner.textColor = .systemOrange
+            banner.numberOfLines = 0
+            bodyViews.insert(banner, at: 2)
+        }
+        let body = UIStackView(arrangedSubviews: bodyViews)
         body.axis = .vertical
         body.spacing = 8
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -1253,6 +1285,13 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     // MARK: - 指南 / 车型
+
+    /// 1.5.77：AE8 专用诊断入口（复用诊断面板，AE8 模式锁定车型）。
+    @objc private func presentAE8Diagnosis() {
+        guard runPhase == .idle, let owner else { return }
+        let panel = OneClickDiagnosisViewController(owner: owner, ae8Mode: true)
+        present(panel, animated: true)
+    }
 
     @objc private func showGuide() {
         present(DiagnosisGuideViewController(steps: DiagnosisCatalog.steps()), animated: true)

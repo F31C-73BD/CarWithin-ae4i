@@ -6319,11 +6319,7 @@ extension ReceiverViewController {
                 })
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("唤醒设置"), icon: ("bolt.horizontal.circle.fill", .systemBlue), detail: { [unowned self] in self.zeehoBleWakeDetail() }) { [unowned self] in self.zeehoBleWakePage() })
-            connection.append(.page(CWL("极核遥测（实验）"), icon: ("waveform.path.ecg", .systemTeal)) { [unowned self] in self.zeehoTelemetryPage() })
             connection.append(.page(CWL("把件按键"), icon: ("dpad.fill", .systemPurple), detail: { CWL("上下/确认/返回/*") }) { ZeehoKeySettingsController() })
-            connection.append(.page(CWL("车把音量键（实验）"), icon: ("speaker.wave.2.circle.fill", .systemIndigo), detail: {
-                UserDefaults.standard.bool(forKey: "handlebarVolumeEnabled") ? CWL("开启") : CWL("关闭")
-            }) { HandlebarVolumeSettingsController() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
             }
@@ -6358,7 +6354,8 @@ extension ReceiverViewController {
                     .externalLink(CWL("关注作者"), icon: ("heart.fill", .systemRed), detail: CWL("抖音")) {
                         UIApplication.shared.open(Self.authorURL)
                     },
-                    .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
+                    .page(CWL("实验区"), icon: ("flask.fill", .systemOrange)) { [unowned self] in self.experimentPage() },
+                    .page(CWL("手动诊断"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
                     .page(CWL("关于"), icon: ("info.circle.fill", .systemGray)) { [unowned self] in self.aboutPage() }
                 ])
             ]
@@ -8669,8 +8666,22 @@ extension ReceiverViewController {
     }
 
     private func diagnosticsPage() -> SettingsPageController {
-        page(CWL("诊断与实验")) { [unowned self] in
-            experimentSections() + [diagnosticsSection()]
+        page(CWL("手动诊断")) { [unowned self] in
+            [diagnosticsSection()]
+        }
+    }
+
+    /// 1.5.77：实验区——集中极核实验开关、遥测、车把音量键。
+    private func experimentPage() -> SettingsPageController {
+        page(CWL("实验区")) { [unowned self] in
+            experimentSections() + [
+                SettingsSection(CWL("其他实验"), footer: CWL("均为实验功能，默认关闭；测完上传日志。"), [
+                    .page(CWL("极核遥测（实验）"), icon: ("waveform.path.ecg", .systemTeal)) { [unowned self] in self.zeehoTelemetryPage() },
+                    .page(CWL("车把音量键（实验）"), icon: ("speaker.wave.2.circle.fill", .systemIndigo), detail: {
+                        UserDefaults.standard.bool(forKey: "handlebarVolumeEnabled") ? CWL("开启") : CWL("关闭")
+                    }) { HandlebarVolumeSettingsController() }
+                ])
+            ]
         }
     }
 

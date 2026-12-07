@@ -388,15 +388,25 @@ final class PxcConnection: @unchecked Sendable {
 
     // MARK: - 逐帧发送
 
-    func waitForH264Request() throws {
+    func waitForH264Request(timeout: TimeInterval = 10) throws {
         condition.lock()
         defer { condition.unlock() }
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(timeout)
         while !closed && failure == nil && !frameRequested {
             if !condition.wait(until: deadline) { throw TailingError.timeout("等待仪表逐帧拉取画面") }
         }
         try checkLocked()
         frameRequested = false
+    }
+
+    /// 1.5.77：没有新帧时回固定 4 字节零（对齐参考实现，保活不超时）。
+    func sendEmptyFrame() throws {
+        condition.lock()
+        guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
+        condition.unlock()
+        var zero = Data()
+        zero.appendLE(UInt32(0))
+        try socket.write(zero)
     }
 
     func sendH264(_ accessUnit: Data) throws {
@@ -406,8 +416,11 @@ final class PxcConnection: @unchecked Sendable {
         }
         condition.lock()
         guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
+        let first = framesSent == 0
         condition.unlock()
         var packet = Data()
+        // 1.5.77：首帧带 8 字节零前缀（对齐参考实现 CastFramePuller）。
+        if first { packet.append(contentsOf: [UInt8](repeating: 0, count: 8)) }
         packet.appendLE(UInt32(accessUnit.count))
         packet.append(accessUnit)
         do {

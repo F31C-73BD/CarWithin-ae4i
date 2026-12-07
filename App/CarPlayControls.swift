@@ -176,6 +176,8 @@ final class ZeehoKeyTranslator: @unchecked Sendable {
     private var pendingSystemKey: (key: Int16, at: TimeInterval)?
     private var pendingSwitchFrontAt: TimeInterval?
     private var pendingBackEcho: TimeInterval?
+    /// 1.5.77：按键去重——每个 code 最近一次动作时间。
+    private var lastButtonFireAt: [Int: TimeInterval] = [:]
     private var heldCode: Int?
     private var repeatTimer: DispatchSourceTimer?
     private var repeatCount = 0
@@ -297,6 +299,14 @@ final class ZeehoKeyTranslator: @unchecked Sendable {
             onLog(CWL("极核按键 {1}（type={2}）无映射", [hex, String(type)]))
             return
         }
+        // 1.5.77：同一按键 0.3 秒内只动作一次（治“按一次动两次”；连发由自家定时器负责）。
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = lastButtonFireAt[code], now - last <= 0.3 {
+            onLog(CWL("极核按键 {1} 0.3 秒内重复，已跳过", [hex]))
+            return
+        }
+        if lastButtonFireAt.count > 32 { lastButtonFireAt.removeAll(keepingCapacity: true) }
+        lastButtonFireAt[code] = now
         onLog(CWL("极核按键 {1}（type={2}）→ {3}", [hex, String(type), mapped.title]))
         onControl(mapped)
         // 1.5.74：只有“按下”（type=1）才启动连发；AE6 Ultra 不发松开帧，type=2 再连发会停不下来。

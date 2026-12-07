@@ -1261,7 +1261,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NSLayoutConstraint.activate([
             // 1.5.85：文字放到预览框底部居中。
             homePreviewPlaceholder.centerXAnchor.constraint(equalTo: inlineVideoContainer.centerXAnchor),
-            homePreviewPlaceholder.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor, constant: -12)
+            homePreviewPlaceholder.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor, constant: -4)
         ])
         homePreviewCaption.text = CWL("控制画面 · 可直接触控手机")
         homePreviewCaption.font = .preferredFont(forTextStyle: .footnote)
@@ -10995,7 +10995,8 @@ final class BugReportViewController: UIViewController, UITextViewDelegate {
         config.imagePadding = 8
         config.cornerStyle = .medium
         modelButton.configuration = config
-        modelButton.addTarget(self, action: #selector(chooseModel), for: .touchUpInside)
+        // 1.5.86：复用诊断面板的车型下拉菜单（系列二级菜单 + 手动输入）。
+        installModelMenu()
 
         let issueLabel = UILabel()
         issueLabel.text = CWL("问题描述（必填）")
@@ -11079,14 +11080,36 @@ final class BugReportViewController: UIViewController, UITextViewDelegate {
 
     @objc private func cancel() { dismiss(animated: true) }
 
-    @objc private func chooseModel() {
-        let picker = ZeehoModelPickerController(selected: selectedModel)
-        picker.onPick = { [weak self] variant in
-            guard let self else { return }
-            self.selectedModel = variant
-            self.modelButton.configuration?.title = ZeehoModelCatalog.display(variant)
+    /// 1.5.86：车型下拉菜单（系列 → 款式）+ 手动输入。
+    private func installModelMenu() {
+        let seriesMenus: [UIMenu] = ZeehoModelCatalog.series.map { series in
+            UIMenu(title: series.title, children: series.variants.map { variant in
+                UIAction(title: variant) { [weak self] _ in self?.pickModel(variant) }
+            })
         }
-        present(UINavigationController(rootViewController: picker), animated: true)
+        let manual = UIAction(title: CWL("手动输入车型…")) { [weak self] _ in self?.promptManualModel() }
+        modelButton.menu = UIMenu(title: CWL("选择车型"), children: seriesMenus + [manual])
+        modelButton.showsMenuAsPrimaryAction = true
+    }
+
+    private func pickModel(_ variant: String) {
+        selectedModel = variant
+        modelButton.configuration?.title = ZeehoModelCatalog.display(variant)
+    }
+
+    private func promptManualModel() {
+        let alert = UIAlertController(title: CWL("手动输入车型"),
+                                      message: CWL("请输入具体车型，例如 AE4 SE+ / AE5i Pro"),
+                                      preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "AE4 SE+" }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("确定"), style: .default) { [weak self, weak alert] _ in
+            let text = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            self?.selectedModel = text
+            self?.modelButton.configuration?.title = text
+        })
+        present(alert, animated: true)
     }
 
     func textViewDidChange(_ textView: UITextView) {
@@ -11502,6 +11525,8 @@ final class FloatingTextViewController: UIViewController {
 
         let text = UITextView()
         text.text = bodyText
+        // 1.5.86 修复：正文自己加约束时必须关掉 translates，否则尺寸塌成 0（公告只剩标题）。
+        text.translatesAutoresizingMaskIntoConstraints = false
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 2
         text.attributedText = NSAttributedString(string: bodyText, attributes: [

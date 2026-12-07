@@ -419,15 +419,23 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     ]
 
     private static var faultStepDefs: [DiagnosisStepDef] {
-        faultCombos.enumerated().map { index, combo in
-            .init("fault-\(index + 1)", combo.name,
-                  phase: "组合尝试",
-                  action: "干净重握手 → 等首帧（≤28 秒）+ 稳定性采样",
-                  screen: "仪表",
-                  failure: "记录断点与轨迹，继续下一组",
-                  fix: "成功即保持投屏；全部失败会汇总并上传",
-                  upload: false)
+        let cpCheck = DiagnosisStepDef("fault-cp", CWL("CarPlay 前置检查"),
+                                       phase: "组合尝试",
+                                       action: "先确认 CarPlay 能出画（7000 控制 + 首帧）",
+                                       screen: "本机预览",
+                                       failure: "未出画 → 后续组合可能全失败，问题先在 CarPlay",
+                                       fix: "重启 CarPlay/手机；确认 iOS 版本与车机兼容",
+                                       upload: false)
+        let combos = faultCombos.enumerated().map { index, combo in
+            DiagnosisStepDef("fault-\(index + 1)", combo.name,
+                             phase: "组合尝试",
+                             action: "干净重握手 → 等首帧（≤28 秒）+ 稳定性采样",
+                             screen: "仪表",
+                             failure: "记录断点与轨迹，继续下一组",
+                             fix: "成功即保持投屏；全部失败会汇总并上传",
+                             upload: false)
         }
+        return [cpCheck] + combos
     }
 
     /// 1.5.85：未选车型时的提示。
@@ -445,6 +453,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var faultResults: [(index: Int, name: String, ok: Bool, stage: String)] = []
     /// 1.5.84：失败组的断点轨迹（每 2 秒采一次）。
     private var faultStageTrail: [String] = []
+    /// 1.5.86：CarPlay 前置检查结果——未出画时 8 组失败要归因到 CarPlay，而不是仪表。
+    private var faultCarPlayOK = true
 
     /// 1.5.84：当前断点（等级越高越接近出画）。
     private func faultStageNow() -> (rank: Int, text: String) {
@@ -469,8 +479,34 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         ]
         faultResults.removeAll()
         owner?.diagnosticStopCasting()
-        hintLabel.text = CWL("8 组组合全部测试：每组干净重握手后等首帧，测完自动汇总")
-        runFaultCombo(0)
+        hintLabel.text = CWL("先做 CarPlay 前置检查，再逐组测试 8 个组合")
+        runFaultCarPlayCheck()
+    }
+
+    /// 1.5.86：先确认 CarPlay 本身能出画——否则仪表再对也投不上，先归因到 CarPlay。
+    private func runFaultCarPlayCheck() {
+        beginStep("fault-cp")
+        owner?.diagnosticStopCasting()
+        schedule(1.2) { me in
+            guard me.runPhase == .running else { return }
+            me.owner?.diagnosticRestartCasting(keepPage: false)
+            let began = Date()
+            me.poll(until: began.addingTimeInterval(20),
+                    { $0.owner?.diagnosticCarPlayFirstAt.map { $0 >= began } == true },
+                    then: { m in
+                        m.faultCarPlayOK = true
+                        m.completeStep("fault-cp", .ok, detail: CWL("CarPlay 已出画")) { mm in
+                            mm.runFaultCombo(0)
+                        }
+                    },
+                    onTimeout: { m in
+                        m.faultCarPlayOK = false
+                        m.completeStep("fault-cp", .warn,
+                                       detail: CWL("CarPlay 未出画：后续组合可能全失败，问题先在 CarPlay 侧")) { mm in
+                            mm.runFaultCombo(0)
+                        }
+                    })
+        }
     }
 
     private func applyFaultCombo(_ combo: FaultCombo) {
@@ -540,8 +576,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                         let stageText = bestRank > 0 ? bestText : CWL("10930/握手")
                         let trail = m.faultStageTrail.suffix(4).joined(separator: "→")
                         let suffix = m.faultStageTrail.count > 1 ? "（轨迹 \(trail)）" : ""
+                        let cpNote = m.faultCarPlayOK ? "" : CWL("（CarPlay 未出画）")
                         m.faultResults.append((index, combo.name, false, stageText))
-                        m.completeStep(id, .warn, detail: combo.name + " → " + CWL("断在 ") + stageText + suffix) { mm in
+                        m.completeStep(id, .warn, detail: combo.name + " → " + CWL("断在 ") + stageText + suffix + cpNote) { mm in
                             mm.runFaultCombo(index + 1)
                         }
                     })
@@ -552,7 +589,14 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func faultSweepFinished() {
         let successes = faultResults.filter { $0.ok }
         guard !successes.isEmpty else {
-            finishRun(outcome: .failed, reason: CWL("8 组组合全部无法投屏，各组断点已记录"), upload: true)
+            // 1.5.86：三类结论——CarPlay 未出画 / 仪表断点 / 全部失败。
+            let reason: String
+            if !faultCarPlayOK {
+                reason = CWL("8 组全部失败，且 CarPlay 未出画：问题在 CarPlay 侧（iOS/CarPlay 会话），不是仪表协议。")
+            } else {
+                reason = CWL("8 组组合全部无法投屏，各组断点已记录。")
+            }
+            finishRun(outcome: .failed, reason: reason, upload: true)
             return
         }
         let best = successes[0]

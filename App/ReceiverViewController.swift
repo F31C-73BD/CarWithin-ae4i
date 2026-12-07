@@ -310,6 +310,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 1.5.72：协议回执标记（0x10020 会话能力 / 0x103a0 配置通知），诊断步真判定用。
     var diagnosticCapabilitySeen = false
     var diagnosticConfigSeen = false
+    /// 1.5.79：诊断上传包名标签（稳定性检测 / 故障诊断），供故障诊断自动上传改名。
+    var diagnosticUploadLabel = CWL("稳定性检测")
     var diagnosticCodecErrorCount = 0
     var diagnosticStatsLines: [String] = []
     var diagnosticLastReport: String?
@@ -11493,8 +11495,6 @@ extension ReceiverViewController {
         cancelZeehoComboTest()
     }
 
-    /// 1.5.79：诊断上传包名标签（稳定性检测 / 故障诊断）。
-    var diagnosticUploadLabel = CWL("稳定性检测")
     func diagnosticUpload(_ report: String) {
         // 同一份报告 60 秒内只传一次，避免连点/重试造成重复包。
         if diagnosticLastReport == report, let last = diagnosticLastUploadAt,

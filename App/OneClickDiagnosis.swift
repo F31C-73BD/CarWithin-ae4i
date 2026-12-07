@@ -977,13 +977,38 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         }
     }
 
+    /// 1.6.3：阶段标题改成圆角小标签（只占文字宽度、左对齐）。
     private func addPhase(_ text: String) {
+        let pill = UIView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.backgroundColor = .secondarySystemFill
+        pill.layer.cornerRadius = 7
+        pill.layer.cornerCurve = .continuous
+
         let label = UILabel()
         label.text = text
-        label.font = .systemFont(ofSize: 12.5, weight: .bold)
+        label.font = .systemFont(ofSize: 11.5, weight: .bold)
         label.textColor = .secondaryLabel
-        stack.addArrangedSubview(label)
-        stack.setCustomSpacing(7, after: label)
+        label.numberOfLines = 1
+        label.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(label)
+
+        let row = UIView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(pill)
+
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
+            label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 3),
+            label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -3),
+            pill.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            pill.topAnchor.constraint(equalTo: row.topAnchor),
+            pill.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            pill.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor)
+        ])
+        stack.addArrangedSubview(row)
+        stack.setCustomSpacing(7, after: row)
     }
 
     private func render(_ id: String) {

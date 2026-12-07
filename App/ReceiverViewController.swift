@@ -11696,6 +11696,8 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         let contentHost = UIView()
         contentHost.translatesAutoresizingMaskIntoConstraints = false
         contentHost.clipsToBounds = true
+        // 1.6.3：上中下三段用颜色区分——中段浅灰、左右通栏到卡片边、**不做圆角**（圆角只由卡片裁切）。
+        contentHost.backgroundColor = .secondarySystemBackground
         scrollHost = contentHost
 
         let text = UITextView()
@@ -11746,7 +11748,7 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         card.addSubview(button)
 
         // 正文高度：按内容算；短内容自动收、长内容封顶后滚动；同时不超过卡片高度上限，避免小屏约束冲突。
-        let bodyWidth: CGFloat = 340 - 12 - 14
+        let bodyWidth: CGFloat = 340 - 32
         let measured = text.sizeThatFits(CGSize(width: bodyWidth, height: .greatestFiniteMagnitude)).height
         let minimumHeight: CGFloat = compact ? 70 : 120
         let maximumHeight: CGFloat = compact ? 200 : 320
@@ -11792,7 +11794,7 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
 
             text.topAnchor.constraint(equalTo: contentHost.topAnchor),
             text.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 16),
-            text.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -14),
+            text.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -16),
             text.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
 
             bottomSeparator.topAnchor.constraint(equalTo: contentHost.bottomAnchor),

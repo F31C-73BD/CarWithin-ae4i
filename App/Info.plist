@@ -17,7 +17,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.5.89</string>
 	<key>CFBundleVersion</key>
-	<string>178</string>
+	<string>180</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>

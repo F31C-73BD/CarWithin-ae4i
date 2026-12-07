@@ -1246,6 +1246,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
         videoSurface.translatesAutoresizingMaskIntoConstraints = false
         restoreInlineVideoSurface()
+        // 1.5.89：启动时视频层默认隐藏，未投屏时露出的必须是底图。
+        videoSurface.isHidden = true
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
                                                                     multiplier: displayAspectHeight)
         videoHeight.priority = .required
@@ -3993,7 +3995,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func restoreInlineVideoSurface() {
-        inlineVideoContainer.addSubview(videoSurface)
+        // 1.5.89：视频层插在底图下面，未投屏时露出的永远是底图。
+        inlineVideoContainer.insertSubview(videoSurface, belowSubview: idlePreviewImageView)
         inlineVideoConstraints = [
             videoSurface.leadingAnchor.constraint(equalTo: inlineVideoContainer.leadingAnchor),
             videoSurface.trailingAnchor.constraint(equalTo: inlineVideoContainer.trailingAnchor),
@@ -11765,6 +11768,23 @@ extension ReceiverViewController {
         diagnosticCodecErrorCount = 0
         receiver.setDiagnosticPage(nil)
         if running { toggleReceiver() }
+    }
+
+    /// 1.5.89：停止投屏并等它真正停完（running=false）再回调——端口探测/重连前用，避免自己占自己。
+    func diagnosticStopCastingAndWait(_ completion: @escaping () -> Void) {
+        let wasRunning = running
+        diagnosticStopCasting()
+        guard wasRunning else { completion(); return }
+        var tries = 0
+        func poll() {
+            tries += 1
+            if !running || tries >= 24 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: completion)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: poll)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: poll)
     }
 
     /// 手机面板更新车机黑底页；传 nil 表示切回 CarPlay。

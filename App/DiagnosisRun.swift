@@ -225,7 +225,8 @@ enum DiagnosisCatalog {
 
 /// 本机端口是否空闲（用于端口释放/绑定检查）。
 enum PortProbe {
-    static func isFree(_ port: UInt16) -> Bool {
+    /// 1.5.89：可以指定本机地址探测，避免 0.0.0.0 和本机自己的监听互相打架。
+    static func isFree(_ port: UInt16, on ip: String? = nil) -> Bool {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -234,13 +235,23 @@ enum PortProbe {
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
-        addr.sin_addr.s_addr = in_addr_t(0)
+        if let ip, !ip.isEmpty, let parsed = parseIPv4(ip) {
+            addr.sin_addr.s_addr = parsed
+        } else {
+            addr.sin_addr.s_addr = in_addr_t(0)
+        }
         let result = withUnsafePointer(to: &addr) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         return result == 0
+    }
+
+    private static func parseIPv4(_ text: String) -> in_addr_t? {
+        var addr = in_addr()
+        guard inet_pton(AF_INET, text, &addr) == 1 else { return nil }
+        return addr.s_addr
     }
 }
 

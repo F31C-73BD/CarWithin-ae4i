@@ -406,8 +406,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             return
         }
         beginStep("0")
-        owner?.diagnosticStopCasting()
-        completeStep("0", .ok, detail: CWL("已确认")) { me in me.runEnvIsolation() }
+        // 1.5.89：等投屏真正停完再进下一步，端口探测才准。
+        owner?.diagnosticStopCastingAndWait { [weak self] in
+            guard let self else { return }
+            self.completeStep("0", .ok, detail: CWL("已确认（投屏已完全停止）")) { me in me.runEnvIsolation() }
+        }
     }
 
     // MARK: - AE8 故障诊断（1.5.78：组合尝试，不测帧率码率）
@@ -575,7 +578,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                     { $0.owner?.diagnosticFirstFrameSentAt.map { $0 >= began } == true },
                     then: { m in
                         stageTimer?.invalidate()
-                        // 1.5.84：出画后再采样 10 秒，判断是稳定投屏还是出一下画面。
+                        // 1.5.89：出画后进入 10 秒稳定性采样，行动条改为按这 10 秒重新走。
+                        m.startBar(id, expected: 10)
                         m.hintLabel.text = combo.name + CWL("：出画，采样 10 秒稳定性…")
                         m.schedule(10.0) { mm in
                             let fps = mm.owner?.diagnosticFPS ?? 0
@@ -813,8 +817,19 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     // MARK: - 1.5.89 行动条动画
 
-    /// 已知时长的步骤：条按比例走；未知时长：流动高光；运行中显示已用秒数。
+    /// 1.5.89：预计时长优先用实测均值（越跑越准），没有记录再用经验值；故障组合固定 28s 等待。
     private func expectedSeconds(for id: String) -> TimeInterval? {
+        if id.hasPrefix("fault-") { return 28 }
+        if let saved = UserDefaults.standard.dictionary(forKey: Self.stepDurationKey) as? [String: Double],
+           let value = saved[id], value > 0.6 {
+            return min(max(1.0, value * 1.15), 600)
+        }
+        return Self.defaultExpectedSeconds(for: id)
+    }
+
+    private static let stepDurationKey = "diagnosisStepDurations"
+
+    private static func defaultExpectedSeconds(for id: String) -> TimeInterval? {
         switch id {
         case "10": return 25
         case "11", "12", "13", "23": return 3
@@ -831,12 +846,23 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         case "input": return 3
         case "keylisten": return 12
         case "fault-cp": return 20
-        default:
-            return id.hasPrefix("fault-") ? 38 : nil
+        default: return nil
         }
     }
 
-    private func startBar(_ id: String) {
+    /// 记录本步真实耗时（指数平滑），下次进度条按实测走。
+    private func recordStepDuration(_ id: String, _ duration: TimeInterval) {
+        guard !id.hasPrefix("fault-"), duration > 0.4, duration < 900 else { return }
+        var dict = (UserDefaults.standard.dictionary(forKey: Self.stepDurationKey) as? [String: Double]) ?? [:]
+        if let old = dict[id] {
+            dict[id] = old * 0.7 + duration * 0.3
+        } else {
+            dict[id] = duration
+        }
+        UserDefaults.standard.set(dict, forKey: Self.stepDurationKey)
+    }
+
+    private func startBar(_ id: String, expected override: TimeInterval? = nil) {
         guard let bar = rowBars[id], let fill = rowBarFills[id], let highlight = rowBarHighlights[id] else { return }
         stopAllBars(except: id)
         fill.backgroundColor = .systemBlue
@@ -844,7 +870,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         highlight.isHidden = true
         highlight.layer.removeAllAnimations()
         view.layoutIfNeeded()
-        if let expected = expectedSeconds(for: id) {
+        if let expected = override ?? expectedSeconds(for: id) {
             barTimerId = id
             let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 guard let self, self.barTimerId == id else { return }
@@ -953,6 +979,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         }
         steps[index].state = state
         steps[index].detail = detail
+        // 1.5.89：把真实耗时记下来，下一步按实测估算进度。
+        if let duration = steps[index].duration { recordStepDuration(id, duration) }
         render(id)
         updateProgress(progressValue)
     }
@@ -1123,7 +1151,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func probePorts(attempt: Int, deadline: Date) {
         let ports: [UInt16] = [7000, 10922, 10711, 10710]
-        let busy = ports.filter { !PortProbe.isFree($0) }
+        // 1.5.89：优先在「本机 Wi-Fi 地址」上探测——这是我们真正要监听的地址，
+        // 避开 0.0.0.0 与本机自己还在关闭的 socket 互相占用造成的误判。
+        let localIP = ReceiverConfiguration.wifiIPv4Address()
+        let busy = ports.filter { !PortProbe.isFree($0, on: localIP) }
         if busy.isEmpty {
             let detail = attempt > 1 ? CWL("空闲（第 \(attempt) 次探测）") : CWL("空闲")
             completeStep("2", .ok, detail: detail) { me in me.runVersion() }
@@ -1225,7 +1256,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func runPortBinding() {
         beginStep("9")
-        let busy = [10922, 10711, 10710].filter { !PortProbe.isFree(UInt16($0)) }
+        let localIP = ReceiverConfiguration.wifiIPv4Address()
+        let busy = [10922, 10711, 10710].filter { !PortProbe.isFree(UInt16($0), on: localIP) }
         if busy.isEmpty {
             completeStep("9", .ok, detail: CWL("空闲")) { me in me.runSelfTest() }
         } else {
@@ -1801,7 +1833,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     /// 1.5.77：AE8 专用诊断入口（复用诊断面板，AE8 模式锁定车型）。
     @objc private func presentAE8Diagnosis() {
-        guard runPhase == .idle, let owner else { return }
+        // 1.5.89 修复：稳定性检测结束后（finished）也要能打开故障诊断，只有进行中才拦截。
+        guard runPhase != .running, let owner else { return }
         let panel = OneClickDiagnosisViewController(owner: owner, ae8Mode: true)
         present(panel, animated: true)
     }

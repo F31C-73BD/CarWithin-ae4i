@@ -348,6 +348,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     static let zeehoAdaptiveBestComboKey = "zeehoAdaptiveBestCombo"
     /// 自适应档（全系/一代/二代）自动匹配的源画布尺寸；nil = 用 profile 默认。
     var zeehoAdaptiveSourceSize: InstrumentFrameSize?
+    /// 1.6.1：诊断降档期间的强制尺寸——非 nil 时禁止「自动匹配 / 记忆尺寸」覆盖它；
+    /// 诊断结束必须清掉（诊断只取数，不改用户设置）。
+    private var zeehoForcedSourceSize: InstrumentFrameSize?
     /// 本次会话是否已自动匹配过源画布（防反复重启）。
     var zeehoAdaptiveAutoMatched = false
     /// 诊断：每 30 秒记录一次内存，定位 jetsam（用一会就被系统杀）。
@@ -2983,6 +2986,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// 全系/一代/二代/AE5i Pro：仪表上报尺寸后，自动把源画布匹配成上报尺寸（1:1），必要时重启一次。
     private func autoMatchAdaptiveSourceSize(_ sizeText: String) {
+        // 1.6.1：诊断降档期间锁死尺寸——否则重连后仪表一上报就被改回原尺寸，降档等于白做。
+        guard zeehoForcedSourceSize == nil else { return }
         // 测试投屏：测试画面由输出栈按仪表上报尺寸直接渲染，不需要（也不能）重启整个 CarPlay。
         guard !testingCasting, !zeehoTestRunning, zeehoTestGroupIndex == nil else { return }
         let adaptive = outputMode == .zeehoAdaptive || outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE5iPro || outputMode == .zeehoAE4Pro || outputMode == .zeehoAE8 || outputMode == .zeehoAE6 || outputMode == .zeehoAE2
@@ -5680,7 +5685,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if !huid.isEmpty { lastZeehoHUID = huid }
             }
             recordPendingHUNameIfNeeded(name, huid: lastZeehoHUID)
-            if outputMode == .zeehoAdaptive, let saved = Self.rememberedSize(for: name) {
+            // 1.6.1：诊断降档期间不要用「记忆尺寸」顶掉强制尺寸，否则降档会被立刻覆盖。
+            if outputMode == .zeehoAdaptive, zeehoForcedSourceSize == nil, let saved = Self.rememberedSize(for: name) {
                 zeehoAdaptiveSourceSize = saved
                 log(CWL("[车型] 按 HUName 记忆尺寸：") + name + " → " + saved.description)
             }
@@ -11856,6 +11862,7 @@ extension ReceiverViewController {
         }
         diagnosticSourceBeforeDowngrade = current
         zeehoAdaptiveSourceSize = next
+        zeehoForcedSourceSize = next
         zeehoStartMode = .adaptive
         diagnosticSuppressAutoStart = true
         log(CWL("[DOWN] 降档 ") + current.description + " → " + next.description + CWL("，等投屏停稳后重连"))
@@ -11878,9 +11885,13 @@ extension ReceiverViewController {
 
     /// 1.6.1：诊断结束时还原降档前的尺寸，下次正常投屏仍按原画质。
     func diagnosticRestoreSourceSize() {
-        guard let original = diagnosticSourceBeforeDowngrade else { return }
+        guard let original = diagnosticSourceBeforeDowngrade else {
+            zeehoForcedSourceSize = nil
+            return
+        }
         diagnosticSourceBeforeDowngrade = nil
         diagnosticDowngradeAt = nil
+        zeehoForcedSourceSize = nil
         zeehoAdaptiveSourceSize = original
         log(CWL("[DOWN] 还原画布 ") + original.description)
         StructuredEventLog.shared.record("diag.downgrade.restore", ["size": original.description])

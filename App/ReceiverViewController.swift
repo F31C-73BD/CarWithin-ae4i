@@ -11685,58 +11685,10 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         dim.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(dim)
 
-        let card = UIView()
-        card.backgroundColor = .systemBackground
-        card.layer.cornerRadius = 22
-        card.layer.cornerCurve = .continuous
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.clipsToBounds = true
-        view.addSubview(card)
-
-        // 顶部：标题 + 版本小字 + ×（1.6.3 改成标题行，和图2/图3 一致）
-        let topRow = UIView()
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = UILabel()
-        title.text = heading
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
-        title.numberOfLines = 1
-        title.translatesAutoresizingMaskIntoConstraints = false
-        title.setContentCompressionResistancePriority(.required, for: .horizontal)
-        headingLabelRef = title
-
-        let captionLabel = UILabel()
-        captionLabel.text = caption ?? ""
-        captionLabel.font = .systemFont(ofSize: 10)
-        captionLabel.textColor = .secondaryLabel
-        captionLabel.numberOfLines = 2
-        captionLabel.lineBreakMode = .byWordWrapping
-        captionLabel.translatesAutoresizingMaskIntoConstraints = false
-        captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        captionLabel.isHidden = (caption?.isEmpty != false)
-        captionLabelRef = captionLabel
-
-        let close = UIButton(type: .system)
-        close.setTitle("×", for: .normal)
-        close.titleLabel?.font = .systemFont(ofSize: 20, weight: .medium)
-        close.tintColor = .secondaryLabel
-        close.translatesAutoresizingMaskIntoConstraints = false
-        close.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
-
-        let topSeparator = UIView()
-        topSeparator.backgroundColor = .separator
-        topSeparator.translatesAutoresizingMaskIntoConstraints = false
-
-        topRow.addSubview(title)
-        topRow.addSubview(captionLabel)
-        topRow.addSubview(close)
-
-        // 正文：可滚动 + 右侧常驻细滚动条
+        // 1.6.6：统一骨架——标题双行 / 中部滚动 / 底部提示 + 按钮。
         let contentHost = UIView()
-        contentHost.translatesAutoresizingMaskIntoConstraints = false
-        contentHost.clipsToBounds = true
-        // 1.6.3：上中下三段用颜色区分——中段浅灰、左右通栏到卡片边、**不做圆角**（圆角只由卡片裁切）。
         contentHost.backgroundColor = .secondarySystemBackground
+        contentHost.clipsToBounds = true
         scrollHost = contentHost
 
         let text = UITextView()
@@ -11757,17 +11709,23 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         scrollIndicator.isHidden = true
         contentHost.addSubview(scrollIndicator)
 
-        let bottomSeparator = UIView()
-        bottomSeparator.backgroundColor = .separator
-        bottomSeparator.translatesAutoresizingMaskIntoConstraints = false
+        let captionLabel = UILabel()
+        captionLabel.text = caption ?? ""
+        captionLabel.font = .systemFont(ofSize: 10)
+        captionLabel.textColor = .secondaryLabel
+        captionLabelRef = captionLabel
+
+        let titleLabel = UILabel()
+        titleLabel.text = heading
+        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.numberOfLines = 1
+        headingLabelRef = titleLabel
 
         let hintLabel = UILabel()
         hintLabel.text = footerHint ?? ""
         hintLabel.font = .systemFont(ofSize: 11)
         hintLabel.textColor = .secondaryLabel
         hintLabel.numberOfLines = 0
-        hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        hintLabel.isHidden = (footerHint?.isEmpty != false)
 
         let button = UIButton(type: .system)
         button.setTitle(buttonTitle, for: .normal)
@@ -11776,98 +11734,31 @@ final class FloatingTextViewController: UIViewController, UITextViewDelegate {
         button.backgroundColor = .systemBlue
         button.layer.cornerRadius = 10
         button.layer.cornerCurve = .continuous
-        button.translatesAutoresizingMaskIntoConstraints = false
+        button.heightAnchor.constraint(equalToConstant: 36).isActive = true
         button.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
 
-        card.addSubview(topRow)
-        card.addSubview(topSeparator)
-        card.addSubview(contentHost)
-        card.addSubview(bottomSeparator)
-        card.addSubview(hintLabel)
-        card.addSubview(button)
-
-        // 正文高度：按内容算；短内容自动收、长内容封顶后滚动；同时不超过卡片高度上限，避免小屏约束冲突。
-        let bodyWidth: CGFloat = 340 - 32
-        let measured = text.sizeThatFits(CGSize(width: bodyWidth, height: .greatestFiniteMagnitude)).height
-        let minimumHeight: CGFloat = compact ? 70 : 120
-        let maximumHeight: CGFloat = compact ? 200 : 320
-        let hasCaption = caption?.isEmpty == false
-        let topRowHeight: CGFloat = hasCaption ? 56 : 46
-        let chrome: CGFloat = topRowHeight + 1 + 36 + 16 + (footerHint?.isEmpty == false ? 36 : 12)
-        let cardLimit = UIScreen.main.bounds.height * 0.62
-        let availableForContent = max(minimumHeight, cardLimit - chrome)
-        let contentHeight = min(min(max(minimumHeight, ceil(measured) + 4), maximumHeight), availableForContent)
+        var footer: [UIView] = [button]
+        if footerHint?.isEmpty == false { footer.insert(hintLabel, at: 0) }
 
         NSLayoutConstraint.activate([
             dim.topAnchor.constraint(equalTo: view.topAnchor),
             dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-
-            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            card.widthAnchor.constraint(equalToConstant: 340),
-            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.62),
-
-            topRow.topAnchor.constraint(equalTo: card.topAnchor),
-            topRow.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            topRow.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            topRow.heightAnchor.constraint(equalToConstant: topRowHeight),
-            title.leadingAnchor.constraint(equalTo: topRow.leadingAnchor, constant: 16),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -8),
-            captionLabel.leadingAnchor.constraint(equalTo: topRow.leadingAnchor, constant: 16),
-            captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -8),
-            close.trailingAnchor.constraint(equalTo: topRow.trailingAnchor, constant: -12),
-            close.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-            close.widthAnchor.constraint(equalToConstant: 32),
-            close.heightAnchor.constraint(equalToConstant: 32),
-
-            topSeparator.topAnchor.constraint(equalTo: topRow.bottomAnchor),
-            topSeparator.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            topSeparator.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            topSeparator.heightAnchor.constraint(equalToConstant: 0.5),
-
-            contentHost.topAnchor.constraint(equalTo: topSeparator.bottomAnchor),
-            contentHost.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            contentHost.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            contentHost.heightAnchor.constraint(equalToConstant: contentHeight),
-
-            text.topAnchor.constraint(equalTo: contentHost.topAnchor),
-            text.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 16),
-            text.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -16),
-            text.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
-
-            bottomSeparator.topAnchor.constraint(equalTo: contentHost.bottomAnchor),
-            bottomSeparator.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            bottomSeparator.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            bottomSeparator.heightAnchor.constraint(equalToConstant: 0.5),
-
-            hintLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            hintLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
-
-            button.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            button.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
-            button.heightAnchor.constraint(equalToConstant: 36),
-            button.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16)
+            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
-        // 有底部小字：分隔线 → 小字 → 按钮；没有则按钮直接贴分隔线。
-        if footerHint?.isEmpty == false {
-            NSLayoutConstraint.activate([
-                hintLabel.topAnchor.constraint(equalTo: bottomSeparator.bottomAnchor, constant: 10),
-                button.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 10)
-            ])
-        } else {
-            button.topAnchor.constraint(equalTo: bottomSeparator.bottomAnchor, constant: 12).isActive = true
-        }
-        // 1.6.4：标题头两行——标题大字在上，版本小字在下一行（左对齐）。
-        if hasCaption {
-            NSLayoutConstraint.activate([
-                title.topAnchor.constraint(equalTo: topRow.topAnchor, constant: 10),
-                captionLabel.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2)
-            ])
-        } else {
-            title.centerYAnchor.constraint(equalTo: topRow.centerYAnchor).isActive = true
-        }
+
+        let card = buildDialogCard(in: view, titleView: titleLabel, title: heading,
+                                   subtitleView: (caption?.isEmpty == false) ? captionLabel : nil,
+                                   contentHost: contentHost, footerViews: footer,
+                                   closeAction: #selector(closePanel), closeTarget: self)
+
+        NSLayoutConstraint.activate([
+            text.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 8),
+            text.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -8),
+            text.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 16),
+            text.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -16)
+        ])
+
         self.cardView = card
         // 1.6.4：点弹窗外面的暗色区域关闭弹窗。
         let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped(_:)))
@@ -12213,26 +12104,11 @@ final class DiagnosisGuideViewController: UIViewController {
         dim.backgroundColor = UIColor.black.withAlphaComponent(0.35)
         dim.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(dim)
-        card.backgroundColor = .systemBackground
-        card.layer.cornerRadius = 22
-        card.layer.cornerCurve = .continuous
-        card.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(card)
 
-        let title = UILabel()
-        title.text = CWL("排查指南")
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
-        let close = UIButton(type: .system)
-        close.setTitle("×", for: .normal)
-        close.titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
-        close.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
-        let header = UIStackView(arrangedSubviews: [title, UIView(), close])
-        header.axis = .horizontal
-        header.alignment = .center
-
+        // 1.6.6：卡片由统一骨架创建（buildDialogCard）。
         let subtitle = UILabel()
-        subtitle.text = CWL("按步骤查看失败原因和解决办法")
-        subtitle.font = .systemFont(ofSize: 11.5)
+        subtitle.text = CWL("根据检测结果查找对应解决办法。")
+        subtitle.font = .systemFont(ofSize: 10)
         subtitle.textColor = .secondaryLabel
 
         stack.axis = .vertical
@@ -12240,7 +12116,7 @@ final class DiagnosisGuideViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stack)
-        scrollView.showsVerticalScrollIndicator = true
+        scrollView.showsVerticalScrollIndicator = false
         scrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
 
         var lastPhase = ""
@@ -12256,7 +12132,7 @@ final class DiagnosisGuideViewController: UIViewController {
                     pill.leadingAnchor.constraint(equalTo: row.leadingAnchor),
                     pill.topAnchor.constraint(equalTo: row.topAnchor),
                     pill.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-                    pill.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor)
+                    pill.trailingAnchor.constraint(equalTo: row.trailingAnchor)
                 ])
                 stack.addArrangedSubview(row)
                 stack.setCustomSpacing(8, after: row)
@@ -12286,51 +12162,42 @@ final class DiagnosisGuideViewController: UIViewController {
 
         let confirm = UIButton(type: .system)
         confirm.setTitle(CWL("确定"), for: .normal)
-        confirm.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        confirm.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .semibold)
         confirm.backgroundColor = .systemBlue
         confirm.setTitleColor(.white, for: .normal)
         confirm.layer.cornerRadius = 10
+        confirm.heightAnchor.constraint(equalToConstant: 36).isActive = true
         confirm.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
 
         let scrollHost = UIView()
         scrollHost.backgroundColor = .secondarySystemBackground
         scrollHost.translatesAutoresizingMaskIntoConstraints = false
         scrollHost.addSubview(scrollView)
-
-        let body = UIStackView(arrangedSubviews: [paddedHorizontal(header), paddedHorizontal(subtitle),
-                                                  scrollHost, paddedHorizontal(confirm)])
-        body.axis = .vertical
-        body.spacing = 10
-        body.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(body)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.showsVerticalScrollIndicator = false
 
         NSLayoutConstraint.activate([
             dim.topAnchor.constraint(equalTo: view.topAnchor),
             dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            card.widthAnchor.constraint(equalToConstant: 340),
-            card.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.88),
-            body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            body.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-            header.heightAnchor.constraint(equalToConstant: 34),
-            confirm.heightAnchor.constraint(equalToConstant: 44),
-            scrollView.topAnchor.constraint(equalTo: scrollHost.topAnchor, constant: 6),
-            scrollView.leadingAnchor.constraint(equalTo: scrollHost.leadingAnchor, constant: 6),
-            scrollView.trailingAnchor.constraint(equalTo: scrollHost.trailingAnchor, constant: -6),
-            scrollView.bottomAnchor.constraint(equalTo: scrollHost.bottomAnchor, constant: -6),
-            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
-            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            // 1.5.84：内容宽度锁死成框宽，只允许上下滚动，不再左右滑动。
-            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -18),
-            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
+            dim.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
+
+        buildDialogCard(in: view, title: CWL("排查指南"), subtitleView: subtitle,
+                        contentHost: scrollHost, footerViews: [confirm],
+                        closeAction: #selector(closePanel), closeTarget: self)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: scrollHost.topAnchor, constant: 8),
+            scrollView.leadingAnchor.constraint(equalTo: scrollHost.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: scrollHost.trailingAnchor, constant: -10),
+            scrollView.bottomAnchor.constraint(equalTo: scrollHost.bottomAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+        _ = ScrollThumbView(scrollView: scrollView)
     }
 
     @objc private func closePanel() {

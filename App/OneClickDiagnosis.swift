@@ -91,13 +91,26 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         close.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
         let header = UIView()
         header.translatesAutoresizingMaskIntoConstraints = false
+        // 1.6.6：标题双行——大字标题 + 小字释义（固定高度 56）。
+        let subtitle = UILabel()
+        subtitle.text = ae8Mode ? CWL("针对无法投屏时获取必要的数据诊断")
+                               : CWL("根据测试结果自动/手动选择最佳设置")
+        subtitle.font = .systemFont(ofSize: 10)
+        subtitle.textColor = .secondaryLabel
+        subtitle.numberOfLines = 2
+        subtitle.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(title)
+        header.addSubview(subtitle)
         header.addSubview(guideButton)
         header.addSubview(close)
         NSLayoutConstraint.activate([
-            header.heightAnchor.constraint(equalToConstant: 34),
+            header.heightAnchor.constraint(equalToConstant: 56),
             title.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            title.topAnchor.constraint(equalTo: header.topAnchor, constant: 10),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: guideButton.leadingAnchor, constant: -8),
+            subtitle.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
+            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: guideButton.leadingAnchor, constant: -8),
             guideButton.centerXAnchor.constraint(equalTo: header.centerXAnchor),
             guideButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             guideButton.heightAnchor.constraint(equalToConstant: 30),
@@ -213,7 +226,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             card.widthAnchor.constraint(equalToConstant: 340),
-            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.84),
+            card.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.60),
             body.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             body.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             body.trailingAnchor.constraint(equalTo: card.trailingAnchor),
@@ -223,7 +236,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             scrollView.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 6),
             scrollView.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -6),
             scrollView.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -6),
-            contentHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 230),
+            contentHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 100),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -18),
@@ -1000,7 +1013,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             pill.leadingAnchor.constraint(equalTo: row.leadingAnchor),
             pill.topAnchor.constraint(equalTo: row.topAnchor),
             pill.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-            pill.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor)
+            // 1.6.6：阶段标题改成通栏横条（左右与步骤行对齐）。
+            pill.trailingAnchor.constraint(equalTo: row.trailingAnchor)
         ])
         stack.addArrangedSubview(row)
         stack.setCustomSpacing(7, after: row)
@@ -1027,7 +1041,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         case .warn: stateText = CWL("⚠ 警告")
         case .fail: stateText = CWL("✗ 失败")
         case .running: stateText = CWL("● 检查中")
-        case .info: stateText = CWL("i 记录")
+        case .info: stateText = CWL("已记录")
         case .skipped: stateText = CWL("– 已跳过")
         case .pending: stateText = CWL("待检")
         }
@@ -2202,6 +2216,191 @@ final class ShimmerBarView: UIView {
     }
 }
 
+/// 1.6.6：常驻细滚动条——贴在滚动区右侧，内容超出才显示，滚动时跟着走。
+/// 用 KVO 监听 contentOffset，不占用 scrollView.delegate。
+final class ScrollThumbView: UIView {
+    private weak var scrollView: UIScrollView?
+    private var observation: NSKeyValueObservation?
+
+    init(scrollView: UIScrollView, inset: CGFloat = 8) {
+        self.scrollView = scrollView
+        super.init(frame: .zero)
+        backgroundColor = UIColor.systemBlue.withAlphaComponent(0.55)
+        layer.cornerRadius = 1.5
+        isUserInteractionEnabled = false
+        isHidden = true
+        scrollView.superview?.addSubview(self)
+        observation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+            self?.refresh()
+        }
+        DispatchQueue.main.async { [weak self] in self?.refresh() }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refresh() {
+        guard let scrollView, let host = scrollView.superview else { return }
+        let visible = scrollView.bounds.height
+        let total = scrollView.contentSize.height
+        guard total > visible + 1, visible > 1 else {
+            isHidden = true
+            return
+        }
+        let trackHeight = max(24, visible - 16)
+        let thumbHeight = max(24, trackHeight * visible / total)
+        let maxOffset = max(1, total - visible)
+        let ratio = min(1, max(0, scrollView.contentOffset.y / maxOffset))
+        frame = CGRect(x: host.bounds.width - 7,
+                       y: 8 + (trackHeight - thumbHeight) * ratio,
+                       width: 3, height: thumbHeight)
+        isHidden = false
+    }
+}
+
+/// 1.6.6：统一弹窗骨架。
+/// 结构：上（标题大字 + 小字释义，固定 56）/ 中上（固定内容，可选多段）/ 中（滚动区，左右通栏）/ 下（提示 + 按钮，固定）。
+/// 所有弹窗共用同一高度（屏幕 60%），内容超出只滚中间那块。
+@discardableResult
+func buildDialogCard(in host: UIView,
+                     titleView: UILabel? = nil,
+                     title: String,
+                     subtitleView: UILabel? = nil,
+                     headerAccessory: UIView? = nil,
+                     fixedViews: [UIView] = [],
+                     contentHost: UIView,
+                     footerViews: [UIView],
+                     heightRatio: CGFloat = 0.60,
+                     closeAction: Selector,
+                     closeTarget: Any) -> UIView {
+    let card = UIView()
+    card.backgroundColor = .systemBackground
+    card.layer.cornerRadius = 22
+    card.layer.cornerCurve = .continuous
+    card.clipsToBounds = true
+    card.translatesAutoresizingMaskIntoConstraints = false
+    host.addSubview(card)
+
+    let hasSubtitle = !(subtitleView?.text ?? "").isEmpty
+    let headerHeight: CGFloat = hasSubtitle ? 56 : 44
+
+    let header = UIView()
+    header.translatesAutoresizingMaskIntoConstraints = false
+
+    let titleLabel: UILabel = {
+        if let titleView { return titleView }
+        let label = UILabel()
+        label.text = title
+        label.font = .systemFont(ofSize: 14, weight: .semibold)
+        label.numberOfLines = 1
+        return label
+    }()
+    titleLabel.translatesAutoresizingMaskIntoConstraints = false
+    titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    header.addSubview(titleLabel)
+
+    var subtitleLabel: UILabel?
+    if hasSubtitle, let provided = subtitleView {
+        provided.translatesAutoresizingMaskIntoConstraints = false
+        provided.numberOfLines = 2
+        provided.lineBreakMode = .byWordWrapping
+        provided.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        header.addSubview(provided)
+        subtitleLabel = provided
+    }
+
+    let close = UIButton(type: .system)
+    close.setTitle("×", for: .normal)
+    close.titleLabel?.font = .systemFont(ofSize: 20, weight: .medium)
+    close.tintColor = .secondaryLabel
+    close.translatesAutoresizingMaskIntoConstraints = false
+    close.addTarget(closeTarget, action: closeAction, for: .touchUpInside)
+    header.addSubview(close)
+
+    NSLayoutConstraint.activate([
+        header.heightAnchor.constraint(equalToConstant: headerHeight),
+        titleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+        titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -8),
+        close.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+        close.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+        close.widthAnchor.constraint(equalToConstant: 32),
+        close.heightAnchor.constraint(equalToConstant: 32)
+    ])
+    if let subtitleLabel {
+        NSLayoutConstraint.activate([
+            titleLabel.topAnchor.constraint(equalTo: header.topAnchor, constant: 10),
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            subtitleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -8)
+        ])
+    } else {
+        titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor).isActive = true
+    }
+    if let headerAccessory {
+        headerAccessory.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(headerAccessory)
+        NSLayoutConstraint.activate([
+            headerAccessory.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+            headerAccessory.centerYAnchor.constraint(equalTo: header.centerYAnchor)
+        ])
+    }
+
+    let headerSeparator = UIView()
+    headerSeparator.backgroundColor = .separator
+    headerSeparator.translatesAutoresizingMaskIntoConstraints = false
+
+    let fixedStack = UIStackView()
+    fixedStack.axis = .vertical
+    fixedStack.spacing = 8
+    fixedStack.translatesAutoresizingMaskIntoConstraints = false
+    for view in fixedViews { fixedStack.addArrangedSubview(paddedHorizontal(view)) }
+
+    let footerStack = UIStackView()
+    footerStack.axis = .vertical
+    footerStack.spacing = 10
+    footerStack.translatesAutoresizingMaskIntoConstraints = false
+    for view in footerViews { footerStack.addArrangedSubview(paddedHorizontal(view)) }
+
+    contentHost.translatesAutoresizingMaskIntoConstraints = false
+
+    card.addSubview(header)
+    card.addSubview(headerSeparator)
+    card.addSubview(fixedStack)
+    card.addSubview(contentHost)
+    card.addSubview(footerStack)
+
+    var constraints: [NSLayoutConstraint] = [
+        card.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+        card.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+        card.widthAnchor.constraint(equalToConstant: 340),
+        card.heightAnchor.constraint(equalTo: host.heightAnchor, multiplier: heightRatio),
+
+        header.topAnchor.constraint(equalTo: card.topAnchor),
+        header.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+        header.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+
+        headerSeparator.topAnchor.constraint(equalTo: header.bottomAnchor),
+        headerSeparator.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+        headerSeparator.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+        headerSeparator.heightAnchor.constraint(equalToConstant: 0.5),
+
+        fixedStack.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor, constant: 8),
+        fixedStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+        fixedStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+
+        contentHost.topAnchor.constraint(equalTo: fixedStack.bottomAnchor, constant: 8),
+        contentHost.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+        contentHost.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+
+        footerStack.topAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: 10),
+        footerStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+        footerStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+        footerStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16)
+    ]
+    NSLayoutConstraint.activate(constraints)
+    return card
+}
+
 /// 1.6.4：给界面元素套一层左右内边距容器——让内容区能通栏到卡片边，其它元素保持 16pt 边距。
 func paddedHorizontal(_ view: UIView, _ inset: CGFloat = 16) -> UIView {
     let host = UIView()
@@ -2221,7 +2420,8 @@ func paddedHorizontal(_ view: UIView, _ inset: CGFloat = 16) -> UIView {
 func makePhasePill(_ text: String) -> UIView {
     let pill = UIView()
     pill.translatesAutoresizingMaskIntoConstraints = false
-    pill.backgroundColor = .secondarySystemFill
+    // 1.6.6：灰底内容区上用白底，避免"灰压灰"看不出来。
+    pill.backgroundColor = .systemBackground
     pill.layer.cornerRadius = 7
     pill.layer.cornerCurve = .continuous
 

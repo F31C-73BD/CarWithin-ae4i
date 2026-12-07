@@ -150,10 +150,15 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         buttons.spacing = 12
         buttons.distribution = .fillEqually
 
-        var bodyViews: [UIView] = [header, modelRow, scrollView, progressBar, hintLabel, buttons]
+        // 1.5.82：内容区用淡一档的背景色与顶部/底部区分（无圆角，深浅模式自适应）。
+        let contentHost = UIView()
+        contentHost.backgroundColor = .secondarySystemBackground
+        contentHost.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(scrollView)
+        var bodyViews: [UIView] = [header, modelRow, contentHost, progressBar, hintLabel, buttons]
         if ae8Mode {
             let banner = UILabel()
-            banner.text = CWL("故障诊断：车型可选（默认当前车型），逐组「重握手 → 等首帧」试投屏，成功即停；无论成败自动上传完整抓包。")
+            banner.text = CWL("故障诊断：车型可选（默认当前车型），8 组组合全部测试，每组干净重握手等首帧；成败自动上传完整抓包。")
             banner.font = .systemFont(ofSize: 12)
             banner.textColor = .systemOrange
             banner.numberOfLines = 0
@@ -185,7 +190,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
             model.heightAnchor.constraint(equalToConstant: 30),
-            scrollView.heightAnchor.constraint(equalToConstant: 230),
+            scrollView.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 6),
+            scrollView.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 6),
+            scrollView.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -6),
+            scrollView.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -6),
+            contentHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 230),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -18),
@@ -401,6 +410,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private var savedFaultDefaults: [String: Any] = [:]
+    /// 1.5.82：8 组全部测试的结果记录（index/名称/成败/断点）。
+    private var faultResults: [(index: Int, name: String, ok: Bool, stage: String)] = []
 
     private func beginFaultRun() {
         savedFaultDefaults = [
@@ -408,8 +419,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             "zeehoExpPhoneScreenDisplay": UserDefaults.standard.object(forKey: "zeehoExpPhoneScreenDisplay") as Any,
             "zeehoExpNoSupportFunctionEx": UserDefaults.standard.object(forKey: "zeehoExpNoSupportFunctionEx") as Any
         ]
+        faultResults.removeAll()
         owner?.diagnosticStopCasting()
-        hintLabel.text = CWL("开始组合尝试：每组干净重握手后等首帧，成功即停")
+        hintLabel.text = CWL("8 组组合全部测试：每组干净重握手后等首帧，测完自动汇总")
         runFaultCombo(0)
     }
 
@@ -432,8 +444,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private func runFaultCombo(_ index: Int) {
-        guard runPhase == .running, index < Self.faultCombos.count else {
-            finishRun(outcome: .failed, reason: CWL("8 组组合全部无法投屏，各组断点已记录"), upload: true)
+        guard runPhase == .running else { return }
+        guard index < Self.faultCombos.count else {
+            faultSweepFinished()
             return
         }
         let combo = Self.faultCombos[index]
@@ -445,13 +458,13 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             guard me.runPhase == .running else { return }
             me.owner?.diagnosticRestartCasting(keepPage: false)
             let began = Date()
+            // 1.5.82：首帧必须发生在本次启动之后，防残留时间戳造成“秒结束”。
             me.poll(until: began.addingTimeInterval(18),
-                    { $0.owner?.diagnosticFirstFrameSentAt != nil },
+                    { $0.owner?.diagnosticFirstFrameSentAt.map { $0 >= began } == true },
                     then: { m in
-                        let recommendation = combo.name
-                        m.didStartCasting = false
-                        m.completeStep(id, .ok, detail: recommendation + " → " + CWL("投上了")) { mm in
-                            mm.finishRun(outcome: .pass, reason: CWL("推荐组合：") + recommendation, upload: true)
+                        m.faultResults.append((index, combo.name, true, CWL("投上了")))
+                        m.completeStep(id, .ok, detail: combo.name + " → " + CWL("投上了")) { mm in
+                            mm.runFaultCombo(index + 1)
                         }
                     },
                     onTimeout: { m in
@@ -462,9 +475,42 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                         else if m.owner?.diagnosticCapabilitySeen == true { stage = CWL("能力回执") }
                         else if m.owner?.diagnosticMeterNameNow != nil { stage = CWL("HUName") }
                         else { stage = CWL("10930/握手") }
+                        m.faultResults.append((index, combo.name, false, stage))
                         m.completeStep(id, .warn, detail: combo.name + " → " + CWL("断在 ") + stage) { mm in
                             mm.runFaultCombo(index + 1)
                         }
+                    })
+        }
+    }
+
+    /// 1.5.82：8 组全测完——汇总 + 用最早成功的组合重连保持投屏（全部失败则留断点表）。
+    private func faultSweepFinished() {
+        let successes = faultResults.filter { $0.ok }
+        guard !successes.isEmpty else {
+            finishRun(outcome: .failed, reason: CWL("8 组组合全部无法投屏，各组断点已记录"), upload: true)
+            return
+        }
+        let best = successes[0]
+        let combo = Self.faultCombos[best.index]
+        hintLabel.text = String(format: CWL("全部测完：可用 %d/8 组。正在用推荐组合重连…"), successes.count)
+        applyFaultCombo(combo)
+        owner?.diagnosticStopCasting()
+        schedule(1.2) { me in
+            guard me.runPhase == .running else { return }
+            me.owner?.diagnosticRestartCasting(keepPage: false)
+            let began = Date()
+            me.poll(until: began.addingTimeInterval(18),
+                    { $0.owner?.diagnosticFirstFrameSentAt.map { $0 >= began } == true },
+                    then: { m in
+                        m.didStartCasting = false
+                        m.finishRun(outcome: .pass,
+                                    reason: String(format: CWL("可用组合 %d/8，推荐："), successes.count) + combo.name + CWL("（已保持投屏）"),
+                                    upload: true)
+                    },
+                    onTimeout: { m in
+                        m.finishRun(outcome: .warning,
+                                    reason: String(format: CWL("可用组合 %d/8，推荐："), successes.count) + combo.name + CWL("（重连未保持，可手动启动）"),
+                                    upload: true)
                     })
         }
     }

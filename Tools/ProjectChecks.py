@@ -73,6 +73,16 @@ except Exception:
     roundtrip_ok = False
 check(roundtrip_ok, "SimpleZip 回环校验失败（store 结构不可解压）")
 
+# 1.5.82：车型目录稳定（防改名/删款丢用户设置）与按键逻辑常量。
+catalog = (root / "App/ModelCatalog.swift").read_text(encoding="utf-8")
+for baseline in ["AE8 S+ MY25", "AE4i Pro+", "AE5i Pro", "AE6 Ultra", "AE4 SE+"]:
+    check(baseline in catalog, f"车型目录丢失基线车型: {baseline}")
+check("static var allVariants" in catalog, "车型目录 allVariants 缺失")
+controls_source = controls
+check("maximumRepeats = 8" in controls_source, "按键连发上限应为 8")
+check("static let starLongDelay: TimeInterval = 0.45" in controls_source, "星键长按应为 0.45 秒")
+check("now - last <= 0.3" in controls_source, "按键去重窗口应为 0.3 秒")
+
 if failures:
     print("项目检查失败：")
     for item in failures:

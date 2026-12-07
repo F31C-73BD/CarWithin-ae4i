@@ -2134,9 +2134,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         selfCheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         selfCheck.addAction(UIAction { [weak self] _ in self?.presentOneClickDiagnosis() }, for: .touchUpInside)
         selfCheck.isHidden = true
-        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck])
+        // 1.5.82：使用说明行居右新增「公告」按钮，随时查看最新公告。
+        let homeAnnounceButton = UIButton(type: .system)
+        homeAnnounceButton.configuration = .bordered()
+        homeAnnounceButton.configuration?.title = CWL("公告")
+        homeAnnounceButton.configuration?.baseForegroundColor = .systemBlue
+        homeAnnounceButton.configuration?.cornerStyle = .capsule
+        homeAnnounceButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        homeAnnounceButton.addAction(UIAction { [weak self] _ in self?.presentAnnouncementPanel() }, for: .touchUpInside)
+        let usageHeader = UIStackView(arrangedSubviews: [usageTitle, UIView(), selfCheck, homeAnnounceButton])
         usageHeader.axis = .horizontal
         usageHeader.alignment = .center
+        usageHeader.spacing = 8
         homeUsageCard.addArrangedSubview(usageHeader)
 
         let steps = [
@@ -8655,6 +8664,32 @@ extension ReceiverViewController {
         (settingsNavigation ?? self).present(alert, animated: true)
     }
 
+    /// 1.5.82：随时查看公告（首页使用说明行按钮）。
+    private func presentAnnouncementPanel() {
+        AnnouncementService.fetch { [weak self] item in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                guard self.presentedViewController == nil else { return }
+                guard let item, item.enabled else {
+                    self.alert(CWL("公告"), CWL("暂无公告"))
+                    return
+                }
+                let caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion + "）"
+                let panel = FloatingTextViewController(title: item.title, caption: caption, text: item.body)
+                self.present(panel, animated: true)
+                Task { @MainActor [weak self, weak panel] in
+                    guard let self else { return }
+                    if let release = try? await CarWithinUpdateService.latest() {
+                        let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+                        let caption = "（" + CWL("当前 App 版本：") + self.installedAppVersion
+                            + (release.build > installed ? " · " + CWL("有更新 v") + release.version : " · " + CWL("最新版")) + "）"
+                        panel?.updateCaption(caption)
+                    }
+                }
+            }
+        }
+    }
+
     private func presentLaunchAnnouncementIfNeeded() {
         guard !didOfferLaunchAnnouncement else { return }
         didOfferLaunchAnnouncement = true
@@ -11329,7 +11364,12 @@ final class FloatingTextViewController: UIViewController {
         button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         button.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [title, captionLabel, text, button])
+        let textHost = UIView()
+        textHost.backgroundColor = .secondarySystemBackground
+        textHost.translatesAutoresizingMaskIntoConstraints = false
+        textHost.addSubview(text)
+
+        let stack = UIStackView(arrangedSubviews: [title, captionLabel, textHost, button])
         stack.axis = .vertical
         stack.spacing = compact ? 8 : 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -11349,6 +11389,10 @@ final class FloatingTextViewController: UIViewController {
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
             stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
             button.heightAnchor.constraint(equalToConstant: 44),
+            text.topAnchor.constraint(equalTo: textHost.topAnchor, constant: 6),
+            text.leadingAnchor.constraint(equalTo: textHost.leadingAnchor, constant: 6),
+            text.trailingAnchor.constraint(equalTo: textHost.trailingAnchor, constant: -6),
+            text.bottomAnchor.constraint(equalTo: textHost.bottomAnchor, constant: -6),
             text.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
             text.heightAnchor.constraint(lessThanOrEqualToConstant: 420)
         ])
@@ -11629,7 +11673,12 @@ final class DiagnosisGuideViewController: UIViewController {
         confirm.layer.cornerRadius = 10
         confirm.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
 
-        let body = UIStackView(arrangedSubviews: [header, subtitle, scrollView, confirm])
+        let scrollHost = UIView()
+        scrollHost.backgroundColor = .secondarySystemBackground
+        scrollHost.translatesAutoresizingMaskIntoConstraints = false
+        scrollHost.addSubview(scrollView)
+
+        let body = UIStackView(arrangedSubviews: [header, subtitle, scrollHost, confirm])
         body.axis = .vertical
         body.spacing = 10
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -11650,6 +11699,10 @@ final class DiagnosisGuideViewController: UIViewController {
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
             header.heightAnchor.constraint(equalToConstant: 34),
             confirm.heightAnchor.constraint(equalToConstant: 44),
+            scrollView.topAnchor.constraint(equalTo: scrollHost.topAnchor, constant: 6),
+            scrollView.leadingAnchor.constraint(equalTo: scrollHost.leadingAnchor, constant: 6),
+            scrollView.trailingAnchor.constraint(equalTo: scrollHost.trailingAnchor, constant: -6),
+            scrollView.bottomAnchor.constraint(equalTo: scrollHost.bottomAnchor, constant: -6),
             scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),

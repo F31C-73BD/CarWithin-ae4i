@@ -93,8 +93,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         model.contentHorizontalAlignment = .leading
         model.setTitle(CWL("车型：") + (owner?.diagnosticModelName ?? CWL("未选择")) + "  ▾", for: .normal)
         model.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        model.addTarget(self, action: #selector(changeModel), for: .touchUpInside)
         modelButton = model
+        installModelMenu()
 
         stack.axis = .vertical
         stack.spacing = 3
@@ -270,6 +270,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             owner?.diagnosticStopCasting()
         }
         owner?.diagnosticUpdatePage(nil)
+        owner?.diagnosticPreviewPage(nil)
         runPhase = .idle
         steps = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
         startedAt = nil
@@ -476,7 +477,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func pushPage() {
         guard runPhase == .running, pageSource != .off, let owner else { return }
-        owner.diagnosticUpdatePage(buildPage())
+        let page = buildPage()
+        owner.diagnosticUpdatePage(page)
+        // 1.5.75：手机预览框同步显示诊断页，和仪表一致。
+        owner.diagnosticPreviewPage(page)
     }
 
     private func buildPage() -> ZeehoDiagnosticPage {
@@ -788,6 +792,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         beginStep("17")
         pageSource = .off
         owner?.diagnosticUpdatePage(nil)
+        owner?.diagnosticPreviewPage(nil)
         guard let owner else { return }
         // 测试图方法内部先置模式再 stop/start，自动启动抢跑也只会起测试图。
         guard owner.diagnosticStartTestPattern() else {
@@ -874,6 +879,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         beginStep("22")
         // 第 22 步起切回真实 CarPlay 画面。
         owner?.diagnosticUpdatePage(nil)
+        owner?.diagnosticPreviewPage(nil)
         // 1.5.74：先补一次关键帧请求，等 20 秒（AE4 Pro/iOS16 偶发 15 秒才出画）。
         owner?.diagnosticRequestKeyframe()
         poll(until: Date().addingTimeInterval(20),
@@ -903,9 +909,26 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func runInputCheck() {
         beginStep("input")
         if owner?.diagnosticInjectTouch() == true {
-            completeStep("input", .ok, detail: CWL("已注入（仪表反应需目视确认）")) { me in me.runSourceObserve() }
+            completeStep("input", .ok, detail: CWL("已注入（仪表反应需目视确认）")) { me in me.runKeyListen() }
         } else {
-            completeStep("input", .warn, detail: CWL("未在投屏，跳过")) { me in me.runSourceObserve() }
+            completeStep("input", .warn, detail: CWL("未在投屏，跳过")) { me in me.runKeyListen() }
+        }
+    }
+
+    /// 1.5.75：按键监听——提示用户依次按键，记录 12 秒内收到的 0x10350/0x20 原始帧。
+    private func runKeyListen() {
+        beginStep("keylisten")
+        owner?.diagnosticStartKeyListen()
+        hintLabel.text = CWL("请依次按：上、下、SET、BACK、* 各一次（12 秒）")
+        pushPage()
+        schedule(12.0) { me in
+            let samples = me.owner?.diagnosticStopKeyListen() ?? []
+            if samples.isEmpty {
+                me.completeStep("keylisten", .warn, detail: CWL("12 秒内没收到按键帧")) { m in m.runSourceObserve() }
+            } else {
+                me.completeStep("keylisten", .ok,
+                                detail: CWL("收到 {1} 条按键帧", [String(samples.count)])) { m in m.runSourceObserve() }
+            }
         }
     }
 
@@ -1079,6 +1102,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func runStability() {
         beginStep("stability")
+        // 1.5.75：稳定性阶段切回诊断页（不再显示组合时的 9 宫格快照），提示里实时刷新 FPS。
+        pageSource = .steps
+        hintLabel.text = CWL("5 分钟稳定性：正在采样…")
+        pushPage()
         stabilitySamples = []
         stabilityTick()
     }
@@ -1096,6 +1123,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             return
         }
         if let fps = owner?.diagnosticFPS, fps > 0 { stabilitySamples.append(fps) }
+        let elapsed = stabilitySamples.count <= 1 ? 0 : (stabilitySamples.count - 1) * 5
+        let avg = stabilitySamples.isEmpty ? 0 : stabilitySamples.reduce(0, +) / Double(stabilitySamples.count)
+        hintLabel.text = String(format: "稳定性 %d/5 分钟 · 当前 %.0f FPS · 平均 %.0f FPS",
+                                elapsed / 60, owner?.diagnosticFPS ?? 0, avg)
+        pushPage()
         schedule(5.0) { me in me.stabilityTick() }
     }
 
@@ -1176,6 +1208,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             owner?.diagnosticStopCasting()
         }
         owner?.diagnosticUpdatePage(nil)
+        owner?.diagnosticPreviewPage(nil)
         let title: String
         let color: UIColor
         switch outcome {
@@ -1216,16 +1249,21 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     @objc private func changeModel() {
         guard runPhase == .idle else { return }
-        let sheet = UIAlertController(title: CWL("选择车型"), message: nil, preferredStyle: .actionSheet)
-        for variant in ZeehoModelCatalog.allVariants {
-            sheet.addAction(UIAlertAction(title: variant, style: .default) { _ in self.applyModel(variant) })
+        installModelMenu()
+    }
+
+    /// 1.5.75：车型选择改为和主页一致的下拉菜单（系列 → 款式二级菜单）+ 其他车型 + 手动输入。
+    private func installModelMenu() {
+        guard let modelButton else { return }
+        let seriesMenus: [UIMenu] = ZeehoModelCatalog.series.map { series in
+            UIMenu(title: series.title, children: series.variants.map { variant in
+                UIAction(title: variant, state: .off) { [weak self] _ in self?.applyModel(variant) }
+            })
         }
-        sheet.addAction(UIAlertAction(title: CWL("其他极核车型（手动输入）"), style: .default) { _ in self.promptCustomModel() })
-        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        if let popover = sheet.popoverPresentationController, let b = modelButton {
-            popover.sourceView = b; popover.sourceRect = b.bounds
-        }
-        present(sheet, animated: true)
+        let other = UIAction(title: CWL("其他极核车型（自适应）")) { [weak self] _ in self?.applyModel("") }
+        let manual = UIAction(title: CWL("手动输入车型…")) { [weak self] _ in self?.promptCustomModel() }
+        modelButton.menu = UIMenu(title: CWL("选择车型"), children: seriesMenus + [other, manual])
+        modelButton.showsMenuAsPrimaryAction = true
     }
 
     private func promptCustomModel() {

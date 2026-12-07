@@ -4068,6 +4068,38 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if modeControl.selectedSegmentIndex != 2 { UserDefaults.standard.set(config.name, forKey: "receiverName") }
         return true
     }
+    /// 1.5.75：按键监听（诊断用），只收 0x10350/0x20 与映射日志。
+    var diagnosticKeyListenActive = false
+    var diagnosticKeySamples: [String] = []
+    func diagnosticStartKeyListen() {
+        diagnosticKeySamples.removeAll()
+        diagnosticKeyListenActive = true
+    }
+    func diagnosticStopKeyListen() -> [String] {
+        diagnosticKeyListenActive = false
+        return diagnosticKeySamples
+    }
+
+    /// 1.5.75：把诊断页渲染到手机预览框，显示内容与仪表一致（1 秒 1 帧节流，避免耗电）。
+    private var lastPagePreviewAt: TimeInterval = 0
+    func diagnosticPreviewPage(_ page: ZeehoDiagnosticPage?) {
+        guard let page else {
+            testPatternPreview.image = nil
+            if !testingCasting { testPatternPreview.isHidden = true }
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastPagePreviewAt >= 1.0 else { return }
+        lastPagePreviewAt = now
+        let size = zeehoSourcePreset ?? InstrumentFrameSize(width: 1024, height: 488)
+        guard let buffer = ZeehoDiagnosticCanvas().render(page, width: size.width, height: size.height) else { return }
+        let ci = CIImage(cvPixelBuffer: buffer)
+        guard let cg = testPatternContext.createCGImage(ci, from: ci.extent) else { return }
+        testPatternPreview.image = UIImage(cgImage: cg)
+        testPatternPreview.contentMode = .scaleAspectFit
+        testPatternPreview.isHidden = false
+    }
+
     /// 诊断用：补发一次关键帧请求（首帧等待前）。
     func diagnosticRequestKeyframe() {
         receiver.requestKeyFrame(reason: "诊断首帧")
@@ -5491,6 +5523,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if message.contains("会话能力 0x00010020") { diagnosticCapabilitySeen = true }
         if message.contains("FTP 配置通知 0x103a0") { diagnosticConfigSeen = true }
+        if diagnosticKeyListenActive,
+           message.contains("0x10350") || message.contains("媒体按键 0x20") || message.contains("极核按键") {
+            if diagnosticKeySamples.count < 40 { diagnosticKeySamples.append(message) }
+        }
         // 一键诊断头部要能看到“本次启动第几次才连上/是否连续失败”。
         if message.contains(CWL("次尝试连上仪表")) || message.contains(CWL("次连接成功")) || message.contains(CWL("已自动重连")) {
             castAttemptSummary = message

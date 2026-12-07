@@ -61,7 +61,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
         // header：一键诊断（左）+ 排查指南（中）+ ×（右）
         let title = UILabel()
-        title.text = ae8Mode ? CWL("AE8 专用诊断") : CWL("一键诊断")
+        title.text = ae8Mode ? CWL("AE8 故障诊断") : CWL("稳定性检测")
         title.font = .preferredFont(forTextStyle: .title3)
         title.translatesAutoresizingMaskIntoConstraints = false
         guideButton.setTitle(CWL("排查指南"), for: .normal)
@@ -107,7 +107,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         modelRow.addArrangedSubview(model)
         if !ae8Mode {
             let ae8Button = UIButton(type: .system)
-            ae8Button.setTitle(CWL("AE8 专用诊断"), for: .normal)
+            ae8Button.setTitle(CWL("AE8 故障诊断"), for: .normal)
             ae8Button.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
             ae8Button.setContentHuggingPriority(.required, for: .horizontal)
             ae8Button.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -151,7 +151,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         var bodyViews: [UIView] = [header, modelRow, scrollView, progressBar, hintLabel, buttons]
         if ae8Mode {
             let banner = UILabel()
-            banner.text = CWL("AE8 专用诊断：车型锁定 AE8 S+ MY25，备用通道自动启用；按步骤测完自动上传 AE8D 包。")
+            banner.text = CWL("AE8 故障诊断：锁定 AE8 S+ MY25，逐组「重握手 → 等首帧」试投屏，成功即停；全部失败自动上报断点。")
             banner.font = .preferredFont(forTextStyle: .footnote)
             banner.textColor = .systemOrange
             banner.numberOfLines = 0
@@ -343,15 +343,121 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         uploadPending = false
         environmentFailed = false
         lastReport = nil
-        steps = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
+        steps = ae8Mode ? Self.faultStepDefs.map { DiagnosisRunStep(def: $0) }
+                        : DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
         buildRows()
         resetButtons()
         scrollView.isScrollEnabled = false
         scrollView.setContentOffset(.zero, animated: false)
         updateScrollIndicator()
+        if ae8Mode {
+            beginFaultRun()
+            return
+        }
         beginStep("0")
         owner?.diagnosticStopCasting()
         completeStep("0", .ok, detail: CWL("已确认")) { me in me.runEnvIsolation() }
+    }
+
+    // MARK: - AE8 故障诊断（1.5.78：组合尝试，不测帧率码率）
+
+    private struct FaultCombo {
+        let name: String
+        let fallback: Bool
+        let phoneScreen: Bool
+        let noSupport: Bool
+    }
+
+    private static let faultCombos: [FaultCombo] = [
+        .init(name: "常规·仪表屏·带能力", fallback: false, phoneScreen: false, noSupport: false),
+        .init(name: "常规·手机屏·带能力", fallback: false, phoneScreen: true, noSupport: false),
+        .init(name: "常规·仪表屏·不带能力", fallback: false, phoneScreen: false, noSupport: true),
+        .init(name: "常规·手机屏·不带能力", fallback: false, phoneScreen: true, noSupport: true),
+        .init(name: "备用·仪表屏·带能力", fallback: true, phoneScreen: false, noSupport: false),
+        .init(name: "备用·手机屏·带能力", fallback: true, phoneScreen: true, noSupport: false),
+        .init(name: "备用·仪表屏·不带能力", fallback: true, phoneScreen: false, noSupport: true),
+        .init(name: "备用·手机屏·不带能力", fallback: true, phoneScreen: true, noSupport: true)
+    ]
+
+    private static var faultStepDefs: [DiagnosisStepDef] {
+        faultCombos.enumerated().map { index, combo in
+            .init("fault-\(index + 1)", "组合 \(index + 1)：\(combo.name)",
+                  phase: "组合尝试",
+                  action: "干净重握手 → 等首帧（≤18 秒）",
+                  screen: "仪表",
+                  failure: "记录断点，继续下一组",
+                  fix: "成功即停，不再跑剩余组合",
+                  upload: false)
+        }
+    }
+
+    private var savedFaultDefaults: [String: Any] = [:]
+
+    private func beginFaultRun() {
+        savedFaultDefaults = [
+            "ae8FallbackChannel": UserDefaults.standard.object(forKey: "ae8FallbackChannel") as Any,
+            "zeehoExpPhoneScreenDisplay": UserDefaults.standard.object(forKey: "zeehoExpPhoneScreenDisplay") as Any,
+            "zeehoExpNoSupportFunctionEx": UserDefaults.standard.object(forKey: "zeehoExpNoSupportFunctionEx") as Any
+        ]
+        owner?.diagnosticStopCasting()
+        hintLabel.text = CWL("开始组合尝试：每组干净重握手后等首帧，成功即停")
+        runFaultCombo(0)
+    }
+
+    private func applyFaultCombo(_ combo: FaultCombo) {
+        UserDefaults.standard.set(combo.fallback, forKey: "ae8FallbackChannel")
+        UserDefaults.standard.set(combo.phoneScreen, forKey: "zeehoExpPhoneScreenDisplay")
+        UserDefaults.standard.set(combo.noSupport, forKey: "zeehoExpNoSupportFunctionEx")
+    }
+
+    private func restoreFaultDefaults() {
+        if let v = savedFaultDefaults["ae8FallbackChannel"] {
+            UserDefaults.standard.set(v, forKey: "ae8FallbackChannel")
+        }
+        if let v = savedFaultDefaults["zeehoExpPhoneScreenDisplay"] {
+            UserDefaults.standard.set(v, forKey: "zeehoExpPhoneScreenDisplay")
+        }
+        if let v = savedFaultDefaults["zeehoExpNoSupportFunctionEx"] {
+            UserDefaults.standard.set(v, forKey: "zeehoExpNoSupportFunctionEx")
+        }
+    }
+
+    private func runFaultCombo(_ index: Int) {
+        guard runPhase == .running, index < Self.faultCombos.count else {
+            finishRun(outcome: .failed, reason: CWL("8 组组合全部无法投屏，各组断点已记录"), upload: true)
+            return
+        }
+        let combo = Self.faultCombos[index]
+        let id = "fault-\(index + 1)"
+        beginStep(id)
+        applyFaultCombo(combo)
+        owner?.diagnosticStopCasting()
+        schedule(1.2) { me in
+            guard me.runPhase == .running else { return }
+            me.owner?.diagnosticRestartCasting(keepPage: false)
+            let began = Date()
+            me.poll(until: began.addingTimeInterval(18),
+                    { $0.owner?.diagnosticFirstFrameSentAt != nil },
+                    then: { m in
+                        let recommendation = combo.name
+                        m.didStartCasting = false
+                        m.completeStep(id, .ok, detail: recommendation + " → " + CWL("投上了")) { mm in
+                            mm.finishRun(outcome: .passed, reason: CWL("推荐组合：") + recommendation, upload: true)
+                        }
+                    },
+                    onTimeout: { m in
+                        let stage: String
+                        if m.owner?.diagnosticFirstFrameSentAt != nil { stage = CWL("首帧") }
+                        else if m.owner?.diagnosticMeterSizeTextNow != nil { stage = CWL("媒体配置") }
+                        else if m.owner?.diagnosticConfigSeen == true { stage = CWL("配置通知") }
+                        else if m.owner?.diagnosticCapabilitySeen == true { stage = CWL("能力回执") }
+                        else if m.owner?.diagnosticMeterNameNow != nil { stage = CWL("HUName") }
+                        else { stage = CWL("10930/握手") }
+                        m.completeStep(id, .warn, detail: combo.name + " → " + CWL("断在 ") + stage) { mm in
+                            mm.runFaultCombo(index + 1)
+                        }
+                    })
+        }
     }
 
     // MARK: - 步骤
@@ -1238,6 +1344,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         guard runPhase == .running else { return }
         runPhase = .finished
         pageSource = .off
+        // 1.5.78：AE8 故障诊断全部失败时恢复用户原实验开关；成功则保留获胜组合便于复现。
+        if ae8Mode, outcome == .failed { restoreFaultDefaults() }
         owner?.diagnosticComboPageProvider = nil
         owner?.diagnosticHoldAutoStart(false)
         owner?.diagnosticCancelComboSweep()

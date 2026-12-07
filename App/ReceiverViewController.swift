@@ -2085,7 +2085,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homeStartButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 18)
 
         homeTestButton.configuration = .tinted()
-        homeTestButton.configuration?.title = CWL("一键诊断")
+        homeTestButton.configuration?.title = CWL("稳定性检测")
         homeTestButton.configuration?.baseForegroundColor = .systemBlue
         homeTestButton.configuration?.cornerStyle = .large
         homeTestButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 18)
@@ -2126,7 +2126,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         usageTitle.adjustsFontForContentSizeCategory = true
         let selfCheck = UIButton(type: .system)
         selfCheck.configuration = .bordered()
-        selfCheck.configuration?.title = CWL("一键诊断")
+        selfCheck.configuration?.title = CWL("稳定性检测")
         selfCheck.configuration?.baseForegroundColor = .systemOrange
         selfCheck.configuration?.cornerStyle = .capsule
         selfCheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
@@ -2249,7 +2249,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStartButton.isEnabled = true
             homeStartButton.configuration?.title = CWL("取消等待")
             homeStartButton.configuration?.image = UIImage(systemName: "xmark")
-            homeTestButton.configuration?.title = CWL("一键诊断")
+            homeTestButton.configuration?.title = CWL("稳定性检测")
             homeTestButton.isEnabled = false
             return
         }
@@ -2277,7 +2277,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             homeStartButton.configuration?.title = runningState ? CWL("停止投屏") : CWL("启动投屏")
             homeStartButton.configuration?.image = UIImage(systemName: runningState ? "stop.fill" : "play.fill")
         }
-        homeTestButton.configuration?.title = CWL("一键诊断")
+        homeTestButton.configuration?.title = CWL("稳定性检测")
         homeTestButton.isEnabled = outputMode.zeehoProfile != nil
     }
 
@@ -11482,7 +11482,7 @@ extension ReceiverViewController {
         diagnosticLastUploadAt = Date()
         StructuredEventLog.shared.record("diagnosis.result", ["report": report])
         log("[DIAG] " + report.replacingOccurrences(of: "\n", with: " | "))
-        performDiagnosticUpload(model: CWL("一键诊断"), issue: report, force: true)
+        performDiagnosticUpload(model: CWL("稳定性检测"), issue: report, force: true)
     }
 }
 

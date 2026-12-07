@@ -23,6 +23,12 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     /// 1.5.88：双行步骤的说明标签与行动条。
     private var rowDetails: [String: UILabel] = [:]
     private var rowBars: [String: UIView] = [:]
+    /// 1.5.89：行动条填充层（已知时长按比例走）+ 流动高光（未知时长）+ 定时器。
+    private var rowBarFills: [String: UIView] = [:]
+    private var rowBarFillWidths: [String: NSLayoutConstraint] = [:]
+    private var rowBarHighlights: [String: UIView] = [:]
+    private var barTimer: Timer?
+    private var barTimerId: String?
     private let scrollIndicator = UIView()
     private weak var scrollIndicatorHost: UIView?
     private var steps: [DiagnosisRunStep] = DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
@@ -323,6 +329,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     @objc private func closePanel() {
+        stopAllBars()
         if runPhase == .running { resetToIdle() }
         // 1.5.79：关面板时恢复上传标签，避免影响稳定性检测包命名。
         owner?.diagnosticUploadLabel = CWL("稳定性检测")
@@ -331,6 +338,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private func resetToIdle() {
+        stopAllBars()
         generation = UUID()
         pageSource = .off
         lastFocusStepID = nil
@@ -644,6 +652,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         rowContainers.removeAll()
         rowDetails.removeAll()
         rowBars.removeAll()
+        rowBarFills.removeAll()
+        rowBarFillWidths.removeAll()
+        rowBarHighlights.removeAll()
         var currentPhase = ""
         for (index, step) in steps.enumerated() {
             if step.def.phase != currentPhase {
@@ -686,9 +697,30 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             detailLabel.text = step.detail
 
             let bar = UIView()
-            bar.backgroundColor = .systemGray3
+            bar.backgroundColor = .quaternaryLabel
             bar.layer.cornerRadius = 1.25
+            bar.clipsToBounds = true
             bar.translatesAutoresizingMaskIntoConstraints = false
+            let barFill = UIView()
+            barFill.backgroundColor = .systemGray3
+            barFill.translatesAutoresizingMaskIntoConstraints = false
+            bar.addSubview(barFill)
+            let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 0)
+            let barHighlight = UIView()
+            barHighlight.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.85)
+            barHighlight.layer.cornerRadius = 1.25
+            barHighlight.isHidden = true
+            barHighlight.translatesAutoresizingMaskIntoConstraints = false
+            bar.addSubview(barHighlight)
+            NSLayoutConstraint.activate([
+                barFill.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+                barFill.topAnchor.constraint(equalTo: bar.topAnchor),
+                barFill.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
+                fillWidth,
+                barHighlight.widthAnchor.constraint(equalTo: bar.widthAnchor, multiplier: 0.3),
+                barHighlight.topAnchor.constraint(equalTo: bar.topAnchor),
+                barHighlight.bottomAnchor.constraint(equalTo: bar.bottomAnchor)
+            ])
 
             let separator = UIView()
             separator.backgroundColor = .separator
@@ -721,6 +753,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             rowContainers[step.def.id] = container
             rowDetails[step.def.id] = detailLabel
             rowBars[step.def.id] = bar
+            rowBarFills[step.def.id] = barFill
+            rowBarFillWidths[step.def.id] = fillWidth
+            rowBarHighlights[step.def.id] = barHighlight
         }
     }
 
@@ -761,7 +796,115 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         state.text = stateText
         state.textColor = step.state == .pending ? .tertiaryLabel : color
         rowDetails[id]?.text = step.detail
-        rowBars[id]?.backgroundColor = step.state == .pending ? .systemGray4 : color
+        let fillColor: UIColor
+        switch step.state {
+        case .ok: fillColor = .systemGreen
+        case .warn: fillColor = .systemOrange
+        case .fail: fillColor = .systemRed
+        case .running: fillColor = .systemBlue
+        case .info: fillColor = .secondaryLabel
+        case .skipped, .pending: fillColor = .systemGray4
+        }
+        rowBarFills[id]?.backgroundColor = fillColor
+        if step.state != .running {
+            finishBarLayout(id, state: step.state)
+        }
+    }
+
+    // MARK: - 1.5.89 行动条动画
+
+    /// 已知时长的步骤：条按比例走；未知时长：流动高光；运行中显示已用秒数。
+    private func expectedSeconds(for id: String) -> TimeInterval? {
+        switch id {
+        case "10": return 25
+        case "11", "12", "13", "23": return 3
+        case "14", "15", "16", "22", "24", "25", "26", "27", "28": return 20
+        case "17", "19": return 10
+        case "18": return 12
+        case "20": return 9
+        case "21": return 2
+        case "29": return 4
+        case "rapid": return 8
+        case "stability": return 300
+        case "combos": return 60
+        case "selftest": return 5
+        case "input": return 3
+        case "keylisten": return 12
+        case "fault-cp": return 20
+        default:
+            return id.hasPrefix("fault-") ? 38 : nil
+        }
+    }
+
+    private func startBar(_ id: String) {
+        guard let bar = rowBars[id], let fill = rowBarFills[id], let highlight = rowBarHighlights[id] else { return }
+        stopAllBars(except: id)
+        fill.backgroundColor = .systemBlue
+        rowBarFillWidths[id]?.constant = 0
+        highlight.isHidden = true
+        highlight.layer.removeAllAnimations()
+        view.layoutIfNeeded()
+        if let expected = expectedSeconds(for: id) {
+            barTimerId = id
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                guard let self, self.barTimerId == id else { return }
+                let elapsed: TimeInterval
+                if let index = self.stepIndex(id), let started = self.steps[index].startedAt {
+                    elapsed = Date().timeIntervalSince(started)
+                } else { elapsed = 0 }
+                let fraction = min(1.0, max(0.0, elapsed / expected))
+                let width = bar.bounds.width > 1 ? bar.bounds.width : (self.stack.bounds.width - 22)
+                self.rowBarFillWidths[id]?.constant = max(0, width) * CGFloat(fraction)
+                self.rowLabels[id]?.text = CWL("● 检查中 ") + "\(Int(elapsed))s"
+            }
+            barTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        } else {
+            highlight.isHidden = false
+            let animation = CABasicAnimation(keyPath: "transform.translation.x")
+            animation.fromValue = -bar.bounds.width
+            animation.toValue = bar.bounds.width
+            animation.duration = 0.9
+            animation.repeatCount = .infinity
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            highlight.layer.add(animation, forKey: "sweep")
+            barTimerId = id
+            let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                guard let self, self.barTimerId == id,
+                      let index = self.stepIndex(id), let started = self.steps[index].startedAt else { return }
+                self.rowLabels[id]?.text = CWL("● 检查中 ") + "\(Int(Date().timeIntervalSince(started)))s"
+            }
+            barTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    private func finishBarLayout(_ id: String, state: DiagnosisStepState) {
+        if barTimerId == id {
+            barTimer?.invalidate(); barTimer = nil; barTimerId = nil
+        }
+        rowBarHighlights[id]?.isHidden = true
+        rowBarHighlights[id]?.layer.removeAllAnimations()
+        guard let bar = rowBars[id] else { return }
+        let width = bar.bounds.width > 1 ? bar.bounds.width : (stack.bounds.width - 22)
+        let full: CGFloat
+        switch state {
+        case .ok, .warn, .fail, .info: full = max(0, width)
+        case .skipped, .pending: full = 0
+        case .running: return
+        }
+        rowBarFillWidths[id]?.constant = full
+        UIView.animate(withDuration: 0.25) { self.stack.layoutIfNeeded() }
+    }
+
+    private func stopAllBars(except: String? = nil) {
+        if let id = barTimerId, id != except {
+            barTimer?.invalidate(); barTimer = nil; barTimerId = nil
+        }
+        for (id, highlight) in rowBarHighlights where id != except {
+            highlight.isHidden = true
+            highlight.layer.removeAllAnimations()
+        }
     }
 
     private func statusMark(_ state: DiagnosisStepState) -> String {
@@ -787,6 +930,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         steps[index].startedAt = Date()
         steps[index].detail = ""
         render(id)
+        startBar(id)
         hintLabel.text = CWL("正在检查 {1}…", [steps[index].def.title])
         pushPage()
         scrollToCurrent(id)
@@ -812,7 +956,6 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         render(id)
         updateProgress(progressValue)
     }
-
     /// 每步至少停留 1.2 秒，但不显示读秒。
     private func completeStep(_ id: String, _ state: DiagnosisStepState, detail: String = "",
                               then: @escaping (OneClickDiagnosisViewController) -> Void) {
@@ -1580,6 +1723,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func finishRun(outcome: DiagnosisOutcome, reason: String, upload: Bool) {
         guard runPhase == .running else { return }
+        stopAllBars()
         runPhase = .finished
         pageSource = .off
         owner?.diagnosticForceLegacyStack = false

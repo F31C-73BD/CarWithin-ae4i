@@ -35,7 +35,7 @@ struct ReceiverConfiguration {
     /// 正常投屏：先推仪表端开场动画 + 说明图，CarPlay 就绪后在同一 PXC 会话切过去。
     var zeehoIntro = false
     var zeehoIntroStatic = false
-    /// 测试投屏画面上显示的组名（第 N 组 · 新栈 H.264）；正常投屏为 nil。
+    /// 测试投屏画面上显示的组名（第 N 组 · 新协议 H.264）；正常投屏为 nil。
     var zeehoTestLabel: String?
     /// 诊断会话：车机端显示黑底诊断页，CarPlay 帧与诊断页帧在同一 PXC 会话内切换。
     var zeehoDiagnosticMode = false

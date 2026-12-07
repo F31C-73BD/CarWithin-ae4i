@@ -469,8 +469,10 @@ final class TailingConnection: @unchecked Sendable {
                 let model = object["carModel"] as? String ?? ""
                 let config = object["carConfig"] as? String ?? ""
                 let isTestFixture = [brand, model, config].contains { $0.hasPrefix("test-") }
-                log(CWL("仪表报告 HUName={1}{2}，已回应本机 RSA2048 身份",
-                        [String(describing: name.debugDescription), isTestFixture ? CWL("（测试仪表）") : ""]))
+                log(CWL("仪表报告 HUName={1}，HUID={2}{3}，已回应本机 RSA2048 身份",
+                        [String(describing: name.debugDescription),
+                         String(describing: huid.debugDescription),
+                         isTestFixture ? CWL("（测试仪表）") : ""]))
                 continue
             case 0x10450:
                 let time = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -504,7 +506,7 @@ final class TailingConnection: @unchecked Sendable {
             try replyControl(socket, request, payload: payload)
             if request.command == 0x20000 && !reverseStarted {
                 reverseStarted = true
-                // 作者参考实现与旧栈一致：先完整握手，再发开始投屏。
+                // 作者参考实现与旧协议一致：先完整握手，再发开始投屏。
                 // AE8 MY25 如果在第一步只发 0x20590，会回 0x80000010 并再也不发 0x10。
                 try sendControl(socket, command: 0x204c0, identifier: 1, object: ["state": 0, "msg": ""])
                 try sendControl(socket, command: 0x20020, identifier: 2, object: phone.display(mode: 2))
@@ -512,7 +514,7 @@ final class TailingConnection: @unchecked Sendable {
                 try socket.write(TailingProtocol.control(0x20050, identifier: 4))
                 try sendControl(socket, command: 0x205a0, identifier: 5, object: ["isMaskVisible": false])
                 if isZeeho { try startZeehoMirror(socket) }
-                log(CWL("极核新栈：完整握手后发送开始投屏"))
+                log(CWL("极核新协议：完整握手后发送开始投屏"))
                 startHeartbeat(socket)
             }
         }

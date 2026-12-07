@@ -312,11 +312,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var diagnosticConfigSeen = false
     /// 1.5.79：诊断上传包名标签（稳定性检测 / 故障诊断），供故障诊断自动上传改名。
     var diagnosticUploadLabel = CWL("稳定性检测")
+    /// 1.5.87：故障排查内部临时切旧协议（不对用户暴露开关）。
+    var diagnosticForceLegacyStack = false
     var diagnosticCodecErrorCount = 0
     var diagnosticStatsLines: [String] = []
     var diagnosticLastReport: String?
     var diagnosticLastUploadAt: Date?
-    /// 测试投屏 / 全系自适应要尝试的组合数（3 组：新栈 H.264、新栈 JPEG、旧栈 H.264）。
+    /// 测试投屏 / 全系自适应要尝试的组合数（3 组：新协议 H.264、新协议 JPEG、旧协议 H.264）。
     static var zeehoComboCount: Int { ZeehoAdaptiveCombo.allCases.count }
     /// 本次会话是否已经因为“分辨率不匹配”自动换过车型（只换一次，避免来回跳）。
     var mismatchFixAttempted = false
@@ -834,7 +836,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         var cfmoto: Bool { self == .cfmoto5 || self == .cfmoto62 }
         var usesInstrumentWiFi: Bool { motorcycleProfile != nil || cfmoto || self == .tailing || zeehoProfile != nil || ninebotMode != nil }
-        /// 是否支持在 App 内调帧率/码率/编码档位。旧协议栈固定 25 FPS / Baseline；AE2 新栈但固定 auto/baseline。
+        /// 是否支持在 App 内调帧率/码率/编码档位。旧协议栈固定 25 FPS / Baseline；AE2 新协议但固定 auto/baseline。
         var supportsZeehoEncodingControls: Bool {
             switch self {
             case .zeehoAE4i, .zeehoAE4Max25, .zeehoAdaptive, .zeehoAE5iPro, .zeehoAE4Pro, .zeehoAE8, .zeehoAE6: return true
@@ -3430,7 +3432,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func savedZeehoAdaptiveComboIndex() -> Int? {
         let raw = UserDefaults.standard.object(forKey: Self.zeehoAdaptiveBestComboKey) as? Int
         guard let raw else { return nil }
-        // 1.3.30：去掉与「旧栈 H.264」完全相同的「旧栈 JPEG」（旧 raw 3），老值映射回旧栈 H.264。
+        // 1.3.30：去掉与「旧协议 H.264」完全相同的「旧协议 JPEG」（旧 raw 3），老值映射回旧协议 H.264。
         if raw == 3 {
             UserDefaults.standard.set(ZeehoAdaptiveCombo.legacyH264.rawValue, forKey: Self.zeehoAdaptiveBestComboKey)
             return ZeehoAdaptiveCombo.legacyH264.rawValue
@@ -3735,8 +3737,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let combo = ZeehoAdaptiveCombo.allCases[testIndex]
                 config.zeehoProfile = combo.usesLegacyStack ? .zeeho62 : (zeehoEffectiveProfile == .zeehoAE8 ? .zeehoAE8 : combo.profile)
                 ReceiverConfiguration.zeehoJPEGSessionOverride = combo.jpeg
-                // 测试投屏：新栈 H.264 按 30 FPS / 15M，避免 60 FPS 在 AE4i 上直接失败；
-                // 新栈 JPEG 仍按 60 FPS / 15M；旧栈固定 25 FPS。
+                // 测试投屏：新协议 H.264 按 30 FPS / 15M，避免 60 FPS 在 AE4i 上直接失败；
+                // 新协议 JPEG 仍按 60 FPS / 15M；旧协议固定 25 FPS。
                 if zeehoTestPhase == .rounds, !combo.usesLegacyStack {
                     config.zeehoFrameRate = combo == .newH264 ? .fps30 : .fps60
                     config.zeehoBitrate = .m15
@@ -3748,7 +3750,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.zeehoVideoMode = selectedZeehoVideoMode
                 config.zeehoEncodeProfile = selectedZeehoAE4iEncodeProfile
             } else if outputMode == .zeehoAdaptive {
-                // 已知车型直接走新栈 H.264，不再轮询自适应组合；仅自适应模式才试多组。
+                // 已知车型直接走新协议 H.264，不再轮询自适应组合；仅自适应模式才试多组。
                 let known = zeehoStartMode != .adaptive && effectiveZeehoPreset != nil
                 let combo: ZeehoAdaptiveCombo = known ? .newH264
                     : (ZeehoAdaptiveCombo.allCases.indices.contains(zeehoAdaptiveAttemptIndex)
@@ -3777,8 +3779,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     config.zeehoEncodeProfile = .baseline
                 }
             }
+            // 1.5.87：故障排查内部临时切旧协议（旧 6.2 协议实现）——无用户开关，跑完自动恢复。
+            if diagnosticForceLegacyStack, config.zeehoProfile != nil {
+                config.zeehoProfile = .zeeho62
+                config.zeehoFrameRate = .fps25
+                config.zeehoBitrate = .auto
+                ReceiverConfiguration.zeehoJPEGSessionOverride = false
+            }
             if diagnosticSessionActive || diagnosticComboRunning {
-                // 诊断会话：跳过开场动画，直接等 CarPlay 首帧；AE8 诊断强制新栈。
+                // 诊断会话：跳过开场动画，直接等 CarPlay 首帧；AE8 诊断强制新协议。
                 config.zeehoIntro = false
                 config.zeehoIntroStatic = false
                 config.zeehoDiagnosticMode = true
@@ -5568,6 +5577,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     // MARK: - 1.5.85 车型识别增强（按 HUName 记忆尺寸 / 待确认表）
 
     private var lastZeehoHUName: String?
+    /// 1.5.87：仪表 HUID（第二依据 + 诊断包记录）。
+    private var lastZeehoHUID: String?
     private static let zeehoSizeByHUNameKey = "zeehoSizeByHUName"
     private static let zeehoPendingHUNamesKey = "zeehoPendingHUNames"
 
@@ -5586,16 +5597,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     /// 未上白名单的极核名字进「待确认表」，攒够实车包后转固化。
-    private func recordPendingHUNameIfNeeded(_ name: String) {
+    private func recordPendingHUNameIfNeeded(_ name: String, huid: String? = nil) {
         let known = ["ZEEHO-220500", "ZEEHO-1953e4", "ZEEHO-d53115"]
         guard name.range(of: "^(ZEEHO-[A-Fa-f0-9]{6}|CFDL[0-9]{2}-[A-Fa-f0-9]{4})$", options: .regularExpression) != nil,
               !known.contains(name) else { return }
         var list = (UserDefaults.standard.array(forKey: Self.zeehoPendingHUNamesKey) as? [String]) ?? []
-        guard !list.contains(name) else { return }
-        list.append(name)
+        let entry = huid.map { "\(name)  HUID=\($0)" } ?? name
+        guard !list.contains(where: { $0.hasPrefix(name) }) else { return }
+        list.append(entry)
         if list.count > 30 { list.removeFirst(list.count - 30) }
         UserDefaults.standard.set(list, forKey: Self.zeehoPendingHUNamesKey)
-        log(CWL("[车型] 新增待确认仪表名 ") + name)
+        log(CWL("[车型] 新增待确认仪表名 ") + entry)
+    }
+
+    /// 1.5.87：待确认仪表名列表（手动诊断页查看）。
+    func pendingZeehoHUNameText() -> String {
+        let list = (UserDefaults.standard.array(forKey: Self.zeehoPendingHUNamesKey) as? [String]) ?? []
+        guard !list.isEmpty else { return CWL("暂无。出现新仪表名字时会自动记录在这里。") }
+        return list.joined(separator: "\n")
     }
 
     /// 1.5.81：断线重连后保底（每次启动只做一次）：补关键帧并再触发拉帧。
@@ -5633,11 +5652,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         // 1.5.85：记下仪表名字——按名字记忆尺寸（自动固化）并登记待确认表。
         if message.contains("仪表报告 HUName="),
-           let name = message.components(separatedBy: "HUName=").last?
-               .components(separatedBy: "，").first?.trimmingCharacters(in: .whitespaces),
-           !name.isEmpty {
+           let namePart = message.components(separatedBy: "HUName=").last,
+           let rawName = namePart.components(separatedBy: "，").first,
+           !rawName.isEmpty {
+            // 日志里名字带 debugDescription 的引号，去掉再匹配。
+            let name = rawName.replacingOccurrences(of: "\"", with: "").trimmingCharacters(in: .whitespaces)
             lastZeehoHUName = name
-            recordPendingHUNameIfNeeded(name)
+            // 1.5.87：HUID 作为第二依据（HUName 缺失/重复时用前缀匹配）。
+            if let huidPart = message.components(separatedBy: "HUID=").dropFirst().first,
+               let rawHuid = huidPart.components(separatedBy: "，").first {
+                let huid = rawHuid.replacingOccurrences(of: "\"", with: "").trimmingCharacters(in: .whitespaces)
+                if !huid.isEmpty { lastZeehoHUID = huid }
+            }
+            recordPendingHUNameIfNeeded(name, huid: lastZeehoHUID)
             if outputMode == .zeehoAdaptive, let saved = Self.rememberedSize(for: name) {
                 zeehoAdaptiveSourceSize = saved
                 log(CWL("[车型] 按 HUName 记忆尺寸：") + name + " → " + saved.description)
@@ -5720,7 +5747,7 @@ extension ReceiverViewController {
             defaults.set(true, forKey: "didApplyDefaultFrameRate25")
         }
         if !defaults.bool(forKey: "didApplyAdaptiveFrameRate25") {
-            // 1.3.14：全系/二代自适应默认 25 FPS（之后仍可手动改；一代屏旧栈本身固定 25）。
+            // 1.3.14：全系/二代自适应默认 25 FPS（之后仍可手动改；一代屏旧协议本身固定 25）。
             defaults.removeObject(forKey: "zeehoAE4iFrameRate")
             defaults.set(true, forKey: "didApplyAdaptiveFrameRate25")
         }
@@ -7099,7 +7126,7 @@ extension ReceiverViewController {
         zeehoTestRound = 0
         zeehoTestCurrentHUName = nil
         zeehoTestCurrentSize = nil
-        let native = zeehoTestLockedNativeNewStack ? CWL("新栈") : CWL("旧栈")
+        let native = zeehoTestLockedNativeNewStack ? CWL("新协议") : CWL("旧协议")
         log(CWL("识别完成：{1} · {2} · {3} · 原生{4}；已锁定尺寸，开始 3 轮稳定性测试", [
             zeehoTestLockedHUName ?? CWL("HUName 未知"), size.description,
             zeehoTestLockedModel ?? CWL("未知型号"), native
@@ -7140,7 +7167,7 @@ extension ReceiverViewController {
         let text = CWL("稳定性测试：第 {1}/{2} 轮 · 第 {3}/{4} 组「{5}」", [
             String(zeehoTestRound + 1), String(Self.zeehoTestRounds),
             String(index + 1), String(Self.zeehoComboCount), combo.title
-        ]) + (combo.usesLegacyStack ? CWL("（旧栈固定 25）") : CWL("（60 FPS / 15M 目标）"))
+        ]) + (combo.usesLegacyStack ? CWL("（旧协议固定 25）") : CWL("（60 FPS / 15M 目标）"))
         log(text + CWL("，最多等 10 秒首帧"))
         updateZeehoStatus(text)
         testPatternMode = true
@@ -7175,7 +7202,7 @@ extension ReceiverViewController {
             } else {
                 self.log(CWL("稳定性：{1} 第 {2}/{3} 轮 10 秒内没连上仪表{4}", [
                     combo.title, String(self.zeehoTestRound + 1), String(Self.zeehoTestRounds),
-                    combo.usesLegacyStack ? CWL("（旧栈可能不支持该仪表）") : ""
+                    combo.usesLegacyStack ? CWL("（旧协议可能不支持该仪表）") : ""
                 ]))
             }
             self.finishZeehoRoundAttempt(failure: nil)
@@ -7431,7 +7458,7 @@ extension ReceiverViewController {
                     : (result.successCount > 0 || result.attempts.contains(where: { $0.connected }) ? "⚠️" : "❌"))
             return "\(numbers.indices.contains(offset) ? numbers[offset] : "\(offset + 1)") \(result.combo.title)  \(mark) \(result.summaryLine)"
         }.joined(separator: "\n")
-        var header = CWL("测试完成（{1} 轮 × {2} 组；新栈按 60 FPS / 15 Mbit 目标）", [String(Self.zeehoTestRounds), String(Self.zeehoComboCount)])
+        var header = CWL("测试完成（{1} 轮 × {2} 组；新协议按 60 FPS / 15 Mbit 目标）", [String(Self.zeehoTestRounds), String(Self.zeehoComboCount)])
         if let size = zeehoTestLockedSize {
             header += "\n" + CWL("已识别：{1} · {2} · {3}", [
                 zeehoTestLockedHUName ?? CWL("HUName 未知"), size.description,
@@ -7441,7 +7468,7 @@ extension ReceiverViewController {
         var message = header + "\n\n" + lines
         if let recommendation {
             if recommendation.downgrade {
-                message += "\n\n" + CWL("推荐（降级）：{1} · {2} · {3}/{4} 稳定 · 旧栈固定 25 FPS/2.5 Mbit；新栈 {5}/{6}，不如旧栈稳，原生新栈仍需修。", [
+                message += "\n\n" + CWL("推荐（降级）：{1} · {2} · {3}/{4} 稳定 · 旧协议固定 25 FPS/2.5 Mbit；新协议 {5}/{6}，不如旧协议稳，原生新协议仍需修。", [
                     recommendation.combo.title, recommendation.size.description,
                     String(recommendation.successCount), String(recommendation.attemptCount),
                     String(zeehoTestNewStackSuccessCount()), String(zeehoTestNewStackAttemptCount())
@@ -7456,7 +7483,7 @@ extension ReceiverViewController {
                     recommendation.encodeProfile?.title ?? CWL("Baseline（兼容）")
                 ])
             } else {
-                message += "\n\n" + CWL("推荐：{1} · {2} · {3}/{4} 稳定（旧栈固定 25 FPS）", [
+                message += "\n\n" + CWL("推荐：{1} · {2} · {3}/{4} 稳定（旧协议固定 25 FPS）", [
                     recommendation.combo.title, recommendation.size.description,
                     String(recommendation.successCount), String(recommendation.attemptCount)
                 ])
@@ -7503,7 +7530,7 @@ extension ReceiverViewController {
             if leftNative != rightNative { return !leftNative && rightNative }
             return lhs.combo.rawValue > rhs.combo.rawValue
         }), let size = zeehoTestLockedSize else { return nil }
-        // 1.5.69：老屏（≤1024×600）优先新栈 H.264，只要最差 FPS ≥25 就用它；JPEG 仅兜底。
+        // 1.5.69：老屏（≤1024×600）优先新协议 H.264，只要最差 FPS ≥25 就用它；JPEG 仅兜底。
         if size.width <= 1024, size.height <= 600,
            let h264 = candidates.first(where: { $0.combo == .newH264 }),
            (h264.minimumFPS ?? 0) >= 25 {
@@ -7528,7 +7555,7 @@ extension ReceiverViewController {
             encodeProfile: best.combo.usesLegacyStack ? nil : .baseline)
     }
 
-    /// 新栈轮测统一按 60 FPS 目标跑，用实测 FPS 反推推荐档；旧栈固定 25 不走这里。
+    /// 新协议轮测统一按 60 FPS 目标跑，用实测 FPS 反推推荐档；旧协议固定 25 不走这里。
     private static func recommendedFrameRate(for actualFPS: Double) -> ZeehoFrameRate {
         if actualFPS >= 57 { return .fps60 }
         if actualFPS >= 49 { return .fps50 }
@@ -7602,7 +7629,7 @@ extension ReceiverViewController {
         }
         let text: String
         if recommendation.combo.usesLegacyStack {
-            text = CWL("已应用降级设置（已切到全系自适应 · 旧栈）：{1} · 固定 25 FPS/2.5 Mbit · 稳定 {2}/{3}", [
+            text = CWL("已应用降级设置（已切到全系自适应 · 旧协议）：{1} · 固定 25 FPS/2.5 Mbit · 稳定 {2}/{3}", [
                 recommendation.size.description,
                 String(recommendation.successCount), String(recommendation.attemptCount)
             ])
@@ -8782,6 +8809,12 @@ extension ReceiverViewController {
         return SettingsSection(CWL("诊断信息"), [
             .page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in self.logPage() },
             .action(CWL("最近一次协议抓包"), icon: ("doc.text.magnifyingglass", .systemTeal)) { [unowned self] in self.openLatestProtocolTrace() },
+            // 1.5.87：待确认仪表名（攒够实车包后转白名单固化）。
+            .action(CWL("待确认仪表名"), icon: ("questionmark.circle", .systemIndigo)) { [unowned self] in
+                self.present(FloatingTextViewController(title: CWL("待确认仪表名"),
+                                                        caption: nil,
+                                                        text: self.pendingZeehoHUNameText()), animated: true)
+            },
             .action(CWL("保存当前抓包"), icon: ("square.and.arrow.down", .systemBlue)) { [unowned self] in self.saveCurrentTrace() },
             .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in self.exportDiagnosticLog() },
             .action(CWL("骑行打点（对照协议）"), icon: ("flag.checkered", .systemOrange)) { [unowned self] in self.presentRideMarker() },
@@ -11404,7 +11437,7 @@ struct AnnouncementItem: Codable {
         let body = """
         【功能指引】[一键诊断]
         • 顶部「一键诊断」：全面排查环境与投屏链路；
-        • 右侧「故障诊断」：8 组组合全测，自动定位并上传诊断包；
+        • 右侧「故障诊断」：10 组组合全测（含旧协议），自动定位并上传诊断包；
         • 设置「实验区」：极核实验开关、遥测、车把音量键。
 
         —— v\(version) 内置公告 ——

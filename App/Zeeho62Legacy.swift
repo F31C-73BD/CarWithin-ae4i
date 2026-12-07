@@ -90,7 +90,7 @@ enum Zeeho62Legacy {
             private var introSource: ZeehoIntroSource?
             private var introStartedAt = ProcessInfo.processInfo.systemUptime
             private let testCanvas = TestPatternCanvas()
-            /// 诊断页：优先级高于测试图，旧栈也走同一套 9 宫格/黑底页。
+            /// 诊断页：优先级高于测试图，旧协议也走同一套 9 宫格/黑底页。
             private var diagnosticPage: ZeehoDiagnosticPage?
             private let diagnosticCanvas = ZeehoDiagnosticCanvas()
             private let onFrameSent: (() -> Void)?

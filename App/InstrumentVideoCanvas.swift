@@ -127,7 +127,7 @@ final class TestPatternCanvas {
     }
 
     /// 生成一帧测试画面（尺寸以仪表上报为准）。可在任意线程调用。
-    /// - Parameter label: 第 N 组 · 新栈 H.264；多组遍历时画在第二行，单组测试可不传。
+    /// - Parameter label: 第 N 组 · 新协议 H.264；多组遍历时画在第二行，单组测试可不传。
     func render(width: Int, height: Int, fps: Int, label: String? = nil, sizeText: String? = nil) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         if let pool = pool(width: width, height: height) {

@@ -164,7 +164,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         var bodyViews: [UIView] = [header, modelRow, contentHost, progressBar, hintLabel, buttons]
         if ae8Mode {
             let banner = UILabel()
-            banner.text = CWL("故障诊断：车型可选（默认当前车型），8 组组合全部测试，每组干净重握手等首帧；成败自动上传完整抓包。")
+            banner.text = CWL("故障诊断：车型可选，10 组组合全部测试（含 2 组旧协议），每组干净重握手等首帧；成败自动上传完整抓包。")
             banner.font = .systemFont(ofSize: 12)
             banner.textColor = .systemOrange
             banner.numberOfLines = 0
@@ -323,6 +323,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         if runPhase == .running { resetToIdle() }
         // 1.5.79：关面板时恢复上传标签，避免影响稳定性检测包命名。
         owner?.diagnosticUploadLabel = CWL("稳定性检测")
+        owner?.diagnosticForceLegacyStack = false
         dismiss(animated: true)
     }
 
@@ -405,6 +406,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         let fallback: Bool
         let phoneScreen: Bool
         let noSupport: Bool
+        /// 1.5.87：旧协议（6.2 老实现），内部临时切换，无需用户开关。
+        var legacy: Bool = false
     }
 
     private static let faultCombos: [FaultCombo] = [
@@ -415,7 +418,9 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         .init(name: "备用·仪表屏·带能力", fallback: true, phoneScreen: false, noSupport: false),
         .init(name: "备用·手机屏·带能力", fallback: true, phoneScreen: true, noSupport: false),
         .init(name: "备用·仪表屏·不带能力", fallback: true, phoneScreen: false, noSupport: true),
-        .init(name: "备用·手机屏·不带能力", fallback: true, phoneScreen: true, noSupport: true)
+        .init(name: "备用·手机屏·不带能力", fallback: true, phoneScreen: true, noSupport: true),
+        .init(name: "旧协议·仪表屏·带能力", fallback: false, phoneScreen: false, noSupport: false, legacy: true),
+        .init(name: "旧协议·手机屏·带能力", fallback: false, phoneScreen: true, noSupport: false, legacy: true)
     ]
 
     private static var faultStepDefs: [DiagnosisStepDef] {
@@ -467,6 +472,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private func beginFaultRun() {
+        owner?.diagnosticForceLegacyStack = false
         guard let model = faultSelectedModel else {
             promptSelectModel()
             return
@@ -479,7 +485,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         ]
         faultResults.removeAll()
         owner?.diagnosticStopCasting()
-        hintLabel.text = CWL("先做 CarPlay 前置检查，再逐组测试 8 个组合")
+        hintLabel.text = CWL("先做 CarPlay 前置检查，再逐组测试 10 个组合")
         runFaultCarPlayCheck()
     }
 
@@ -537,6 +543,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         let id = "fault-\(index + 1)"
         beginStep(id)
         applyFaultCombo(combo)
+        owner?.diagnosticForceLegacyStack = combo.legacy
         faultStageTrail.removeAll()
         var bestRank = 0
         var bestText = CWL("10930/握手")
@@ -587,21 +594,22 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     /// 1.5.82：8 组全测完——汇总 + 用最早成功的组合重连保持投屏（全部失败则留断点表）。
     private func faultSweepFinished() {
+        owner?.diagnosticForceLegacyStack = false
         let successes = faultResults.filter { $0.ok }
         guard !successes.isEmpty else {
             // 1.5.86：三类结论——CarPlay 未出画 / 仪表断点 / 全部失败。
             let reason: String
             if !faultCarPlayOK {
-                reason = CWL("8 组全部失败，且 CarPlay 未出画：问题在 CarPlay 侧（iOS/CarPlay 会话），不是仪表协议。")
+                reason = CWL("全部组合失败，且 CarPlay 未出画：问题在 CarPlay 侧（iOS/CarPlay 会话），不是仪表协议。")
             } else {
-                reason = CWL("8 组组合全部无法投屏，各组断点已记录。")
+                reason = CWL("10 组组合全部无法投屏，各组断点已记录。")
             }
             finishRun(outcome: .failed, reason: reason, upload: true)
             return
         }
         let best = successes[0]
         let combo = Self.faultCombos[best.index]
-        hintLabel.text = String(format: CWL("全部测完：可用 %d/8 组。正在用推荐组合重连…"), successes.count)
+        hintLabel.text = String(format: CWL("全部测完：可用 %d/10 组。正在用推荐组合重连…"), successes.count)
         applyFaultCombo(combo)
         owner?.diagnosticStopCasting()
         schedule(1.2) { me in
@@ -613,12 +621,12 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                     then: { m in
                         m.didStartCasting = false
                         m.finishRun(outcome: .pass,
-                                    reason: String(format: CWL("可用组合 %d/8，推荐："), successes.count) + combo.name + CWL("（已保持投屏）"),
+                                    reason: String(format: CWL("可用组合 %d/10，推荐："), successes.count) + combo.name + CWL("（已保持投屏）"),
                                     upload: true)
                     },
                     onTimeout: { m in
                         m.finishRun(outcome: .warning,
-                                    reason: String(format: CWL("可用组合 %d/8，推荐："), successes.count) + combo.name + CWL("（重连未保持，可手动启动）"),
+                                    reason: String(format: CWL("可用组合 %d/10，推荐："), successes.count) + combo.name + CWL("（重连未保持，可手动启动）"),
                                     upload: true)
                     })
         }
@@ -1333,7 +1341,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func runAE8() {
         beginStep("ae8")
         if owner?.diagnosticIsAE8 == true {
-            completeStep("ae8", .ok, detail: CWL("强制新栈")) { me in me.runCombos() }
+            completeStep("ae8", .ok, detail: CWL("强制新协议")) { me in me.runCombos() }
         } else {
             completeStep("ae8", .skipped, detail: CWL("非 AE8")) { me in me.runCombos() }
         }
@@ -1518,6 +1526,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         guard runPhase == .running else { return }
         runPhase = .finished
         pageSource = .off
+        owner?.diagnosticForceLegacyStack = false
         // 1.5.78：AE8 故障诊断全部失败时恢复用户原实验开关；成功则保留获胜组合便于复现。
         if ae8Mode, outcome == .failed { restoreFaultDefaults() }
         owner?.diagnosticComboPageProvider = nil

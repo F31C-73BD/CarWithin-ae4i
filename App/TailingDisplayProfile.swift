@@ -159,7 +159,7 @@ enum TailingDisplayProfile: Equatable, Sendable {
             return reported == preferredSize ? preferredSize : nil
         case .zeeho62:
             // 极核一代屏（自适应）：接受仪表上报尺寸（偶数、横向），按上报原样编码。
-            // AE3 Pro（1600×770）等旧栈设备也能走这一档，不再死绑 1024×480/484/488。
+            // AE3 Pro（1600×770）等旧协议设备也能走这一档，不再死绑 1024×480/484/488。
             guard (480...2048).contains(reported.width), (272...1080).contains(reported.height),
                   reported.width >= reported.height, reported.width.isMultiple(of: 2),
                   reported.height.isMultiple(of: 2) else { return nil }
@@ -203,10 +203,10 @@ enum ZeehoAdaptiveCombo: Int, CaseIterable, Sendable {
     /// 新协议栈 + JPEG 握手。
     case newJPEG = 1
     /// 旧协议栈 + H.264。
-    /// 旧栈的 0x11 对极核固定声明 H.264，不存在「旧栈 JPEG」这一独立组合。
+    /// 旧协议的 0x11 对极核固定声明 H.264，不存在「旧协议 JPEG」这一独立组合。
     case legacyH264 = 2
 
-    /// 走哪套协议栈：新栈用 AE4i 档，旧栈用一代屏档（走 Zeeho62Legacy）。
+    /// 走哪套协议栈：新协议用 AE4i 档，旧协议用一代屏档（走 Zeeho62Legacy）。
     var profile: TailingDisplayProfile {
         switch self {
         case .newH264, .newJPEG: return .zeehoAE4i
@@ -214,7 +214,7 @@ enum ZeehoAdaptiveCombo: Int, CaseIterable, Sendable {
         }
     }
 
-    /// 媒体协商是否声明 JPEG（仅新协议栈真正按此切换；旧栈自身固定 H.264）。
+    /// 媒体协商是否声明 JPEG（仅新协议栈真正按此切换；旧协议自身固定 H.264）。
     var jpeg: Bool { self == .newJPEG }
 
     /// 是否为旧协议栈（NativeReceiver 据此路由到 Zeeho62Legacy）。
@@ -222,9 +222,9 @@ enum ZeehoAdaptiveCombo: Int, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .newH264: return CWL("新栈 H.264")
-        case .newJPEG: return CWL("新栈 JPEG")
-        case .legacyH264: return CWL("旧栈 H.264")
+        case .newH264: return CWL("新协议 H.264")
+        case .newJPEG: return CWL("新协议 JPEG")
+        case .legacyH264: return CWL("旧协议 H.264")
         }
     }
 }

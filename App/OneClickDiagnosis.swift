@@ -442,7 +442,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                         let recommendation = combo.name
                         m.didStartCasting = false
                         m.completeStep(id, .ok, detail: recommendation + " → " + CWL("投上了")) { mm in
-                            mm.finishRun(outcome: .passed, reason: CWL("推荐组合：") + recommendation, upload: true)
+                            mm.finishRun(outcome: .pass, reason: CWL("推荐组合：") + recommendation, upload: true)
                         }
                     },
                     onTimeout: { m in

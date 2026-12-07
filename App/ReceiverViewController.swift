@@ -1251,7 +1251,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.insertArrangedSubview(inlineVideoContainer, at: 1)
         homePreviewPlaceholder.text = CWL("等待启动投屏")
         homePreviewPlaceholder.textColor = .label
-        homePreviewPlaceholder.font = .systemFont(ofSize: 15, weight: .semibold)
+        homePreviewPlaceholder.font = .systemFont(ofSize: 17, weight: .semibold)
         homePreviewPlaceholder.layer.shadowColor = UIColor.black.cgColor
         homePreviewPlaceholder.layer.shadowOpacity = 0.45
         homePreviewPlaceholder.layer.shadowRadius = 3
@@ -1259,8 +1259,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         homePreviewPlaceholder.translatesAutoresizingMaskIntoConstraints = false
         inlineVideoContainer.addSubview(homePreviewPlaceholder)
         NSLayoutConstraint.activate([
+            // 1.5.85：文字放到预览框底部居中。
             homePreviewPlaceholder.centerXAnchor.constraint(equalTo: inlineVideoContainer.centerXAnchor),
-            homePreviewPlaceholder.centerYAnchor.constraint(equalTo: inlineVideoContainer.centerYAnchor)
+            homePreviewPlaceholder.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor, constant: -12)
         ])
         homePreviewCaption.text = CWL("控制画面 · 可直接触控手机")
         homePreviewCaption.font = .preferredFont(forTextStyle: .footnote)
@@ -2981,6 +2982,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let current = zeehoAdaptiveSourceSize ?? outputMode.zeehoProfile?.preferredSize
         guard target != current else { return }
         zeehoAdaptiveSourceSize = target
+        rememberSizeForCurrentHUName(target)
         // iOS 16 的 CarPlay 在启动后 1 秒内被 stop/start 一次就再也回连不上（10:27:25 的日志就是这样）；
         // 当前输出栈已经按仪表上报尺寸编码，直接缩放即可，不需要为“源画布 1:1”重启整个 CarPlay。
         log(CWL("自适应源画布记录为 {1}；当前 CarPlay 会话保持不动，下次启动再用新尺寸", [target.description]))
@@ -5563,6 +5565,39 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         Self.zeehoYearVariantSizes[name] != nil
     }
 
+    // MARK: - 1.5.85 车型识别增强（按 HUName 记忆尺寸 / 待确认表）
+
+    private var lastZeehoHUName: String?
+    private static let zeehoSizeByHUNameKey = "zeehoSizeByHUName"
+    private static let zeehoPendingHUNamesKey = "zeehoPendingHUNames"
+
+    private static func rememberedSize(for huName: String) -> InstrumentFrameSize? {
+        guard let dict = UserDefaults.standard.dictionary(forKey: zeehoSizeByHUNameKey) as? [String: String],
+              let text = dict[huName] else { return nil }
+        return parseFrameSize(text)
+    }
+
+    /// 同一块表下次连上直接命中上次尺寸（等于自动固化）。
+    private func rememberSizeForCurrentHUName(_ size: InstrumentFrameSize) {
+        guard let name = lastZeehoHUName else { return }
+        var dict = (UserDefaults.standard.dictionary(forKey: Self.zeehoSizeByHUNameKey) as? [String: String]) ?? [:]
+        dict[name] = size.description
+        UserDefaults.standard.set(dict, forKey: Self.zeehoSizeByHUNameKey)
+    }
+
+    /// 未上白名单的极核名字进「待确认表」，攒够实车包后转固化。
+    private func recordPendingHUNameIfNeeded(_ name: String) {
+        let known = ["ZEEHO-220500", "ZEEHO-1953e4", "ZEEHO-d53115"]
+        guard name.range(of: "^(ZEEHO-[A-Fa-f0-9]{6}|CFDL[0-9]{2}-[A-Fa-f0-9]{4})$", options: .regularExpression) != nil,
+              !known.contains(name) else { return }
+        var list = (UserDefaults.standard.array(forKey: Self.zeehoPendingHUNamesKey) as? [String]) ?? []
+        guard !list.contains(name) else { return }
+        list.append(name)
+        if list.count > 30 { list.removeFirst(list.count - 30) }
+        UserDefaults.standard.set(list, forKey: Self.zeehoPendingHUNamesKey)
+        log(CWL("[车型] 新增待确认仪表名 ") + name)
+    }
+
     /// 1.5.81：断线重连后保底（每次启动只做一次）：补关键帧并再触发拉帧。
     private var didReconnectCarPlayHint = false
 
@@ -5595,6 +5630,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if diagnosticKeyListenActive,
            message.contains("0x10350") || message.contains("媒体按键 0x20") || message.contains("极核按键") {
             if diagnosticKeySamples.count < 40 { diagnosticKeySamples.append(message) }
+        }
+        // 1.5.85：记下仪表名字——按名字记忆尺寸（自动固化）并登记待确认表。
+        if message.contains("仪表报告 HUName="),
+           let name = message.components(separatedBy: "HUName=").last?
+               .components(separatedBy: "，").first?.trimmingCharacters(in: .whitespaces),
+           !name.isEmpty {
+            lastZeehoHUName = name
+            recordPendingHUNameIfNeeded(name)
+            if outputMode == .zeehoAdaptive, let saved = Self.rememberedSize(for: name) {
+                zeehoAdaptiveSourceSize = saved
+                log(CWL("[车型] 按 HUName 记忆尺寸：") + name + " → " + saved.description)
+            }
         }
         // 一键诊断头部要能看到“本次启动第几次才连上/是否连续失败”。
         if message.contains(CWL("次尝试连上仪表")) || message.contains(CWL("次连接成功")) || message.contains(CWL("已自动重连")) {
@@ -7045,6 +7092,7 @@ extension ReceiverViewController {
         zeehoTestLockedModel = recognizedZeehoModel ?? CWL("未知型号")
         zeehoTestLockedNativeNewStack = Self.nativeNewStack(huName: zeehoTestLockedHUName, size: size)
         zeehoAdaptiveSourceSize = size
+        rememberSizeForCurrentHUName(size)
         zeehoAdaptiveAutoMatched = true
         zeehoTestPhase = .rounds
         zeehoTestGroupIndex = nil
@@ -7526,6 +7574,7 @@ extension ReceiverViewController {
         zeehoAdaptiveAttemptIndex = recommendation.combo.rawValue
         defaults.set(recommendation.combo.rawValue, forKey: Self.zeehoAdaptiveBestComboKey)
         zeehoAdaptiveSourceSize = recommendation.size
+        rememberSizeForCurrentHUName(recommendation.size)
         zeehoAdaptiveAutoMatched = true
         if let frameRate = recommendation.frameRate {
             if let index = ZeehoFrameRate.allCases.firstIndex(of: frameRate) {
@@ -8495,12 +8544,9 @@ extension ReceiverViewController {
             return
         }
         let host: UIViewController = settingsNavigation ?? self
-        guard host.presentedViewController == nil else {
-            host.dismiss(animated: false) { [weak self] in
-                self?.performDiagnosticUpload(model: model, issue: issue)
-            }
-            return
-        }
+        // 1.5.85：不再 dismiss 当前弹窗（会关掉诊断面板），进度框挂到最上层。
+        var top: UIViewController = host
+        while let next = top.presentedViewController { top = next }
         let progress = UIAlertController(title: CWL("正在打包诊断…"), message: nil, preferredStyle: .alert)
         let spinner = UIActivityIndicatorView(style: .medium)
         spinner.startAnimating()
@@ -8510,7 +8556,7 @@ extension ReceiverViewController {
             spinner.centerXAnchor.constraint(equalTo: progress.view.centerXAnchor),
             spinner.bottomAnchor.constraint(equalTo: progress.view.bottomAnchor, constant: -22)
         ])
-        host.present(progress, animated: true)
+        top.present(progress, animated: true)
 
         // 诊断正文和 meta 都在主线程取，后台只做压缩和上传。
         let payload = makeDiagnosticText(userModel: ZeehoModelCatalog.display(model), issue: issue)

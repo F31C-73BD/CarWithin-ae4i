@@ -35,6 +35,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var lastFocusStepID: String?
     /// 1.5.79：故障诊断模式——车型可选，逐组重握手试投屏，成败自动上传完整抓包。
     private var ae8Mode = false
+    /// 1.5.85：故障排查必须显式选车型（默认未选择）。
+    private var faultSelectedModel: String?
 
     init(owner: ReceiverViewController, ae8Mode: Bool = false) {
         self.owner = owner
@@ -94,7 +96,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
         let model = UIButton(type: .system)
         model.contentHorizontalAlignment = .leading
-        model.setTitle(CWL("车型：") + (owner?.diagnosticModelName ?? CWL("未选择")) + "  ▾", for: .normal)
+        if ae8Mode {
+            model.setTitle(CWL("车型：未选择") + "  ▾", for: .normal)
+        } else {
+            model.setTitle(CWL("车型：") + (owner?.diagnosticModelName ?? CWL("未选择")) + "  ▾", for: .normal)
+        }
         model.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         modelButton = model
         installModelMenu()
@@ -245,7 +251,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func resetButtons() {
         switch runPhase {
         case .idle:
-            primaryButton.setTitle(ae8Mode ? CWL("开始组合尝试") : CWL("开始诊断"), for: .normal)
+            primaryButton.setTitle(ae8Mode ? CWL("故障排查") : CWL("开始诊断"), for: .normal)
             primaryButton.backgroundColor = .systemBlue
             primaryButton.isEnabled = true
             secondaryButton.setTitle(CWL("关闭"), for: .normal)
@@ -257,10 +263,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             secondaryButton.setTitle(CWL("关闭"), for: .normal)
             secondaryButton.isEnabled = true
         case .finished:
-            primaryButton.setTitle(uploadPending ? CWL("确定并上传") : CWL("确定"), for: .normal)
+            // 1.5.85：故障排查结束停留结果页，可「再排查一次」，不自动关。
+            primaryButton.setTitle(ae8Mode ? CWL("关闭") : (uploadPending ? CWL("确定并上传") : CWL("确定")), for: .normal)
             primaryButton.backgroundColor = .systemBlue
             primaryButton.isEnabled = true
-            secondaryButton.setTitle(CWL("再试一次"), for: .normal)
+            secondaryButton.setTitle(ae8Mode ? CWL("再排查一次") : CWL("再试一次"), for: .normal)
             secondaryButton.isEnabled = true
         }
         modelButton?.isEnabled = runPhase != .running
@@ -270,7 +277,16 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     @objc private func primaryTapped() {
         switch runPhase {
         case .idle:
-            confirmSafety()
+            // 1.5.85：故障排查必须先选车型；稳定性检测沿用原流程。
+            if ae8Mode {
+                guard faultSelectedModel != nil else {
+                    promptSelectModel()
+                    return
+                }
+                startRun()
+            } else {
+                confirmSafety()
+            }
         case .running:
             resetToIdle()
         case .finished:
@@ -286,8 +302,13 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         case .running:
             resetToIdle()
         case .finished:
+            // 1.5.85：故障排查「再排查一次」直接重跑，不再弹安全确认。
             resetToIdle()
-            confirmSafety()
+            if ae8Mode {
+                if faultSelectedModel != nil { startRun() } else { promptSelectModel() }
+            } else {
+                confirmSafety()
+            }
         }
     }
 
@@ -399,14 +420,24 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private static var faultStepDefs: [DiagnosisStepDef] {
         faultCombos.enumerated().map { index, combo in
-            .init("fault-\(index + 1)", "组合 \(index + 1)：\(combo.name)",
+            .init("fault-\(index + 1)", combo.name,
                   phase: "组合尝试",
-                  action: "干净重握手 → 等首帧（≤18 秒）",
+                  action: "干净重握手 → 等首帧（≤28 秒）+ 稳定性采样",
                   screen: "仪表",
-                  failure: "记录断点，继续下一组",
-                  fix: "成功即停，不再跑剩余组合",
+                  failure: "记录断点与轨迹，继续下一组",
+                  fix: "成功即保持投屏；全部失败会汇总并上传",
                   upload: false)
         }
+    }
+
+    /// 1.5.85：未选车型时的提示。
+    private func promptSelectModel() {
+        let alert = UIAlertController(
+            title: CWL("请选择车型"),
+            message: CWL("故障排查需要先选车型才能精准上报。不知道具体型号可点「手动输入车型」，或先跑「稳定性检测」看仪表名字。"),
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("知道了"), style: .default))
+        present(alert, animated: true)
     }
 
     private var savedFaultDefaults: [String: Any] = [:]
@@ -426,6 +457,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private func beginFaultRun() {
+        guard let model = faultSelectedModel else {
+            promptSelectModel()
+            return
+        }
+        owner?.diagnosticSetModel(model)
         savedFaultDefaults = [
             "ae8FallbackChannel": UserDefaults.standard.object(forKey: "ae8FallbackChannel") as Any,
             "zeehoExpPhoneScreenDisplay": UserDefaults.standard.object(forKey: "zeehoExpPhoneScreenDisplay") as Any,
@@ -1541,6 +1577,13 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     private func applyModel(_ name: String) {
+        if ae8Mode {
+            let variant = name.isEmpty ? nil : name
+            faultSelectedModel = variant
+            modelButton?.setTitle(CWL("车型：") + (variant ?? CWL("未选择")) + "  ▾", for: .normal)
+            if let variant { owner?.diagnosticSetModel(variant) }
+            return
+        }
         owner?.diagnosticSetModel(name)
         modelButton?.setTitle(CWL("车型：") + name + "  ▾", for: .normal)
     }

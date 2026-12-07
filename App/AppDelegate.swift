@@ -9,6 +9,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         AutoStartPolicy.migrateIfNeeded()
         AutoStartCoordinator.shared.bootstrapOnLaunch()
+        // 1.5.90：「按实测时长猜进度条」已作废，清掉旧版本留下的缓存。
+        UserDefaults.standard.removeObject(forKey: "diagnosisStepDurations")
         return true
     }
 

@@ -14,7 +14,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private let guideButton = UIButton(type: .system)
     private let primaryButton = UIButton(type: .system)
     private let secondaryButton = UIButton(type: .system)
-    private let progressBar = UIProgressView(progressViewStyle: .default)
+    private let progressBar = ShimmerBarView()
     private let hintLabel = UILabel()
     private var modelButton: UIButton?
     private var rowLabels: [String: UILabel] = [:]
@@ -22,11 +22,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var rowContainers: [String: UIView] = [:]
     /// 1.5.88：双行步骤的说明标签与行动条。
     private var rowDetails: [String: UILabel] = [:]
-    private var rowBars: [String: UIView] = [:]
-    /// 1.5.89：行动条填充层（已知时长按比例走）+ 流动高光（未知时长）+ 定时器。
-    private var rowBarFills: [String: UIView] = [:]
-    private var rowBarFillWidths: [String: NSLayoutConstraint] = [:]
-    private var rowBarHighlights: [String: UIView] = [:]
+    /// 1.5.90：每步行动条统一「流动高光」，不再预估时长。
+    private var rowBars: [String: ShimmerBarView] = [:]
     private var barTimer: Timer?
     private var barTimerId: String?
     private let scrollIndicator = UIView()
@@ -143,9 +140,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         scrollView.addSubview(stack)
         scrollView.showsVerticalScrollIndicator = true
 
-        progressBar.progressTintColor = .systemBlue
-        progressBar.trackTintColor = .systemGray5
         progressBar.translatesAutoresizingMaskIntoConstraints = false
+        progressBar.heightAnchor.constraint(equalToConstant: 4).isActive = true
         hintLabel.font = .systemFont(ofSize: 12)
         hintLabel.textColor = .secondaryLabel
         hintLabel.numberOfLines = 2
@@ -220,7 +216,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         // 1.5.81 修复：故障诊断面板初始化也要换成 8 组组合步骤，而不是完整稳定性检测目录。
         if ae8Mode { steps = Self.faultStepDefs.map { DiagnosisRunStep(def: $0) } }
         buildRows()
-        updateProgress(0)
+        progressBar.reset()
         hintLabel.text = CWL("点「开始诊断」后先停当前投屏。")
     }
 
@@ -360,7 +356,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         environmentFailed = false
         lastReport = nil
         buildRows()
-        updateProgress(0)
+        progressBar.reset()
         hintLabel.text = ae8Mode ? CWL("点「开始诊断」后逐组干净重握手试投屏，成功即停。")
                                  : CWL("点「开始诊断」后先停当前投屏。")
         scrollView.isScrollEnabled = true
@@ -397,6 +393,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         steps = ae8Mode ? Self.faultStepDefs.map { DiagnosisRunStep(def: $0) }
                         : DiagnosisCatalog.steps().map { DiagnosisRunStep(def: $0) }
         buildRows()
+        progressBar.beginFlow()
         resetButtons()
         scrollView.isScrollEnabled = false
         scrollView.setContentOffset(.zero, animated: false)
@@ -578,8 +575,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                     { $0.owner?.diagnosticFirstFrameSentAt.map { $0 >= began } == true },
                     then: { m in
                         stageTimer?.invalidate()
-                        // 1.5.89：出画后进入 10 秒稳定性采样，行动条改为按这 10 秒重新走。
-                        m.startBar(id, expected: 10)
+                        // 1.5.90：出画后照样采样 10 秒；行动条只流动高光，不按这 10 秒推进。
+                        m.startBar(id)
                         m.hintLabel.text = combo.name + CWL("：出画，采样 10 秒稳定性…")
                         m.schedule(10.0) { mm in
                             let fps = mm.owner?.diagnosticFPS ?? 0
@@ -656,9 +653,6 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         rowContainers.removeAll()
         rowDetails.removeAll()
         rowBars.removeAll()
-        rowBarFills.removeAll()
-        rowBarFillWidths.removeAll()
-        rowBarHighlights.removeAll()
         var currentPhase = ""
         for (index, step) in steps.enumerated() {
             if step.def.phase != currentPhase {
@@ -700,31 +694,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             detailLabel.translatesAutoresizingMaskIntoConstraints = false
             detailLabel.text = step.detail
 
-            let bar = UIView()
-            bar.backgroundColor = .quaternaryLabel
-            bar.layer.cornerRadius = 1.25
-            bar.clipsToBounds = true
+            let bar = ShimmerBarView()
             bar.translatesAutoresizingMaskIntoConstraints = false
-            let barFill = UIView()
-            barFill.backgroundColor = .systemGray3
-            barFill.translatesAutoresizingMaskIntoConstraints = false
-            bar.addSubview(barFill)
-            let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 0)
-            let barHighlight = UIView()
-            barHighlight.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.85)
-            barHighlight.layer.cornerRadius = 1.25
-            barHighlight.isHidden = true
-            barHighlight.translatesAutoresizingMaskIntoConstraints = false
-            bar.addSubview(barHighlight)
-            NSLayoutConstraint.activate([
-                barFill.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
-                barFill.topAnchor.constraint(equalTo: bar.topAnchor),
-                barFill.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
-                fillWidth,
-                barHighlight.widthAnchor.constraint(equalTo: bar.widthAnchor, multiplier: 0.3),
-                barHighlight.topAnchor.constraint(equalTo: bar.topAnchor),
-                barHighlight.bottomAnchor.constraint(equalTo: bar.bottomAnchor)
-            ])
 
             let separator = UIView()
             separator.backgroundColor = .separator
@@ -757,9 +728,6 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             rowContainers[step.def.id] = container
             rowDetails[step.def.id] = detailLabel
             rowBars[step.def.id] = bar
-            rowBarFills[step.def.id] = barFill
-            rowBarFillWidths[step.def.id] = fillWidth
-            rowBarHighlights[step.def.id] = barHighlight
         }
     }
 
@@ -800,136 +768,50 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         state.text = stateText
         state.textColor = step.state == .pending ? .tertiaryLabel : color
         rowDetails[id]?.text = step.detail
-        let fillColor: UIColor
-        switch step.state {
-        case .ok: fillColor = .systemGreen
-        case .warn: fillColor = .systemOrange
-        case .fail: fillColor = .systemRed
-        case .running: fillColor = .systemBlue
-        case .info: fillColor = .secondaryLabel
-        case .skipped, .pending: fillColor = .systemGray4
-        }
-        rowBarFills[id]?.backgroundColor = fillColor
         if step.state != .running {
-            finishBarLayout(id, state: step.state)
+            finishBar(id, state: step.state)
         }
     }
 
-    // MARK: - 1.5.89 行动条动画
+    // MARK: - 1.5.90 行动条动画
 
-    /// 1.5.89：预计时长优先用实测均值（越跑越准），没有记录再用经验值；故障组合固定 28s 等待。
-    private func expectedSeconds(for id: String) -> TimeInterval? {
-        if id.hasPrefix("fault-") { return 28 }
-        if let saved = UserDefaults.standard.dictionary(forKey: Self.stepDurationKey) as? [String: Double],
-           let value = saved[id], value > 0.6 {
-            return min(max(1.0, value * 1.15), 600)
-        }
-        return Self.defaultExpectedSeconds(for: id)
-    }
-
-    private static let stepDurationKey = "diagnosisStepDurations"
-
-    private static func defaultExpectedSeconds(for id: String) -> TimeInterval? {
-        switch id {
-        case "10": return 25
-        case "11", "12", "13", "23": return 3
-        case "14", "15", "16", "22", "24", "25", "26", "27", "28": return 20
-        case "17", "19": return 10
-        case "18": return 12
-        case "20": return 9
-        case "21": return 2
-        case "29": return 4
-        case "rapid": return 8
-        case "stability": return 300
-        case "combos": return 60
-        case "selftest": return 5
-        case "input": return 3
-        case "keylisten": return 12
-        case "fault-cp": return 20
-        default: return nil
-        }
-    }
-
-    /// 记录本步真实耗时（指数平滑），下次进度条按实测走。
-    private func recordStepDuration(_ id: String, _ duration: TimeInterval) {
-        guard !id.hasPrefix("fault-"), duration > 0.4, duration < 900 else { return }
-        var dict = (UserDefaults.standard.dictionary(forKey: Self.stepDurationKey) as? [String: Double]) ?? [:]
-        if let old = dict[id] {
-            dict[id] = old * 0.7 + duration * 0.3
-        } else {
-            dict[id] = duration
-        }
-        UserDefaults.standard.set(dict, forKey: Self.stepDurationKey)
-    }
-
-    private func startBar(_ id: String, expected override: TimeInterval? = nil) {
-        guard let bar = rowBars[id], let fill = rowBarFills[id], let highlight = rowBarHighlights[id] else { return }
+    /// 1.5.90：行动条只流动高光，不按预估/实测时长推进；读秒保留，只表示这一步已经跑了多久。
+    private func startBar(_ id: String) {
+        guard let bar = rowBars[id] else { return }
         stopAllBars(except: id)
-        fill.backgroundColor = .systemBlue
-        rowBarFillWidths[id]?.constant = 0
-        highlight.isHidden = true
-        highlight.layer.removeAllAnimations()
-        view.layoutIfNeeded()
-        if let expected = override ?? expectedSeconds(for: id) {
-            barTimerId = id
-            let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                guard let self, self.barTimerId == id else { return }
-                let elapsed: TimeInterval
-                if let index = self.stepIndex(id), let started = self.steps[index].startedAt {
-                    elapsed = Date().timeIntervalSince(started)
-                } else { elapsed = 0 }
-                let fraction = min(1.0, max(0.0, elapsed / expected))
-                let width = bar.bounds.width > 1 ? bar.bounds.width : (self.stack.bounds.width - 22)
-                self.rowBarFillWidths[id]?.constant = max(0, width) * CGFloat(fraction)
-                self.rowLabels[id]?.text = CWL("● 检查中 ") + "\(Int(elapsed))s"
-            }
-            barTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
-        } else {
-            highlight.isHidden = false
-            let animation = CABasicAnimation(keyPath: "transform.translation.x")
-            animation.fromValue = -bar.bounds.width
-            animation.toValue = bar.bounds.width
-            animation.duration = 0.9
-            animation.repeatCount = .infinity
-            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            highlight.layer.add(animation, forKey: "sweep")
-            barTimerId = id
-            let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                guard let self, self.barTimerId == id,
-                      let index = self.stepIndex(id), let started = self.steps[index].startedAt else { return }
-                self.rowLabels[id]?.text = CWL("● 检查中 ") + "\(Int(Date().timeIntervalSince(started)))s"
-            }
-            barTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
+        bar.beginFlow()
+        barTimerId = id
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self, self.barTimerId == id,
+                  let index = self.stepIndex(id), let started = self.steps[index].startedAt else { return }
+            self.rowLabels[id]?.text = CWL("● 检查中 ") + "\(Int(Date().timeIntervalSince(started)))s"
         }
+        barTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func finishBarLayout(_ id: String, state: DiagnosisStepState) {
+    /// 1.5.90：结束态按状态色铺满；跳过/待检保持空条。
+    private func finishBar(_ id: String, state: DiagnosisStepState) {
         if barTimerId == id {
             barTimer?.invalidate(); barTimer = nil; barTimerId = nil
         }
-        rowBarHighlights[id]?.isHidden = true
-        rowBarHighlights[id]?.layer.removeAllAnimations()
         guard let bar = rowBars[id] else { return }
-        let width = bar.bounds.width > 1 ? bar.bounds.width : (stack.bounds.width - 22)
-        let full: CGFloat
         switch state {
-        case .ok, .warn, .fail, .info: full = max(0, width)
-        case .skipped, .pending: full = 0
+        case .ok: bar.endFlow(color: .systemGreen, filled: true)
+        case .warn: bar.endFlow(color: .systemOrange, filled: true)
+        case .fail: bar.endFlow(color: .systemRed, filled: true)
+        case .info: bar.endFlow(color: .secondaryLabel, filled: true)
+        case .skipped, .pending: bar.endFlow(color: .systemGray4, filled: false)
         case .running: return
         }
-        rowBarFillWidths[id]?.constant = full
-        UIView.animate(withDuration: 0.25) { self.stack.layoutIfNeeded() }
     }
 
     private func stopAllBars(except: String? = nil) {
         if let id = barTimerId, id != except {
             barTimer?.invalidate(); barTimer = nil; barTimerId = nil
         }
-        for (id, highlight) in rowBarHighlights where id != except {
-            highlight.isHidden = true
-            highlight.layer.removeAllAnimations()
+        for (id, bar) in rowBars where id != except {
+            bar.haltFlow()
         }
     }
 
@@ -979,10 +861,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         }
         steps[index].state = state
         steps[index].detail = detail
-        // 1.5.89：把真实耗时记下来，下一步按实测估算进度。
-        if let duration = steps[index].duration { recordStepDuration(id, duration) }
         render(id)
-        updateProgress(progressValue)
     }
     /// 每步至少停留 1.2 秒，但不显示读秒。
     private func completeStep(_ id: String, _ state: DiagnosisStepState, detail: String = "",
@@ -999,17 +878,6 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         completeStep(id, .fail, detail: detail) { me in
             me.finishRun(outcome: .failed, reason: reason, upload: upload)
         }
-    }
-
-    private var progressValue: Float {
-        let done = steps.filter {
-            $0.state == .ok || $0.state == .warn || $0.state == .fail || $0.state == .info || $0.state == .skipped
-        }.count
-        return Float(done) / Float(max(1, steps.count))
-    }
-
-    private func updateProgress(_ value: Float) {
-        progressBar.setProgress(value, animated: true)
     }
 
     private func pushPage() {
@@ -1061,7 +929,6 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             currentStepID: current?.def.id,
             currentHint: hintLabel.text ?? "",
             progressText: "\(done)/\(steps.count)",
-            progress: Double(done) / Double(max(1, steps.count)),
             comboBoard: pageSource == .comboBoard ? makeComboBoard() : nil)
     }
 
@@ -1826,7 +1693,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             uploadPending = false
         }
         resetButtons()
-        updateProgress(1)
+        progressBar.endFlow(color: .systemBlue, filled: true)
     }
 
     // MARK: - 指南 / 车型
@@ -1888,6 +1755,85 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         }
         owner?.diagnosticSetModel(name)
         modelButton?.setTitle(CWL("车型：") + name + "  ▾", for: .normal)
+    }
+}
+
+/// 1.5.90：统一进度条——运行中只有一道循环高光，不预估时长；结束按状态色铺满。
+final class ShimmerBarView: UIView {
+    private let fill = UIView()
+    private let glow = UIView()
+    private lazy var fillFull = fill.widthAnchor.constraint(equalTo: widthAnchor)
+    private lazy var fillEmpty = fill.widthAnchor.constraint(equalToConstant: 0)
+    private var flowing = false
+
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = .quaternaryLabel
+        clipsToBounds = true
+        fill.translatesAutoresizingMaskIntoConstraints = false
+        fill.isHidden = true
+        glow.isHidden = true
+        glow.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.9)
+        addSubview(fill)
+        addSubview(glow)
+        fillEmpty.isActive = true
+        NSLayoutConstraint.activate([
+            fill.leadingAnchor.constraint(equalTo: leadingAnchor),
+            fill.topAnchor.constraint(equalTo: topAnchor),
+            fill.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 面板刚打开/重置：空条、无动效。
+    func reset() {
+        haltFlow()
+        fill.isHidden = true
+        fillFull.isActive = false
+        fillEmpty.isActive = true
+    }
+
+    /// 运行中：整条只流动一道高光。
+    func beginFlow() {
+        flowing = true
+        fill.isHidden = true
+        fillFull.isActive = false
+        fillEmpty.isActive = true
+        glow.isHidden = false
+        setNeedsLayout()
+    }
+
+    /// 结束：按状态色铺满，或清空（跳过/待检）。
+    func endFlow(color: UIColor, filled: Bool) {
+        haltFlow()
+        fill.backgroundColor = color
+        fill.isHidden = !filled
+        fillEmpty.isActive = !filled
+        fillFull.isActive = filled
+        if filled { UIView.animate(withDuration: 0.25) { self.layoutIfNeeded() } }
+    }
+
+    /// 只停扫光，保留已铺满的填充（换步/收尾时用）。
+    func haltFlow() {
+        flowing = false
+        glow.isHidden = true
+        glow.layer.removeAllAnimations()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+        glow.frame = CGRect(x: 0, y: 0, width: max(6, bounds.width * 0.3), height: bounds.height)
+        guard flowing, bounds.width > 1, glow.layer.animation(forKey: "flow") == nil else { return }
+        let sweep = CABasicAnimation(keyPath: "transform.translation.x")
+        sweep.fromValue = -glow.frame.width
+        sweep.toValue = bounds.width
+        sweep.duration = 0.95
+        sweep.repeatCount = .infinity
+        sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        glow.layer.add(sweep, forKey: "flow")
     }
 }
 

@@ -52,7 +52,6 @@ struct ZeehoDiagnosticPage: Equatable {
     var currentStepID: String?
     var currentHint = ""
     var progressText = ""
-    var progress: Double = 0
     var comboBoard: ZeehoComboBoard?
     var footer = ""
 }
@@ -64,6 +63,7 @@ final class ZeehoDiagnosticCanvas {
     private var cachedPage: ZeehoDiagnosticPage?
     private var cachedBuffer: CVPixelBuffer?
     private var cachedSecond = -1
+    private var cachedFlowTick = -1
     private static let colorSpace = CGColorSpaceCreateDeviceRGB()
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -89,10 +89,13 @@ final class ZeehoDiagnosticCanvas {
     }
 
     /// 页面内容不变时按秒复用同一帧，避免反复重画两列文字。
+    /// 1.5.90：进度条高光按 8 Hz 推进，缓存键必须带上这个 tick，否则动画会被「按秒缓存」卡成 1 帧/秒。
     func render(_ page: ZeehoDiagnosticPage, width: Int, height: Int) -> CVPixelBuffer? {
         guard width > 0, height > 0 else { return nil }
         let second = Int(Date().timeIntervalSince1970)
+        let flowTick = Int(ProcessInfo.processInfo.systemUptime * 8)
         if let cached = cachedBuffer, cachedPage == page, cachedSecond == second,
+           cachedFlowTick == flowTick,
            CVPixelBufferGetWidth(cached) == width, CVPixelBufferGetHeight(cached) == height {
             return cached
         }
@@ -113,6 +116,7 @@ final class ZeehoDiagnosticCanvas {
         cachedPage = page
         cachedBuffer = buffer
         cachedSecond = second
+        cachedFlowTick = flowTick
         return buffer
     }
 
@@ -156,14 +160,19 @@ final class ZeehoDiagnosticCanvas {
                        top: top, bottom: bottom, context: context, lineSize: lineSize, phaseSize: phaseSize)
         }
 
-        // 底部进度条
+        // 1.5.90：底部进度条改为「高光流动」，不再按完成比例填充（完成度由右上角 N/M 文字表达）。
         let barY = margin + footSize * 1.6
+        let barWidth = width - margin * 2
+        let track = CGRect(x: margin, y: barY, width: barWidth, height: 4)
         context.setFillColor(CGColor(red: 0.16, green: 0.18, blue: 0.23, alpha: 1))
-        context.fill(CGRect(x: margin, y: barY, width: width - margin * 2, height: 4))
-        let progress = CGFloat(min(1, max(0, page.progress)))
-        if progress > 0 {
+        context.fill(track)
+        let phase = CGFloat(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 1.6) / 1.6)
+        let glowWidth = max(8, barWidth * 0.3)
+        let glowRect = CGRect(x: margin + (barWidth + glowWidth) * phase - glowWidth,
+                              y: barY, width: glowWidth, height: 4).intersection(track)
+        if !glowRect.isNull, glowRect.width > 0.5 {
             context.setFillColor(CGColor(red: 0.31, green: 0.72, blue: 1, alpha: 1))
-            context.fill(CGRect(x: margin, y: barY, width: (width - margin * 2) * progress, height: 4))
+            context.fill(glowRect)
         }
         let hint = page.currentHint.isEmpty ? page.footer : page.currentHint
         if !hint.isEmpty {

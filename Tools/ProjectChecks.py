@@ -83,6 +83,29 @@ check("maximumRepeats = 8" in controls_source, "按键连发上限应为 8")
 check("static let starLongDelay: TimeInterval = 0.45" in controls_source, "星键长按应为 0.45 秒")
 check("now - last <= 0.3" in controls_source, "按键去重窗口应为 0.3 秒")
 
+# 1.5.90：公告 JSON 结构——App 侧 AnnouncementItem 必填字段齐全；
+# 本地打包用的 announcement.json（存在时）必须能按同一结构解析，避免发出空公告。
+model_start = receiver.find("struct AnnouncementItem: Codable")
+model_source = receiver[model_start:model_start + 1600] if model_start >= 0 else ""
+check(model_start >= 0, "AnnouncementItem 公告模型缺失")
+for field in ["var id: String", "var enabled: Bool", "var title: String", "var body: String"]:
+    check(field in model_source, f"公告模型缺少必填字段: {field}")
+check("—— v\\(" in model_source, "内置公告正文缺少「—— v」更新段")
+
+announcement_path = root.parent.parent / "CarWithin-日志服务器/announcement.json"
+if announcement_path.exists():
+    try:
+        announcement = json.loads(announcement_path.read_text(encoding="utf-8"))
+        announcement_ok = (
+            isinstance(announcement.get("id"), str) and bool(announcement["id"])
+            and isinstance(announcement.get("title"), str) and bool(announcement["title"])
+            and isinstance(announcement.get("body"), str) and "—— v" in announcement["body"]
+            and announcement.get("enabled") is True
+            and isinstance(announcement.get("updatedAt"), str) and bool(announcement["updatedAt"]))
+    except Exception:
+        announcement_ok = False
+    check(announcement_ok, "announcement.json 结构不完整（id/title/body/enabled/updatedAt，body 须含「—— v」段）")
+
 if failures:
     print("项目检查失败：")
     for item in failures:

@@ -100,6 +100,16 @@ struct InstrumentFrameSize: Equatable, Sendable, CustomStringConvertible {
 
     var description: String { "\(width)×\(height)" }
 
+    /// 1.6.1：降一档尺寸——宽高各缩到四分之三（默认），取偶数，最小宽 640。
+    /// 已经到最小宽度时返回 nil（表示无法再降）。
+    func lowered(factor: Double = 0.75, minimumWidth: Int = 640) -> InstrumentFrameSize? {
+        let evenWidth = Int((Double(width) * factor / 2).rounded()) * 2
+        let evenHeight = Int((Double(height) * factor / 2).rounded()) * 2
+        let newWidth = max(minimumWidth, evenWidth)
+        guard newWidth < width else { return nil }
+        return InstrumentFrameSize(width: newWidth, height: max(240, evenHeight))
+    }
+
     func fittedRect(for source: CGSize) -> CGRect {
         let canvasWidth = CGFloat(width), canvasHeight = CGFloat(height)
         let scale = min(canvasWidth / source.width, canvasHeight / source.height)

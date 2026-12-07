@@ -307,6 +307,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var diagnosticBlackFrames = 0
     var diagnosticFirstFrameSentAt: Date?
     var diagnosticCodecErrorSeen = false
+    /// 1.6.1：诊断第 22 步降档——降档前的尺寸（诊断结束还原用）。
+    private var diagnosticSourceBeforeDowngrade: InstrumentFrameSize?
+    /// 1.6.1：降档重连的时刻，用来做首帧时间戳守卫，避免把旧画面当成降档成功。
+    private(set) var diagnosticDowngradeAt: Date?
     /// 1.5.72：协议回执标记（0x10020 会话能力 / 0x103a0 配置通知），诊断步真判定用。
     var diagnosticCapabilitySeen = false
     var diagnosticConfigSeen = false
@@ -11202,6 +11206,7 @@ final class VersionHistoryViewController: UITableViewController {
 
     private static let groups: [Group] = [
         Group(title: "1.6.X", isCurrent: true, items: [
+            "诊断首帧失败时自动降画质重试",
             "进度条改为真实进度 + 流动光",
             "版本号改为 1.6.0 起，构建号连续递增",
             "版本记录改为大版本摘要"
@@ -11838,6 +11843,55 @@ extension ReceiverViewController {
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: poll)
+    }
+
+    /// 1.6.1：诊断第 22 步第三级——把源画布降一档，等投屏真正停稳再重连。
+    /// 成功回调新尺寸；无法降档或重连失败回调 nil。
+    func diagnosticDowngradeSource(completion: @escaping (InstrumentFrameSize?) -> Void) {
+        guard let current = zeehoSourcePreset ?? zeehoAdaptiveSourceSize,
+              let next = current.lowered() else {
+            log(CWL("[DOWN] 无法降档：尺寸未知或已到最小"))
+            completion(nil)
+            return
+        }
+        diagnosticSourceBeforeDowngrade = current
+        zeehoAdaptiveSourceSize = next
+        zeehoStartMode = .adaptive
+        diagnosticSuppressAutoStart = true
+        log(CWL("[DOWN] 降档 ") + current.description + " → " + next.description + CWL("，等投屏停稳后重连"))
+        StructuredEventLog.shared.record("diag.downgrade", ["from": current.description, "to": next.description])
+        let began = Date()
+        diagnosticStopCastingAndWait { [weak self] in
+            guard let self else { completion(nil); return }
+            self.diagnosticSuppressAutoStart = false
+            self.diagnosticDowngradeAt = Date()
+            let started = self.diagnosticStartCasting(keepPage: true)
+            let elapsed = Date().timeIntervalSince(began)
+            StructuredEventLog.shared.record("diag.downgrade.restart", [
+                "ok": started, "elapsed": elapsed, "size": next.description
+            ])
+            self.log(CWL("[DOWN] 重连") + (started ? CWL("已发起") : CWL("失败")) +
+                     "（" + String(format: "%.1f", elapsed) + CWL(" 秒）"))
+            completion(started ? next : nil)
+        }
+    }
+
+    /// 1.6.1：诊断结束时还原降档前的尺寸，下次正常投屏仍按原画质。
+    func diagnosticRestoreSourceSize() {
+        guard let original = diagnosticSourceBeforeDowngrade else { return }
+        diagnosticSourceBeforeDowngrade = nil
+        diagnosticDowngradeAt = nil
+        zeehoAdaptiveSourceSize = original
+        log(CWL("[DOWN] 还原画布 ") + original.description)
+        StructuredEventLog.shared.record("diag.downgrade.restore", ["size": original.description])
+    }
+
+    /// 1.6.1：降档后这一步的实测数据，拼进报告正文回传。
+    var diagnosticDowngradeSummary: String {
+        guard diagnosticSourceBeforeDowngrade != nil else { return "" }
+        let fps = String(format: "%.1f", diagnosticFPS)
+        let mbit = String(format: "%.1f", Double(currentZeehoBitrateBps ?? 0) / 1_000_000.0)
+        return CWL("降档后 ") + "\(fps) FPS / \(mbit) Mbit/s / " + CWL("黑帧 ") + "\(diagnosticBlackFrames)"
     }
 
     /// 手机面板更新车机黑底页；传 nil 表示切回 CarPlay。

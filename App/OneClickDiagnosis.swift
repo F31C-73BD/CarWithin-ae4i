@@ -43,6 +43,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var ae8Mode = false
     /// 1.5.85：故障排查必须显式选车型（默认未选择）。
     private var faultSelectedModel: String?
+    /// 1.6.1：第 22 步降档后的尺寸（写进报告）。
+    private var downgradeSize: String?
 
     init(owner: ReceiverViewController, ae8Mode: Bool = false) {
         self.owner = owner
@@ -346,6 +348,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             didStartCasting = false
             owner?.diagnosticStopCasting()
         }
+        // 1.6.1：降过档就还原，下次正常投屏仍按原画质。
+        owner?.diagnosticRestoreSourceSize()
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticPreviewPage(nil)
         runPhase = .idle
@@ -1323,6 +1327,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func runFirstFrame() {
         pageSource = .off
         beginStep("22")
+        downgradeSize = nil
         // 第 22 步起切回真实 CarPlay 画面。
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticPreviewPage(nil)
@@ -1331,22 +1336,65 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         waitFirstFrame(attempt: 1)
     }
 
-    /// 1.5.76：首帧阶梯——第一轮等 20 秒，失败补关键帧再等 15 秒，两次都失败才判 fail。
+    /// 1.6.1：首帧阶梯——20 秒 → 补关键帧 15 秒 → 缩画布重连 20 秒 → 判失败（最多 55 秒）。
     private func waitFirstFrame(attempt: Int) {
-        poll(until: Date().addingTimeInterval(attempt == 1 ? 20 : 15),
-             { $0.owner?.diagnosticHasVideo == true },
+        let window: TimeInterval = attempt == 1 ? 20 : (attempt == 2 ? 15 : 20)
+        poll(until: Date().addingTimeInterval(window),
+             { me in
+                 guard me.owner?.diagnosticHasVideo == true else { return false }
+                 // 降档后必须等到「重连之后的新画面」，旧首帧不算成功。
+                 if attempt == 3, let owner = me.owner, let began = owner.diagnosticDowngradeAt {
+                     let streaming = owner.diagnosticStreamingAt ?? .distantPast
+                     let firstFrame = owner.diagnosticFirstFrameSentAt ?? .distantPast
+                     return max(streaming, firstFrame) >= began
+                 }
+                 return true
+             },
              then: { me in
-                 me.completeStep("22", .ok, detail: CWL("已出画")) { m in m.runRealContent() }
+                 me.completeStep("22", .ok, detail: me.firstFrameDetail()) { m in m.runRealContent() }
              },
              onTimeout: { me in
-                 if attempt == 1 {
+                 switch attempt {
+                 case 1:
                      me.hintLabel.text = CWL("仍未出画：补发关键帧并重试一次…")
                      me.owner?.diagnosticRequestKeyframe()
                      me.waitFirstFrame(attempt: 2)
-                 } else {
-                     me.failStep("22", CWL("35 秒无画面"), reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
+                 case 2:
+                     me.hintLabel.text = CWL("仍未出画：缩小画布并重连一次，再等 20 秒…")
+                     guard let owner = me.owner else {
+                         me.failStep("22", CWL("35 秒无画面（无宿主）"),
+                                     reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
+                         return
+                     }
+                     owner.diagnosticDowngradeSource { size in
+                         guard let size else {
+                             me.failStep("22", CWL("35 秒无画面（降档重试未成功）"),
+                                         reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
+                             return
+                         }
+                         me.downgradeSize = size.description
+                         me.hintLabel.text = CWL("已缩到 ") + size.description + CWL("，等待出画…")
+                         me.waitFirstFrame(attempt: 3)
+                     }
+                 default:
+                     me.failStep("22", me.firstFrameFailureDetail(),
+                                 reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
                  }
              })
+    }
+
+    /// 第 22 步成功时写进报告的说明（含降档实测数据）。
+    private func firstFrameDetail() -> String {
+        guard let size = downgradeSize else { return CWL("已出画") }
+        let extra = owner?.diagnosticDowngradeSummary ?? ""
+        return CWL("已出画（缩小画布到 ") + size + "）" + (extra.isEmpty ? "" : " · " + extra)
+    }
+
+    /// 第 22 步失败时写进报告的说明。
+    private func firstFrameFailureDetail() -> String {
+        guard let size = downgradeSize else { return CWL("三种办法都试过（未降档）") }
+        let extra = owner?.diagnosticDowngradeSummary ?? ""
+        return CWL("三种办法都试过（最后一次缩到 ") + size + "）" + (extra.isEmpty ? "" : " · " + extra)
     }
 
     private func runSelfTest() {
@@ -1668,6 +1716,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             didStartCasting = false
             owner?.diagnosticStopCasting()
         }
+        // 1.6.1：降过档就还原，下次正常投屏仍按原画质。
+        owner?.diagnosticRestoreSourceSize()
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticPreviewPage(nil)
         let title: String

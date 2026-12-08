@@ -100,6 +100,8 @@ final class NativeReceiver {
     var onVideo: ((Data, VideoCodec) -> Void)?
     var onAirPlayReady: ((UUID) -> Void)?
     var onVideoOutputState: ((String) -> Void)?
+    /// 201：诊断断点——这次会话走到哪一步（1 控制连接 / 2 配对通过 / 3 开始播放），只记录不改流程。
+    var onCarPlayStage: ((Int) -> Void)?
     var onFailure: (() -> Void)?
 
     /// BMS updates are serialized with output startup; CoreGraphics images are
@@ -367,7 +369,10 @@ final class NativeReceiver {
                     case .ready:
                         self.log(CWL("收到控制连接"))
                         ProtocolTrace.shared.record(direction: "MARK", port: 7000, data: Data("CarPlay 控制连接就绪".utf8))
-                        DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
+                        DispatchQueue.main.async { [weak self] in
+                            self?.onControlConnected?()
+                            self?.onCarPlayStage?(1)
+                        }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
                     case .failed, .cancelled:
                         ProtocolTrace.shared.record(direction: "MARK", port: 7000, data: Data("CarPlay 控制连接关闭".utf8))
@@ -568,6 +573,7 @@ final class NativeReceiver {
                             state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
                             input = state.parser.takeBufferedData()
                             self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
+                            DispatchQueue.main.async { [weak self] in self?.onCarPlayStage?(2) }
                         }
                     }
                 }
@@ -658,6 +664,7 @@ final class NativeReceiver {
         case ("RECORD", _):
             guard state.media != nil else { throw ProtocolError.malformed(CWL("在 SETUP 前收到 RECORD")) }
             log(CWL("已接受 CarPlay RECORD，正在等待视频"))
+            DispatchQueue.main.async { [weak self] in self?.onCarPlayStage?(3) }
             return RTSPResponse()
         case ("POST", "/pair-setup"):
             guard state.cipher == nil, let setup = state.setup else { throw ProtocolError.malformed(CWL("pair-setup 不可用")) }

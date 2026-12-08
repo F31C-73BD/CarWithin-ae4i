@@ -24,17 +24,21 @@ final class SameDeviceProbe {
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
 
-    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
+    /// 201：诊断里每次重连可以换一个新的配件连接编号（设备身份不变），避免 iOS 复用上一次半死的连接。
+    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true,
+               connectionIdentifier: String? = nil) {
         stop(); active = true; self.identity = identity; self.configuration = configuration
         self.expectsLocalControl = expectsLocalControl
         let run = generation
+        let identifier = connectionIdentifier ?? configuration.deviceID
         // 诊断：不同 iOS 版本的 CoreAccessories 私有方法可能不同，把清单记进日志。
         onLog?(CWL("本机配件传输诊断（iOS {1}）：{2}", [UIDevice.current.systemVersion,
             DirectAccessoryTransport.coreAccessoriesDiagnostics()]))
         transport.onData = { [weak self] data in self?.receive(data) }
         do {
             // Use transport type 2 for a Wi-Fi accessory connection.
-            try transport.start(withIdentifier: configuration.deviceID, transportType: 2)
+            try transport.start(withIdentifier: identifier, transportType: 2)
+            onLog?(CWL("配件连接编号：{1}", [identifier]))
             stage(CWL("已创建本机配件端点（传输类型 2），正在建立 iAP2"))
             try transport.send(IAP2Packet.presence)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in

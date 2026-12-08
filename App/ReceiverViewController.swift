@@ -326,6 +326,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var diagnosticStatsLines: [String] = []
     var diagnosticLastReport: String?
     var diagnosticLastUploadAt: Date?
+    /// 201：诊断断点——这次 CarPlay 走到哪一步（0 没连上 / 1 控制连接 / 2 配对通过 / 3 开始播放）。
+    private var diagnosticCarPlayStageValue = 0
     /// 测试投屏 / 全系自适应要尝试的组合数（3 组：新协议 H.264、新协议 JPEG、旧协议 H.264）。
     static var zeehoComboCount: Int { ZeehoAdaptiveCombo.allCases.count }
     /// 本次会话是否已经因为“分辨率不匹配”自动换过车型（只换一次，避免来回跳）。
@@ -1365,6 +1367,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.toggleReceiver()
         }
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
+        // 201：记录这次 CarPlay 走到哪一步（只记录，诊断结论用）。
+        receiver.onCarPlayStage = { [weak self] stage in
+            guard let self else { return }
+            self.diagnosticCarPlayStageValue = max(self.diagnosticCarPlayStageValue, stage)
+        }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
             if self.outputMode == .airPlay { self.airPlayLastVideoAt = ProcessInfo.processInfo.systemUptime }
@@ -3406,6 +3413,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func scheduleNegotiationWatchdog() {
         // 组合测试由每组自己的 10 秒计时器推进，不用通用看门狗。
         guard !testingCasting, !zeehoTestRunning, zeehoTestGroupIndex == nil else { return }
+        // 201：诊断自己管每一步的超时和重连节奏，看门狗不再插一脚（否则会和 8 秒间隔抢着重启）。
+        guard !diagnosticSessionActive else { return }
         negotiationWatchdog?.cancel()
         let isAdaptive = outputMode == .zeehoAdaptive
         let timeout: TimeInterval = isAdaptive ? 10 : 12
@@ -3457,7 +3466,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("全系自适应：第 {1}/{2} 组未出首帧，改用「{3}」重试",
                 [String(nextIndex + 1), String(combos.count), combo.title]))
         stop()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        // 201：诊断里停投屏后至少等 8 秒再请求，给 iPhone 收上一次会话的时间；正常投屏保持 0.5 秒。
+        let retryDelay: TimeInterval = diagnosticSessionActive ? 8.0 : 0.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
             guard let self else { return }
             self.zeehoAdaptiveAdvancing = false
             guard self.outputMode == .zeehoAdaptive, !self.running else { return }
@@ -5066,7 +5077,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 var live = config; live.port = port
                 self.controlBrowser.start()
-                self.sameDevice.start(configuration: live, identity: identity)
+                // 201：诊断里每次重连换一个新的配件连接编号，逼 iPhone 不复用上一次半死的连接。
+                let connectionID: String? = self.diagnosticSessionActive ? UUID().uuidString : nil
+                self.sameDevice.start(configuration: live, identity: identity, connectionIdentifier: connectionID)
             }
             prepareExternalOutput(configuration: config)
             pendingTestPatternOverride = nil
@@ -11849,6 +11862,8 @@ extension ReceiverViewController {
     var diagnosticRunning: Bool { running }
     var diagnosticMeterNameNow: String? { meterName }
     var diagnosticMeterSizeTextNow: String? { meterSizeText }
+    /// 201：这次 CarPlay 走到哪一步（0 没连上 / 1 控制连接 / 2 配对通过 / 3 开始播放）。
+    var diagnosticCarPlayStage: Int { diagnosticCarPlayStageValue }
     var diagnosticUsesAutomaticAddress: Bool { usesAutomaticZeehoAddress }
     var diagnosticTargetText: String {
         usesAutomaticZeehoAddress ? "" : (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -11971,6 +11986,8 @@ extension ReceiverViewController {
         }
         diagnosticRunStartAt = Date()
         diagnosticCarPlayFirstAt = nil
+        // 201：每次重新请求 CarPlay 都从零开始记断点。
+        diagnosticCarPlayStageValue = 0
         diagnosticStreamingAt = nil
         diagnosticBlackFrames = 0
         diagnosticFirstFrameSentAt = nil

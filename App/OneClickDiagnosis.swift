@@ -553,6 +553,12 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private var faultStageTrail: [String] = []
     /// 1.5.86：CarPlay 前置检查结果——未出画时 8 组失败要归因到 CarPlay，而不是仪表。
     private var faultCarPlayOK = true
+    /// 201：前置检查最多试 2 次，每次 10 秒，中间停 8 秒；两次都不出画就停手，不再跑 10 组。
+    private static let faultCarPlayAttempts = 2
+    private static let faultCarPlayWindow: TimeInterval = 10
+    /// 201：诊断里「停投屏 → 再请求」的最小间隔，给 iPhone 收上一次会话的时间。
+    private static let restartPause: TimeInterval = 8
+    private var faultCarPlayTried = 0
 
     /// 1.6.2：阶段 B 定向探测（只对「握手通了、就差画面」的组，一命中即停）。
     private enum FaultProbe: Int, CaseIterable {
@@ -620,14 +626,26 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     }
 
     /// 1.5.86：先确认 CarPlay 本身能出画——否则仪表再对也投不上，先归因到 CarPlay。
+    /// 201：最多试 2 次（每次 10 秒、中间停 8 秒）；两次都不出画就停手，不再跑 10 组。
     private func runFaultCarPlayCheck() {
         beginStep("fault-cp")
+        faultCarPlayTried = 0
+        runFaultCarPlayAttempt()
+    }
+
+    private func runFaultCarPlayAttempt() {
+        guard runPhase == .running else { return }
+        faultCarPlayTried += 1
         owner?.diagnosticStopCasting()
-        schedule(1.2) { me in
+        hintLabel.text = CWL("CarPlay 前置检查：第 {1}/{2} 次，{3} 秒后启动…", [
+            String(faultCarPlayTried), String(Self.faultCarPlayAttempts), String(Int(Self.restartPause))
+        ])
+        pushPage()
+        schedule(Self.restartPause) { me in
             guard me.runPhase == .running else { return }
             me.owner?.diagnosticRestartCasting(keepPage: false)
             let began = Date()
-            me.poll(until: began.addingTimeInterval(20),
+            me.poll(until: began.addingTimeInterval(Self.faultCarPlayWindow),
                     { $0.owner?.diagnosticCarPlayFirstAt.map { $0 >= began } == true },
                     then: { m in
                         m.faultCarPlayOK = true
@@ -637,12 +655,42 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                     },
                     onTimeout: { m in
                         m.faultCarPlayOK = false
-                        m.completeStep("fault-cp", .warn,
-                                       detail: CWL("CarPlay 未出画：后续组合可能全失败，问题先在 CarPlay 侧")) { mm in
-                            mm.runFaultCombo(0)
+                        if m.faultCarPlayTried < Self.faultCarPlayAttempts {
+                            m.runFaultCarPlayAttempt()
+                        } else {
+                            m.faultCarPlayGaveUp()
                         }
                     })
         }
+    }
+
+    /// 201：两次前置检查都没出画——手机端 CarPlay 起不来，10 组不用跑了。
+    private func faultCarPlayGaveUp() {
+        faultCarPlayOK = false
+        let text = carPlayStageText(times: Self.faultCarPlayAttempts)
+        hintLabel.text = CWL("CarPlay 没出画，已停手：先修手机端，再跑组合。")
+        completeStep("fault-cp", .warn, detail: text) { me in
+            me.finishRun(outcome: .failed, reason: text, upload: true)
+        }
+    }
+
+    /// 201：把这次 CarPlay 走到哪一步写成一句人话（0 没连上 / 1 控制连接 / 2 配对通过 / 3 开始播放）。
+    private func carPlayStageText(times: Int) -> String {
+        switch owner?.diagnosticCarPlayStage ?? 0 {
+        case 0:
+            return CWL("CarPlay 没来连（试了 {1} 次），先重启手机再试", [String(times)])
+        case 1:
+            return CWL("CarPlay 连上了，但配对校验没通过（试了 {1} 次），先重启手机", [String(times)])
+        case 2:
+            return CWL("配对校验通过，但没收到「开始播放」（试了 {1} 次）", [String(times)])
+        default:
+            return CWL("已开始播放，但没有画面（试了 {1} 次）", [String(times)])
+        }
+    }
+
+    /// 201：CarPlay 没起来时附在结论后面的三步排查。
+    private func carPlayTroubleshootingHint() -> String {
+        return CWL("先试：① 重启手机 ② 关蓝牙再启动 ③ 设置→通用→CarPlay 里删掉 CarWithin 重新配对")
     }
 
     private func applyFaultCombo(_ combo: FaultCombo) {
@@ -685,7 +733,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         var bestText = CWL("10930/握手")
         var stageTimer: Timer?
         owner?.diagnosticStopCasting()
-        schedule(1.2) { me in
+        schedule(Self.restartPause) { me in
             guard me.runPhase == .running else { return }
             me.owner?.diagnosticRestartCasting(keepPage: false)
             let began = Date()
@@ -763,7 +811,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         owner?.diagnosticForceLegacyStack = combo.legacy
         applyFaultProbe(probe)
         owner?.diagnosticStopCasting()
-        schedule(1.2) { me in
+        schedule(Self.restartPause) { me in
             guard me.runPhase == .running else { return }
             me.owner?.diagnosticRestartCasting(keepPage: false)
             let began = Date()
@@ -865,7 +913,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         hintLabel.text = String(format: CWL("全部测完：可用 %d/10 组。正在用推荐组合重连…"), successes.count)
         applyFaultCombo(combo)
         owner?.diagnosticStopCasting()
-        schedule(1.2) { me in
+        schedule(Self.restartPause) { me in
             guard me.runPhase == .running else { return }
             me.owner?.diagnosticRestartCasting(keepPage: false)
             let began = Date()
@@ -2034,6 +2082,11 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             }
         case .aborted: title = CWL("结论：已中止"); color = .secondaryLabel
         }
+        // 201：结论失败、且 CarPlay 根本没走到「开始播放」时，末尾附三步排查。
+        let carPlayStuck = (owner?.diagnosticCarPlayStage ?? 3) < 3
+        let fullReason = (outcome == .failed && carPlayStuck)
+            ? reason + "\n" + carPlayTroubleshootingHint()
+            : reason
         let result = UILabel()
         result.text = title
         result.font = .preferredFont(forTextStyle: .subheadline)
@@ -2051,7 +2104,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             stack.addArrangedSubview(countsLabel)
         }
         let reasonLabel = UILabel()
-        reasonLabel.text = reason
+        reasonLabel.text = fullReason
         reasonLabel.font = .preferredFont(forTextStyle: .subheadline)
         reasonLabel.textColor = color
         reasonLabel.numberOfLines = 0
@@ -2067,7 +2120,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             huName: owner?.diagnosticMeterNameNow,
             sizeText: owner?.diagnosticMeterSizeTextNow,
             target: owner?.diagnosticTargetText ?? "-",
-            steps: steps, outcome: outcome,
+            steps: steps, outcome: outcome, reason: fullReason,
             startedAt: startedAt ?? Date(), finishedAt: Date(),
             faultSummary: faultSummaryText())
         lastReport = report.text()

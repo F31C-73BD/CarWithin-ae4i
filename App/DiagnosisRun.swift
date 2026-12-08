@@ -265,6 +265,8 @@ struct DiagnosisReport {
     let target: String
     let steps: [DiagnosisRunStep]
     let outcome: DiagnosisOutcome
+    /// 201：结论里那句原因（断点在 CarPlay 时会写明走到哪一步），报告里也留一份。
+    let reason: String
     let startedAt: Date
     let finishedAt: Date
     /// 1.6.2：故障诊断的【10 组结果】固定段（含每组基线与阶段 B 探测记录）。
@@ -273,6 +275,9 @@ struct DiagnosisReport {
     func text() -> String {
         var lines: [String] = []
         lines.append("result=\(outcomeText)")
+        if !reason.isEmpty {
+            lines.append("原因=\(reason.replacingOccurrences(of: "\n", with: " | "))")
+        }
         lines.append("version=\(version)(\(build))")
         lines.append("model=\(model)")
         lines.append("huName=\(huName ?? "-")")

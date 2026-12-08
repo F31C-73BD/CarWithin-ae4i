@@ -1652,11 +1652,25 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func runSessionNegotiation() {
         beginStep("21")
-        if owner?.diagnosticCarPlayFirstAt != nil || owner?.diagnosticStreamingAt != nil {
-            completeStep("21", .ok, detail: CWL("已协商")) { me in me.runFirstFrame() }
-        } else {
-            completeStep("21", .info, detail: CWL("记录（无回执）")) { me in me.runFirstFrame() }
-        }
+        // 1.6.7：等最多 10 秒，按 CarPlay 实际走到哪一步下结论（0 没连 / 1 控制口 / 2 配对 / 3 开始播放）。
+        let began = Date()
+        poll(until: began.addingTimeInterval(10),
+             { ($0.owner?.diagnosticCarPlayStage ?? 0) >= 3 },
+             then: { me in
+                 me.completeStep("21", .ok, detail: CWL("配对通过，已开始播放")) { m in m.runFirstFrame() }
+             },
+             onTimeout: { me in
+                 let stage = me.owner?.diagnosticCarPlayStage ?? 0
+                 let detail: String
+                 if stage >= 2 {
+                     detail = CWL("配对通过，没收到「开始播放」")
+                 } else if stage >= 1 {
+                     detail = CWL("控制口连上了，配对没过")
+                 } else {
+                     detail = CWL("10 秒内 CarPlay 没来连")
+                 }
+                 me.completeStep("21", .warn, detail: detail) { m in m.runFirstFrame() }
+             })
     }
 
     private func runFirstFrame() {
@@ -1764,7 +1778,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         schedule(12.0) { me in
             let samples = me.owner?.diagnosticStopKeyListen() ?? []
             if samples.isEmpty {
-                me.completeStep("keylisten", .fail, detail: CWL("未收到按键事件或未按车把按键")) { m in m.runSourceObserve() }
+                // 1.6.7：12 秒没收到任何按键帧，多半是没按，不再判失败。
+                me.completeStep("keylisten", .warn, detail: CWL("未测按键（没收到按键帧，不影响投屏）")) { m in m.runSourceObserve() }
             } else {
                 me.completeStep("keylisten", .ok,
                                 detail: CWL("收到 {1} 条按键帧", [String(samples.count)])) { m in m.runSourceObserve() }
@@ -1818,14 +1833,27 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
 
     private func runKeyframeACK() {
         beginStep("26")
-        let black = owner?.diagnosticBlackFrames ?? 0
-        if owner?.diagnosticHasVideo == true, black == 0 {
-            completeStep("26", .ok, detail: CWL("无黑帧，画面稳定")) { me in me.runRestore() }
-        } else if owner?.diagnosticHasVideo == true {
-            completeStep("26", .warn, detail: CWL("黑帧 ×{1}", [String(black)])) { me in me.runRestore() }
-        } else {
-            completeStep("26", .warn, detail: CWL("无画面")) { me in me.runRestore() }
-        }
+        let framesBefore = owner?.diagnosticFrameCount ?? 0
+        let blackBefore = owner?.diagnosticBlackFrames ?? 0
+        let began = Date()
+        // 1.6.7：真发一次关键帧请求，量「请求 → 下一帧到达」的耗时（最多 6 秒）。
+        owner?.diagnosticRequestKeyframe()
+        poll(until: began.addingTimeInterval(6),
+             { ($0.owner?.diagnosticFrameCount ?? 0) > framesBefore },
+             then: { me in
+                 let cost = Date().timeIntervalSince(began)
+                 let black = (me.owner?.diagnosticBlackFrames ?? 0) - blackBefore
+                 let detail = String(format: CWL("关键帧 %.1f 秒到达"), cost)
+                     + (black > 0 ? CWL(" · 有黑帧") : CWL("，无黑帧"))
+                 me.completeStep("26", .ok, detail: detail) { m in m.runRestore() }
+             },
+             onTimeout: { me in
+                 if me.owner?.diagnosticHasVideo == true {
+                     me.completeStep("26", .warn, detail: CWL("6 秒没等到新画面")) { m in m.runRestore() }
+                 } else {
+                     me.completeStep("26", .warn, detail: CWL("无画面")) { m in m.runRestore() }
+                 }
+             })
     }
 
     private func runRestore() {
@@ -2082,8 +2110,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             }
         case .aborted: title = CWL("结论：已中止"); color = .secondaryLabel
         }
-        // 201：结论失败、且 CarPlay 根本没走到「开始播放」时，末尾附三步排查。
-        let carPlayStuck = (owner?.diagnosticCarPlayStage ?? 3) < 3
+        // 1.6.7：只有失败点确实在 CarPlay（或故障诊断的前置检查）才附三步排查，别把仪表侧问题也当成 CarPlay。
+        let failedStep = steps.last(where: { $0.state == .fail })
+        let failedInCarPlay = failedStep.map { $0.def.phase == "四、CarPlay" || $0.def.id == "fault-cp" } ?? false
+        let carPlayStuck = failedInCarPlay && (owner?.diagnosticCarPlayStage ?? 3) < 3
         let fullReason = (outcome == .failed && carPlayStuck)
             ? reason + "\n" + carPlayTroubleshootingHint()
             : reason

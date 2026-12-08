@@ -305,6 +305,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var diagnosticCarPlayFirstAt: Date?
     var diagnosticStreamingAt: Date?
     var diagnosticBlackFrames = 0
+    /// 1.6.7：已发往仪表的视频帧计数（关键帧 ACK 耗时用）。
+    var diagnosticFrameCount = 0
     var diagnosticFirstFrameSentAt: Date?
     var diagnosticCodecErrorSeen = false
     /// 1.6.1：诊断第 22 步降档——降档前的尺寸（诊断结束还原用）。
@@ -513,6 +515,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoExpSingleStartSwitch = UISwitch()
     private let zeehoExpAE8CanvasSwitch = UISwitch()
     private let ae8FallbackSwitch = UISwitch()
+    /// 1.6.7 实验（默认关）：诊断重连时换车辆身份，验证 iPhone 是否按旧身份缓存 CarPlay 会话。
+    private let diagnosticFreshIdentitySwitch = UISwitch()
     private let zeehoExpPhoneScreenSwitch = UISwitch()
     private let zeehoExpNoExSwitch = UISwitch()
     private let followReportedSizeSwitch = UISwitch()
@@ -1433,7 +1437,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.updateZeehoStats(fps: fps, bitrate: bitrate)
         }
         receiver.onZeehoFrameSent = { [weak self] in
-            guard let self, self.zeehoTestGroupIndex != nil else { return }
+            guard let self else { return }
+            self.diagnosticFrameCount &+= 1
+            guard self.zeehoTestGroupIndex != nil else { return }
             self.zeehoTestFrameSent()
         }
         receiver.onZeehoDiagnosticState = { [weak self] shown in
@@ -5021,7 +5027,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 ssid: ssidField.text ?? "", password: password, wifiChannel: channel,
                 audioEnabled: soundOutput != .phone,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
-                deviceID: ReceiverConfiguration.persistentDeviceID())
+                deviceID: diagnosticCarPlayDeviceID)
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
             configureDisplay(&config)
             let useTestPattern = testPatternOverride ?? pendingTestPatternOverride ?? testPatternMode
@@ -5095,7 +5101,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: ipField.text ?? "",
             ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone,
             videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
-            deviceID: ReceiverConfiguration.persistentDeviceID())
+            deviceID: diagnosticCarPlayDeviceID)
         configureDisplay(&config)
         do { try config.validate(requiresWiFiCredentials: needsNetworkDetails) } catch {
             statusLabel.text = error.localizedDescription
@@ -5339,6 +5345,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UserDefaults.standard.set(followReportedSizeSwitch.isOn, forKey: "zeehoFollowReportedSize")
         log(CWL("[SCREEN] 跟随仪表上报尺寸：{1}", [onOffText(followReportedSizeSwitch.isOn)]))
         refreshOverview()
+    }
+
+    /// 1.6.7 实验：诊断重连换车辆身份（默认关，只影响诊断）。
+    @objc private func diagnosticFreshIdentityChanged() {
+        UserDefaults.standard.set(diagnosticFreshIdentitySwitch.isOn, forKey: "diagnosticFreshIdentity")
+        log(CWL("[EXP] 诊断重连换车辆身份：{1}", [onOffText(diagnosticFreshIdentitySwitch.isOn)]))
+    }
+
+    /// 1.6.7 实验：诊断里每次重连给一个带随机后缀的车辆身份；正常投屏不变。
+    private var diagnosticCarPlayDeviceID: String {
+        let base = ReceiverConfiguration.persistentDeviceID()
+        guard diagnosticSessionActive,
+              UserDefaults.standard.bool(forKey: "diagnosticFreshIdentity") else { return base }
+        var parts = base.split(separator: ":").map(String.init)
+        guard parts.count == 6 else { return base }
+        parts[4] = String(format: "%02X", Int.random(in: 0...255))
+        parts[5] = String(format: "%02X", Int.random(in: 0...255))
+        let value = parts.joined(separator: ":")
+        log(CWL("[EXP] 诊断重连使用车辆身份 {1}", [value]))
+        return value
     }
 
     private func onOffText(_ value: Bool) -> String { value ? CWL("开") : CWL("关") }
@@ -5791,6 +5817,8 @@ extension ReceiverViewController {
         zeehoExpPhoneScreenSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
         zeehoExpNoExSwitch.isOn = UserDefaults.standard.bool(forKey: "zeehoExpNoSupportFunctionEx")
         zeehoExpNoExSwitch.addTarget(self, action: #selector(zeehoExperimentChanged), for: .valueChanged)
+        diagnosticFreshIdentitySwitch.isOn = UserDefaults.standard.bool(forKey: "diagnosticFreshIdentity")
+        diagnosticFreshIdentitySwitch.addTarget(self, action: #selector(diagnosticFreshIdentityChanged), for: .valueChanged)
         followReportedSizeSwitch.isOn = (UserDefaults.standard.object(forKey: "zeehoFollowReportedSize") as? Bool) ?? true
         followReportedSizeSwitch.addTarget(self, action: #selector(followReportedSizeChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
@@ -8790,10 +8818,11 @@ extension ReceiverViewController {
             .control(CWL("显示尺寸用手机屏（实验）"), icon: ("iphone", .systemTeal), zeehoExpPhoneScreenSwitch),
             .control(CWL("身份不带能力扩展（实验）"), icon: ("person.badge.key", .systemPurple), zeehoExpNoExSwitch)
         ])
-        return [zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
+        return [zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。「诊断重连换车辆身份」只影响诊断：每次重连换一个车辆身份，验证 iPhone 是不是按旧身份缓存了 CarPlay 会话；默认关。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
-            }
+            },
+            .control(CWL("诊断重连换车辆身份（实验）"), icon: ("person.text.rectangle", .systemTeal), diagnosticFreshIdentitySwitch)
         ])]
     }
 
@@ -11851,7 +11880,13 @@ extension ReceiverViewController {
 
     var diagnosticHasVideo: Bool { displayedVideo }
     var diagnosticFPS: Double { currentZeehoFPS ?? 0 }
-    var diagnosticModelName: String { zeehoDisplayModel ?? recognizedZeehoModel ?? CWL("未选择") }
+    var diagnosticModelName: String {
+        // 1.6.7：选了「其他极核（自适应）」时名字是空串，报告里要写清，别留空白。
+        if let name = zeehoDisplayModel {
+            return name.isEmpty ? CWL("其他极核") : name
+        }
+        return recognizedZeehoModel ?? CWL("未选择")
+    }
     /// 车机当前是否真的显示着诊断页；nil 表示还没收到首帧回调。
     var diagnosticInstrumentShowsPage: Bool? { diagnosticInstrumentShowingPage }
     /// 只有「极核全系自适应」才把协议组合检测并进诊断。
@@ -12018,16 +12053,22 @@ extension ReceiverViewController {
     }
 
     /// 诊断中途重启会话：重启窗口内禁止自动启动，停止时不通知仪表（不露原界面），页面可选保留。
+    /// 1.6.7：等上一次真正停稳（running=false，最多 3 秒）再启动，不在 stop 当场抢跑。
     func diagnosticRestartCasting(keepPage: Bool) {
         diagnosticSuppressAutoStart = true
         diagnosticSilentStop(true)
         diagnosticCancelStrayStarts()
-        defer {
-            diagnosticSilentStop(false)
-            diagnosticSuppressAutoStart = false
+        let start: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.diagnosticStartCasting(keepPage: keepPage)
+            self.diagnosticSilentStop(false)
+            self.diagnosticSuppressAutoStart = false
         }
-        if running { stop() }
-        diagnosticStartCasting(keepPage: keepPage)
+        if running {
+            diagnosticStopCastingAndWait(start)
+        } else {
+            start()
+        }
     }
 
     /// 诊断切换窗口内，取消可能抢跑的正常启动路径（网络地址监视/自动重连）。

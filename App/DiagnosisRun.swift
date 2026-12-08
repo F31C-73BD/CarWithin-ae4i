@@ -294,24 +294,51 @@ struct DiagnosisReport {
         return lines.joined(separator: "\n")
     }
 
+    /// 200：报告给用户看，状态一律中文（记号名 result/state 保留，方便按行统计）。
     private var outcomeText: String {
         switch outcome {
-        case .pass: return "pass"
-        case .warning: return "warning"
-        case .failed: return "fail"
-        case .aborted: return "aborted"
+        case .pass: return "通过"
+        case .warning: return "通过（有警告）"
+        case .failed: return "失败"
+        case .aborted: return "已中止"
         }
     }
 
     private func stateText(_ state: DiagnosisStepState) -> String {
         switch state {
-        case .pending: return "pending"
-        case .running: return "running"
-        case .ok: return "ok"
-        case .warn: return "warn"
-        case .fail: return "fail"
-        case .info: return "info"
-        case .skipped: return "skipped"
+        case .pending: return "待检"
+        case .running: return "进行中"
+        case .ok: return "通过"
+        case .warn: return "警告"
+        case .fail: return "失败"
+        case .info: return "已记录"
+        case .skipped: return "已跳过"
         }
     }
+}
+
+/// 200：稳定性检测跑完给出的推荐设置（只收这轮实测能确认、又能写进设置的项目）。
+struct DiagnosisRecommendedSettings {
+    /// 极核 AE8 类车的三个实验开关（其余车型这一项为 nil，不显示）。
+    struct Connection {
+        let fallbackChannel: Bool
+        let phoneScreen: Bool
+        let noSupportExtension: Bool
+        var text: String {
+            [fallbackChannel ? CWL("备用通道") : CWL("正常通道"),
+             phoneScreen ? CWL("报手机尺寸") : CWL("报仪表尺寸"),
+             noSupportExtension ? CWL("不报支持扩展") : CWL("报支持扩展")].joined(separator: " · ")
+        }
+    }
+
+    let model: String
+    let size: InstrumentFrameSize?
+    let sizeText: String?
+    let connection: Connection?
+    let frameRate: ZeehoFrameRate?
+    let bitrate: ZeehoBitrate?
+    let keysText: String?
+
+    /// 尺寸和帧率都没测到：没有可推荐的东西，不弹窗。
+    var isEmpty: Bool { size == nil && frameRate == nil }
 }

@@ -48,6 +48,13 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     /// 1.6.3：稳定性检测面板的「5 分钟稳定性测试」勾选（默认不勾、不记忆）。
     private let includeStabilityButton = UIButton(type: .system)
     private var includeStability = false
+    /// 200：本轮实测帧率（推荐设置用；0 表示没测到）。
+    private var measuredTestFPS: Double = 0
+    private var measuredRealFPS: Double = 0
+    private var measuredRestoreFPS: Double = 0
+    /// 200：推荐设置小窗（同一轮只弹一次，关掉后不再出现）。
+    private var recommendationOverlay: UIView?
+    private var recommendationSettings: DiagnosisRecommendedSettings?
 
     init(owner: ReceiverViewController, ae8Mode: Bool = false) {
         self.owner = owner
@@ -411,6 +418,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         uploadPending = false
         environmentFailed = false
         lastReport = nil
+        measuredTestFPS = 0
+        measuredRealFPS = 0
+        measuredRestoreFPS = 0
+        closeRecommendationCard()
         buildRows()
         progressBar.reset()
         if ae8Mode {
@@ -1531,6 +1542,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
              then: { me in
                  me.schedule(8.0) { me in
                      let fps = me.owner?.diagnosticFPS ?? 0
+                     me.measuredTestFPS = fps
                      let detail = String(format: "测试图 %.1f FPS", fps)
                      me.completeStep("17", fps >= 15 ? .ok : .warn, detail: detail) {
                          me in me.runTestPatternSend()
@@ -1718,6 +1730,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         schedule(1.0) { me in
             me.schedule(3.0) { me in
                 let fps = me.owner?.diagnosticFPS ?? 0
+                me.measuredRealFPS = fps
                 let audio = me.owner?.diagnosticAudioRouteText ?? "-"
                 if fps >= 15 {
                     me.completeStep("23", .ok, detail: String(format: "%.1f FPS · %@", fps, audio)) { me in me.runInputCheck() }
@@ -1777,6 +1790,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         beginStep("28")
         schedule(3.0) { me in
             let fps = me.owner?.diagnosticFPS ?? 0
+            me.measuredRestoreFPS = fps
             if me.owner?.diagnosticHasVideo == true {
                 me.completeStep("28", .ok, detail: fps > 0 ? String(format: "%.1f FPS", fps) : CWL("已恢复")) {
                     me in me.runAE8()
@@ -1973,7 +1987,7 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             return failed.def.title + (failed.detail.isEmpty ? "" : "：" + failed.detail)
         }
         if outcome == .warning, let warned = steps.last(where: { $0.state == .warn }) {
-            return CWL("通过（有警告）：") + warned.def.title
+            return warned.def.title + (warned.detail.isEmpty ? "" : "：" + warned.detail)
         }
         return CWL("诊断完成：CarPlay 已恢复")
     }
@@ -2002,6 +2016,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         owner?.diagnosticRestoreSourceSize()
         owner?.diagnosticUpdatePage(nil)
         owner?.diagnosticPreviewPage(nil)
+        // 200：收尾还原做完再取推荐要用的实测尺寸/帧率（降档已还原，拿到的是正常画布）。
+        let recommendation = makeRecommendation(outcome: outcome)
         // 1.6.6：只有「按键监听没收到按键」这一种失败时，结论写成「未通过（无响应）」。
         let onlyKeyListenFailed = steps.contains { $0.def.id == "keylisten" && $0.state == .fail }
             && steps.allSatisfy { $0.state != .fail || $0.def.id == "keylisten" }
@@ -2019,11 +2035,27 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         case .aborted: title = CWL("结论：已中止"); color = .secondaryLabel
         }
         let result = UILabel()
-        result.text = title + "\n" + reason
+        result.text = title
         result.font = .preferredFont(forTextStyle: .subheadline)
         result.textColor = color
         result.numberOfLines = 0
         stack.addArrangedSubview(result)
+        // 200：结论下面单独一行计数，灰色小字。
+        let counts = conclusionCounts()
+        if !counts.isEmpty {
+            let countsLabel = UILabel()
+            countsLabel.text = counts
+            countsLabel.font = .preferredFont(forTextStyle: .footnote)
+            countsLabel.textColor = .secondaryLabel
+            countsLabel.numberOfLines = 0
+            stack.addArrangedSubview(countsLabel)
+        }
+        let reasonLabel = UILabel()
+        reasonLabel.text = reason
+        reasonLabel.font = .preferredFont(forTextStyle: .subheadline)
+        reasonLabel.textColor = color
+        reasonLabel.numberOfLines = 0
+        stack.addArrangedSubview(reasonLabel)
         uploadPending = true
         hintLabel.text = reason
 
@@ -2047,6 +2079,10 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         }
         resetButtons()
         progressBar.finishProgress()
+        // 200：稳定性检测没整轮失败、也没中止时，跑完立刻给推荐设置。
+        if let recommendation, !recommendation.isEmpty {
+            presentRecommendationCard(recommendation)
+        }
     }
 
     // MARK: - 指南 / 车型
@@ -2108,6 +2144,230 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         }
         owner?.diagnosticSetModel(name)
         modelButton?.setTitle(CWL("车型：") + name + "  ▾", for: .normal)
+    }
+
+    // MARK: - 200 推荐设置小窗
+
+    /// 结论计数：只列本轮出现过的失败/警告/跳过。
+    private func conclusionCounts() -> String {
+        let fails = steps.filter { $0.state == .fail }.count
+        let warns = steps.filter { $0.state == .warn }.count
+        let skips = steps.filter { $0.state == .skipped }.count
+        var parts: [String] = []
+        if fails > 0 { parts.append(CWL("{1} 处失败", [String(fails)])) }
+        if warns > 0 { parts.append(CWL("{1} 处警告", [String(warns)])) }
+        if skips > 0 { parts.append(CWL("{1} 步已跳过", [String(skips)])) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 整轮没失败、也没中止时，把实测结果整理成推荐设置；否则不弹（返回 nil）。
+    private func makeRecommendation(outcome: DiagnosisOutcome) -> DiagnosisRecommendedSettings? {
+        guard !ae8Mode, outcome == .pass || outcome == .warning, let owner else { return nil }
+        var states: [String: DiagnosisStepState] = [:]
+        for step in steps { states[step.def.id] = step.state }
+        // 三次实测取最小值：推荐按最差的那一段走，宁可稳一点。
+        let measured = [measuredTestFPS, measuredRealFPS, measuredRestoreFPS].filter { $0 > 0 }.min() ?? 0
+        return owner.diagnosticRecommendedSettings(
+            meterSizeText: owner.diagnosticMeterSizeTextNow,
+            appliedSize: owner.diagnosticCurrentSourceSize,
+            measuredFPS: measured,
+            stepStates: states)
+    }
+
+    /// 小卡片：五行 + 一键采用（样式见 200 的预览稿）。
+    private func presentRecommendationCard(_ settings: DiagnosisRecommendedSettings) {
+        guard recommendationOverlay == nil else { return }
+        recommendationSettings = settings
+
+        let overlay = UIView()
+        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        overlay.alpha = 0
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(overlay)
+        recommendationOverlay = overlay
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: view.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+
+        let card = UIView()
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        card.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(card)
+
+        let header = UIView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        let title = UILabel()
+        title.text = CWL("推荐设置")
+        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        let close = UIButton(type: .system)
+        close.setTitle("×", for: .normal)
+        close.titleLabel?.font = .systemFont(ofSize: 18, weight: .medium)
+        close.tintColor = .secondaryLabel
+        close.translatesAutoresizingMaskIntoConstraints = false
+        close.addTarget(self, action: #selector(closeRecommendationCard), for: .touchUpInside)
+        header.addSubview(title)
+        header.addSubview(close)
+
+        let headerLine = UIView()
+        headerLine.backgroundColor = .separator
+        headerLine.translatesAutoresizingMaskIntoConstraints = false
+
+        let body = UIStackView()
+        body.axis = .vertical
+        body.translatesAutoresizingMaskIntoConstraints = false
+
+        var rows: [(String, String)] = [(CWL("车型"), settings.model)]
+        if let sizeText = settings.sizeText { rows.append((CWL("画面尺寸"), sizeText)) }
+        if let connection = settings.connection { rows.append((CWL("连接方式"), connection.text)) }
+        if let frameRate = settings.frameRate {
+            let value = settings.bitrate.map { frameRate.title + " / " + $0.title } ?? frameRate.title
+            rows.append((CWL("帧率 / 码率"), value))
+        }
+        if let keys = settings.keysText { rows.append((CWL("按键"), keys)) }
+        for (index, row) in rows.enumerated() {
+            body.addArrangedSubview(makeRecommendationRow(row.0, row.1, last: index == rows.count - 1))
+        }
+
+        let footer = UIView()
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        let hint = UILabel()
+        hint.text = CWL("采用后会自动套用这些设置，随时可在「设置」里改回。")
+        hint.font = .systemFont(ofSize: 10.5)
+        hint.textColor = .secondaryLabel
+        hint.numberOfLines = 0
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        let apply = UIButton(type: .system)
+        apply.setTitle(CWL("一键采用"), for: .normal)
+        apply.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        apply.setTitleColor(.white, for: .normal)
+        apply.backgroundColor = .systemBlue
+        apply.layer.cornerRadius = 10
+        apply.layer.cornerCurve = .continuous
+        apply.translatesAutoresizingMaskIntoConstraints = false
+        apply.addTarget(self, action: #selector(applyRecommendationTapped), for: .touchUpInside)
+        footer.addSubview(hint)
+        footer.addSubview(apply)
+
+        card.addSubview(header)
+        card.addSubview(headerLine)
+        card.addSubview(body)
+        card.addSubview(footer)
+
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 300),
+
+            header.topAnchor.constraint(equalTo: card.topAnchor),
+            header.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: 48),
+            title.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            close.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+            close.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            close.widthAnchor.constraint(equalToConstant: 32),
+            close.heightAnchor.constraint(equalToConstant: 32),
+
+            headerLine.topAnchor.constraint(equalTo: header.bottomAnchor),
+            headerLine.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            headerLine.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            headerLine.heightAnchor.constraint(equalToConstant: 1),
+
+            body.topAnchor.constraint(equalTo: headerLine.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+
+            footer.topAnchor.constraint(equalTo: body.bottomAnchor),
+            footer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+
+            hint.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            hint.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
+            hint.topAnchor.constraint(equalTo: footer.topAnchor, constant: 12),
+            apply.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 8),
+            apply.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            apply.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
+            apply.heightAnchor.constraint(equalToConstant: 36),
+            apply.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -14)
+        ])
+        UIView.animate(withDuration: 0.18) { overlay.alpha = 1 }
+    }
+
+    private func makeRecommendationRow(_ key: String, _ value: String, last: Bool) -> UIView {
+        let row = UIView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        let keyLabel = UILabel()
+        keyLabel.text = key
+        keyLabel.font = .systemFont(ofSize: 11.5)
+        keyLabel.textColor = .secondaryLabel
+        keyLabel.translatesAutoresizingMaskIntoConstraints = false
+        keyLabel.setContentHuggingPriority(.required, for: .horizontal)
+        keyLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let valueLabel = UILabel()
+        valueLabel.text = value
+        valueLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        valueLabel.numberOfLines = 2
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(keyLabel)
+        row.addSubview(valueLabel)
+        var constraints: [NSLayoutConstraint] = [
+            keyLabel.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+            keyLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 9),
+            keyLabel.widthAnchor.constraint(equalToConstant: 76),
+            valueLabel.leadingAnchor.constraint(equalTo: keyLabel.trailingAnchor, constant: 8),
+            valueLabel.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+            valueLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 9)
+        ]
+        if last {
+            constraints.append(valueLabel.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -9))
+        } else {
+            let line = UIView()
+            line.backgroundColor = .separator
+            line.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(line)
+            constraints += [
+                line.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 9),
+                line.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+                line.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+                line.heightAnchor.constraint(equalToConstant: 1),
+                line.bottomAnchor.constraint(equalTo: row.bottomAnchor)
+            ]
+        }
+        NSLayoutConstraint.activate(constraints)
+        return row
+    }
+
+    @objc private func closeRecommendationCard() {
+        recommendationSettings = nil
+        guard let overlay = recommendationOverlay else { return }
+        recommendationOverlay = nil
+        UIView.animate(withDuration: 0.18, animations: {
+            overlay.alpha = 0
+        }, completion: { _ in
+            overlay.removeFromSuperview()
+        })
+    }
+
+    @objc private func applyRecommendationTapped() {
+        guard let settings = recommendationSettings else { return }
+        let summary = owner?.diagnosticApplyRecommendedSettings(settings) ?? ""
+        closeRecommendationCard()
+        let applied = UILabel()
+        applied.text = summary.isEmpty ? CWL("已应用推荐设置") : CWL("已应用推荐设置：") + summary
+        applied.font = .preferredFont(forTextStyle: .footnote)
+        applied.textColor = .systemGreen
+        applied.numberOfLines = 0
+        stack.addArrangedSubview(applied)
+        hintLabel.text = CWL("已应用推荐设置，随时可在「设置」里改回。")
     }
 }
 

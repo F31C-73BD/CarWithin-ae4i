@@ -11866,6 +11866,93 @@ extension ReceiverViewController {
         AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "-"
     }
 
+    /// 200：把这次稳定性检测的实测结果整理成「推荐设置」（只给能真正写进设置的项目）。
+    func diagnosticRecommendedSettings(meterSizeText: String?, appliedSize: InstrumentFrameSize?,
+                                       measuredFPS: Double,
+                                       stepStates: [String: DiagnosisStepState]) -> DiagnosisRecommendedSettings {
+        let reported = meterSizeText
+            .flatMap { Self.parseFrameSize($0) }
+            .flatMap { Self.isPlausibleReportedSize($0) ? $0 : nil }
+        let size = reported ?? appliedSize
+        let sizeText = size.map { $0.description + (reported == nil ? CWL("（本次使用）") : CWL("（仪表上报）")) }
+
+        var connection: DiagnosisRecommendedSettings.Connection?
+        if diagnosticIsAE8 {
+            let defaults = UserDefaults.standard
+            // 10711 没回话就保留/打开备用通道；尺寸口径与扩展能力这轮没有单独试，保持现状。
+            let currentFallback = (defaults.object(forKey: "ae8FallbackChannel") as? Bool) ?? true
+            connection = .init(fallbackChannel: stepStates["14"] == .warn ? true : currentFallback,
+                               phoneScreen: defaults.bool(forKey: "zeehoExpPhoneScreenDisplay"),
+                               noSupportExtension: defaults.bool(forKey: "zeehoExpNoSupportFunctionEx"))
+        }
+
+        let frameRate = measuredFPS > 0 ? Self.recommendedFrameRate(for: measuredFPS) : nil
+        let bitrate = size.flatMap { current in
+            frameRate.map { Self.recommendedTestBitrate(size: current, frameRate: $0) }
+        }
+        let keysText: String?
+        switch stepStates["keylisten"] {
+        case .some(.ok): keysText = CWL("已收到按键帧")
+        case .some(.warn), .some(.fail): keysText = CWL("未收到按键帧（不影响投屏）")
+        default: keysText = nil
+        }
+        return DiagnosisRecommendedSettings(model: diagnosticModelName, size: size, sizeText: sizeText,
+                                            connection: connection, frameRate: frameRate, bitrate: bitrate,
+                                            keysText: keysText)
+    }
+
+    /// 200：「一键采用」——真的写进设置，再刷新设置页和状态栏。
+    @discardableResult
+    func diagnosticApplyRecommendedSettings(_ settings: DiagnosisRecommendedSettings) -> String {
+        let defaults = UserDefaults.standard
+        var parts: [String] = []
+        if let size = settings.size {
+            defaults.set("\(size.width)x\(size.height)", forKey: "lastTestedSize")
+            rememberSizeForCurrentHUName(size)
+            // 固定车型档要按「跟随仪表上报尺寸」才会采用记忆尺寸；用户手动关过才需要打开。
+            if !(defaults.object(forKey: "zeehoFollowReportedSize") as? Bool ?? true) {
+                defaults.set(true, forKey: "zeehoFollowReportedSize")
+                followReportedSizeSwitch.isOn = true
+                parts.append(CWL("打开「跟随仪表上报尺寸」"))
+            }
+            parts.append(size.description)
+        }
+        if let rate = settings.frameRate {
+            defaults.set(rate.rawValue, forKey: "zeehoAE4iFrameRate")
+            defaults.set(rate.rawValue, forKey: "zeehoSEPlusFrameRate")
+            if let index = ZeehoFrameRate.allCases.firstIndex(of: rate) {
+                zeehoAE4iFrameRateControl.selectedSegmentIndex = index
+                zeehoSEPlusFrameRateControl.selectedSegmentIndex = index
+            }
+            parts.append(rate.title)
+        }
+        if let bitrate = settings.bitrate {
+            defaults.set(bitrate.rawValue, forKey: "zeehoAE4iBitrate")
+            defaults.set(bitrate.rawValue, forKey: "zeehoSEPlusBitrate")
+            if let index = ZeehoBitrate.allCases.firstIndex(of: bitrate) {
+                zeehoAE4iBitrateControl.selectedSegmentIndex = index
+                zeehoSEPlusBitrateControl.selectedSegmentIndex = index
+            }
+            parts.append(CWL("码率 ") + bitrate.title)
+        }
+        if let connection = settings.connection {
+            defaults.set(connection.fallbackChannel, forKey: "ae8FallbackChannel")
+            defaults.set(connection.phoneScreen, forKey: "zeehoExpPhoneScreenDisplay")
+            defaults.set(connection.noSupportExtension, forKey: "zeehoExpNoSupportFunctionEx")
+            ae8FallbackSwitch.isOn = connection.fallbackChannel
+            zeehoExpPhoneScreenSwitch.isOn = connection.phoneScreen
+            zeehoExpNoExSwitch.isOn = connection.noSupportExtension
+            parts.append(connection.text)
+        }
+        let summary = parts.joined(separator: " · ")
+        let text = summary.isEmpty ? CWL("已应用推荐设置") : CWL("已应用推荐设置：") + summary
+        log(text)
+        statusLabel.text = text
+        updateZeehoStatus(text)
+        reloadVisibleSettings()
+        return summary
+    }
+
     func diagnosticSetModel(_ name: String) {
         zeehoDisplayModel = name
         zeehoStartMode = .adaptive

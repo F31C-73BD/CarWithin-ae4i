@@ -271,6 +271,8 @@ struct DiagnosisReport {
     let finishedAt: Date
     /// 1.6.2：故障诊断的【10 组结果】固定段（含每组基线与阶段 B 探测记录）。
     var faultSummary: String? = nil
+    /// 1.6.8：本次画面尺寸是仪表报的(reported)、按车型表推的(table)，还是保底 800×480(fallback)。
+    var sizeSource: String? = nil
 
     func text() -> String {
         var lines: [String] = []
@@ -282,6 +284,9 @@ struct DiagnosisReport {
         lines.append("model=\(model)")
         lines.append("huName=\(huName ?? "-")")
         lines.append("size=\(sizeText ?? "-")")
+        if let sizeSource, !sizeSource.isEmpty {
+            lines.append("sizeSource=\(sizeSource)")
+        }
         lines.append("target=\(target)")
         lines.append("startedAt=\(ISO8601DateFormatter().string(from: startedAt))")
         lines.append("finishedAt=\(ISO8601DateFormatter().string(from: finishedAt))")
@@ -304,7 +309,11 @@ struct DiagnosisReport {
         switch outcome {
         case .pass: return "通过"
         case .warning: return "通过（有警告）"
-        case .failed: return "失败"
+        case .failed:
+            // 1.6.8：只要失败里有「未测」项（例如没按车把按键），就不判失败，判「未完成」，
+            // 免得用户看到红灯又白传一遍日志。
+            if steps.contains(where: { $0.detail.contains("未测") }) { return "未完成" }
+            return "失败"
         case .aborted: return "已中止"
         }
     }

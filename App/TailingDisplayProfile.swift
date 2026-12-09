@@ -130,8 +130,10 @@ enum TailingDisplayProfile: Equatable, Sendable {
     case zeehoAE5i
     /// 极核 AE4 MAX（2025 款）6.2 寸：上报 1024×600，走新协议栈。
     case zeehoAE4Max25
-    /// 极核 AE8 MY25：面板 1280×675，H.264 编码高度取 676（CarPlay 要求偶数）。
+    /// 极核 AE8 MY25：这一代仪表不回尺寸时，按 5/5.5 寸的 800×480 起播（作者实车验证）。
     case zeehoAE8
+    /// 极核 AE4 Pro（2025）：面板 1024×488，但仪表常常不回尺寸，按 800×480 起播兜底。
+    case zeehoAE4Pro
 
     var isZeeho: Bool { self != .tailing43 }
 
@@ -145,7 +147,11 @@ enum TailingDisplayProfile: Equatable, Sendable {
         case .zeehoAE4i: return InstrumentFrameSize(width: 2048, height: 968)
         case .zeehoAE5i: return InstrumentFrameSize(width: 1024, height: 600)
         case .zeehoAE4Max25: return InstrumentFrameSize(width: 1024, height: 600)
-        case .zeehoAE8: return InstrumentFrameSize(width: 1280, height: 676)
+        // 1.6.8：AE8 不再写死 1280×676。仪表不回尺寸时按作者验证过的 800×480 起播，
+        // 仪表回了尺寸就以它为准（见 outputSize）。
+        case .zeehoAE8: return InstrumentFrameSize(width: 800, height: 480)
+        // 1.6.8：AE4 Pro 不再借 AE4i 的 2048×968，没尺寸时按 800×480 起播。
+        case .zeehoAE4Pro: return InstrumentFrameSize(width: 800, height: 480)
         }
     }
 
@@ -192,11 +198,13 @@ enum TailingDisplayProfile: Equatable, Sendable {
                   reported.width >= reported.height, reported.width.isMultiple(of: 2),
                   reported.height.isMultiple(of: 2) else { return nil }
             return reported
-        case .zeehoAE8:
-            // AE8 MY25 面板是 1280×675，高度为奇数。CarPlay/H.264 需要偶数，
-            // 编码时补到 676；显示和仪表仍按 675 记录。
-            guard reported.width == 1280, (675...676).contains(reported.height) else { return nil }
-            return InstrumentFrameSize(width: 1280, height: 676)
+        case .zeehoAE8, .zeehoAE4Pro:
+            // 1.6.8：上报即用。仪表说多少就编码多少，只挡明显不合理的值。
+            // 高度是奇数时向上补成偶数（H.264 4:2:0 要求），面板实际高度不变。
+            guard (480...2048).contains(reported.width), (272...1080).contains(reported.height),
+                  reported.width >= reported.height else { return nil }
+            return InstrumentFrameSize(width: reported.width - reported.width % 2,
+                                       height: reported.height + reported.height % 2)
         case .zeehoAE5i:
             // AE5i Pro 原厂可视区可能报 480/488；按 1024×600 满屏编码，避免上下黑边。
             guard (800...2048).contains(reported.width), (480...1080).contains(reported.height),

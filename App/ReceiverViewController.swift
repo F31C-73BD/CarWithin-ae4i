@@ -825,7 +825,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .zeehoSEPlus: return .zeehoSEPlus
             case .zeehoAdaptive: return .zeehoAE4i
             case .zeehoAE5iPro: return .zeehoAE5i
-            case .zeehoAE4Pro: return .zeehoAE4i
+            case .zeehoAE4Pro: return .zeehoAE4Pro
             case .zeehoAE8: return .zeehoAE8
             case .zeehoAE6: return .zeehoAE4i
             default: return nil
@@ -12122,22 +12122,24 @@ extension ReceiverViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: poll)
     }
 
-    /// 1.6.1：诊断第 22 步第三级——把源画布降一档，等投屏真正停稳再重连。
-    /// 成功回调新尺寸；无法降档或重连失败回调 nil。
+    /// 1.6.8：诊断第一帧阶梯的第三级——不再"缩一档"，直接把源画布换成 800×480
+    /// （作者实车验证：AE8 选 5/5.5 寸的 800×480 能正常出画）。等投屏真正停稳再重连。
+    /// 成功回调新尺寸；已经就是 800×480 或重连失败回调 nil。
     func diagnosticDowngradeSource(completion: @escaping (InstrumentFrameSize?) -> Void) {
-        guard let current = zeehoSourcePreset ?? zeehoAdaptiveSourceSize,
-              let next = current.lowered() else {
-            log(CWL("[DOWN] 无法降档：尺寸未知或已到最小"))
+        let target = InstrumentFrameSize(width: 800, height: 480)
+        let current = zeehoSourcePreset ?? zeehoAdaptiveSourceSize
+        if let current, current == target {
+            log(CWL("[DOWN] 当前已是 800×480，无法再换尺寸"))
             completion(nil)
             return
         }
-        diagnosticSourceBeforeDowngrade = current
-        zeehoAdaptiveSourceSize = next
-        zeehoForcedSourceSize = next
+        diagnosticSourceBeforeDowngrade = current ?? target
+        zeehoAdaptiveSourceSize = target
+        zeehoForcedSourceSize = target
         zeehoStartMode = .adaptive
         diagnosticSuppressAutoStart = true
-        log(CWL("[DOWN] 降档 ") + current.description + " → " + next.description + CWL("，等投屏停稳后重连"))
-        StructuredEventLog.shared.record("diag.downgrade", ["from": current.description, "to": next.description])
+        log(CWL("[DOWN] 换尺寸 ") + (current?.description ?? CWL("未知")) + " → " + target.description + CWL("，等投屏停稳后重连"))
+        StructuredEventLog.shared.record("diag.downgrade", ["from": current?.description ?? "unknown", "to": target.description])
         let began = Date()
         diagnosticStopCastingAndWait { [weak self] in
             guard let self else { completion(nil); return }
@@ -12146,11 +12148,11 @@ extension ReceiverViewController {
             let started = self.diagnosticStartCasting(keepPage: true)
             let elapsed = Date().timeIntervalSince(began)
             StructuredEventLog.shared.record("diag.downgrade.restart", [
-                "ok": started, "elapsed": elapsed, "size": next.description
+                "ok": started, "elapsed": elapsed, "size": target.description
             ])
             self.log(CWL("[DOWN] 重连") + (started ? CWL("已发起") : CWL("失败")) +
                      "（" + String(format: "%.1f", elapsed) + CWL(" 秒）"))
-            completion(started ? next : nil)
+            completion(started ? target : nil)
         }
     }
 

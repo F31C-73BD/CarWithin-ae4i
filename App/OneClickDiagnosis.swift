@@ -2152,7 +2152,8 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
             target: owner?.diagnosticTargetText ?? "-",
             steps: steps, outcome: outcome, reason: fullReason,
             startedAt: startedAt ?? Date(), finishedAt: Date(),
-            faultSummary: faultSummaryText())
+            faultSummary: faultSummaryText(),
+            sizeSource: owner?.diagnosticMeterSizeTextNow == nil ? "fallback" : "reported")
         lastReport = report.text()
         // 1.5.79：故障诊断成败都自动上传完整抓包（FD 包），不等用户点按钮。
         if ae8Mode, let lastReport {

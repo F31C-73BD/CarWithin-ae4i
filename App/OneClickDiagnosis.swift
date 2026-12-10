@@ -1685,14 +1685,15 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
         waitFirstFrame(attempt: 1)
     }
 
-    /// 1.6.1：首帧阶梯——20 秒 → 补关键帧 15 秒 → 缩画布重连 20 秒 → 判失败（最多 55 秒）。
+    /// 1.6.9：首帧阶梯压缩成两段——20 秒 → 换 800×480 重连再等 20 秒 → 判失败（最多 40 秒）。
+    /// 原来中间还有一级「补发关键帧再等 15 秒」，实测对黑帧没帮助，删掉。
     private func waitFirstFrame(attempt: Int) {
-        let window: TimeInterval = attempt == 1 ? 20 : (attempt == 2 ? 15 : 20)
+        let window: TimeInterval = 20
         poll(until: Date().addingTimeInterval(window),
              { me in
                  guard me.owner?.diagnosticHasVideo == true else { return false }
-                 // 降档后必须等到「重连之后的新画面」，旧首帧不算成功。
-                 if attempt == 3, let owner = me.owner, let began = owner.diagnosticDowngradeAt {
+                 // 换尺寸重连之后，必须等到「重连之后的新画面」，旧首帧不算成功。
+                 if attempt >= 2, let owner = me.owner, let began = owner.diagnosticDowngradeAt {
                      let streaming = owner.diagnosticStreamingAt ?? .distantPast
                      let firstFrame = owner.diagnosticFirstFrameSentAt ?? .distantPast
                      return max(streaming, firstFrame) >= began
@@ -1703,29 +1704,24 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
                  me.completeStep("22", .ok, detail: me.firstFrameDetail()) { m in m.runRealContent() }
              },
              onTimeout: { me in
-                 switch attempt {
-                 case 1:
-                     me.hintLabel.text = CWL("仍未出画：补发关键帧并重试一次…")
-                     me.owner?.diagnosticRequestKeyframe()
-                     me.waitFirstFrame(attempt: 2)
-                 case 2:
-                     me.hintLabel.text = CWL("仍未出画：缩小画布并重连一次，再等 20 秒…")
+                 if attempt == 1 {
+                     me.hintLabel.text = CWL("仍未出画：换成 800×480 重连一次，再等 20 秒…")
                      guard let owner = me.owner else {
-                         me.failStep("22", CWL("35 秒无画面（无宿主）"),
+                         me.failStep("22", CWL("20 秒无画面（无宿主）"),
                                      reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
                          return
                      }
                      owner.diagnosticDowngradeSource { size in
                          guard let size else {
-                             me.failStep("22", CWL("35 秒无画面（降档重试未成功）"),
+                             me.failStep("22", CWL("20 秒无画面（换尺寸重连未成功）"),
                                          reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
                              return
                          }
                          me.downgradeSize = size.description
-                         me.hintLabel.text = CWL("已缩到 ") + size.description + CWL("，等待出画…")
-                         me.waitFirstFrame(attempt: 3)
+                         me.hintLabel.text = CWL("已换到 ") + size.description + CWL("，等待出画…")
+                         me.waitFirstFrame(attempt: 2)
                      }
-                 default:
+                 } else {
                      me.failStep("22", me.firstFrameFailureDetail(),
                                  reason: CWL("CarPlay 无首帧：重启 CarPlay/手机。"), upload: true)
                  }
@@ -1736,14 +1732,14 @@ final class OneClickDiagnosisViewController: UIViewController, UIScrollViewDeleg
     private func firstFrameDetail() -> String {
         guard let size = downgradeSize else { return CWL("已出画") }
         let extra = owner?.diagnosticDowngradeSummary ?? ""
-        return CWL("已出画（缩小画布到 ") + size + "）" + (extra.isEmpty ? "" : " · " + extra)
+        return CWL("已出画（换到 ") + size + "）" + (extra.isEmpty ? "" : " · " + extra)
     }
 
     /// 第 22 步失败时写进报告的说明。
     private func firstFrameFailureDetail() -> String {
-        guard let size = downgradeSize else { return CWL("三种办法都试过（未降档）") }
+        guard let size = downgradeSize else { return CWL("两次都试过（未换尺寸）") }
         let extra = owner?.diagnosticDowngradeSummary ?? ""
-        return CWL("三种办法都试过（最后一次缩到 ") + size + "）" + (extra.isEmpty ? "" : " · " + extra)
+        return CWL("两次都试过（最后一次换到 ") + size + "）" + (extra.isEmpty ? "" : " · " + extra)
     }
 
     private func runSelfTest() {

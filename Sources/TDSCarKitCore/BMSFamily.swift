@@ -2,7 +2,7 @@ import Foundation
 
 /// Selected support levels follow maibms 6bbb5d6 (2026-11-20); identification is not protocol validation.
 public enum BMSFamily: String, CaseIterable, Codable {
-    case ant, yanyang, jikong, lanbao, jbd, luxing
+    case ant, yanyang, jikong, lanbao, jbd, luxing, daly, tianpower
     public var title: String {
         switch self {
         case .ant: return CWL("蚂蚁保护板")
@@ -11,6 +11,8 @@ public enum BMSFamily: String, CaseIterable, Codable {
         case .lanbao: return CWL("蓝宝电量计")
         case .luxing: return CWL("陆行电量计")
         case .jbd: return CWL("嘉佰达保护板")
+        case .daly: return CWL("达锂 / 百衡保护板（实验）")
+        case .tianpower: return CWL("天邦达保护板（实验）")
         }
     }
     public var shortName: String {
@@ -21,6 +23,8 @@ public enum BMSFamily: String, CaseIterable, Codable {
         case .lanbao: CWL("蓝宝")
         case .luxing: CWL("陆行")
         case .jbd: CWL("嘉佰达")
+        case .daly: CWL("达锂")
+        case .tianpower: CWL("天邦达")
         }
     }
     public var protocolDescription: String {
@@ -31,6 +35,8 @@ public enum BMSFamily: String, CaseIterable, Codable {
         case .lanbao: "FA50 双表"
         case .luxing: "EM2APP / EM02 · FC03"
         case .jbd: "JBD 经典 BLE / DD"
+        case .daly: "Daly / 100Balance · D2 / 81 / A5"
+        case .tianpower: "TianPower · FF00 / 83 / 84"
         }
     }
     public var supportsGATT: Bool { true }
@@ -42,6 +48,8 @@ public enum BMSFamily: String, CaseIterable, Codable {
         case .lanbao: return CWL("FA50 双表及中继信息；没有逐串网格、MOS 或 SOH。匹配码可在本机配置。")
         case .luxing: return CWL("EM2APP / EM02 只读：自测总压、电流、功率、SOC、最多 30 串、有效温度和中继信息。剩余容量按 SOC × 额定容量计算；不提供保护控制或 SOH。待真机验证。")
         case .jbd: return CWL("经典 DD 只读；需要登录的模块可填写自己的密码与真实 MAC，不修改设备密码。")
+        case .daly: return CWL("只读实验档。依次尝试达锂 D2、81 和经典 A5，读取总压、电流和电量。单体与温度依协议提供。请与原厂 App 核对后再保存。")
+        case .tianpower: return CWL("只读实验档。读取天邦达电量、电压、电流、温度和容量。与嘉佰达共用蓝牙服务，请按实际板型选择并核对读数。")
         }
     }
     public struct Channel: Equatable {
@@ -67,6 +75,8 @@ public enum BMSFamily: String, CaseIterable, Codable {
             .init("FEE9", "8EC90001-F315-4F60-9FB8-838830DAEA50", "8EC90002-F315-4F60-9FB8-838830DAEA50")]
         case .lanbao, .luxing: return [.init("FFE0", "FFE2", "FFE1")]
         case .jbd: return [.init("FF00", "FF02", "FF01"), .init("FFE0", "FFE1", "FFE1")]
+        case .daly: return [.init("FFF0", "FFF2", "FFF1"), .init("FFE0", "FFE1", "FFE1")]
+        case .tianpower: return [.init("FF00", "FF02", "FF01")]
         }
     }
     public static func identify(name: String, services: [String] = [], manufacturerID: UInt16? = nil) -> Self? {
@@ -80,6 +90,8 @@ public enum BMSFamily: String, CaseIterable, Codable {
         if n.range(of: "^AP2[0-9]S", options: .regularExpression) != nil { return .jbd }
         let services = services.map { $0.uppercased().replacingOccurrences(of: "0000-1000-8000-00805F9B34FB", with: "") }
         func has(_ s: String) -> Bool { services.contains { $0 == s || $0 == "0000" + s + "-" } }
+        if n.hasPrefix("TP_") || n.hasPrefix("TIANPWR") || n.hasPrefix("TIANPOWER") { return .tianpower }
+        if n.hasPrefix("DALY") || n.hasPrefix("100BALANCE") || (has("FFF0") && n.hasPrefix("DL-") && !n.hasPrefix("DL-BMS")) { return .daly }
         if has("FF00") { return .jbd }
         if has("FEE9") { return .yanyang }
         if has("FFE0"), (manufacturerID == 0x0b65 || manufacturerID == 0x4b4a) { return .jikong }

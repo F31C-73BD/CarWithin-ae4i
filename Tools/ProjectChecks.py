@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.13" and str(build) == "208",
-      f"本次版本应为 1.6.13（208），实际 {version}（{build}）")
+check(version == "1.6.14" and str(build) == "209",
+      f"本次版本应为 1.6.14（209），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -100,6 +100,32 @@ check("override func didReceiveMemoryWarning()" in receiver
 check("试清理一次画面缓存（测试）" in receiver, "手动测试清理入口缺失")
 check("ae6MemoryTimer" not in receiver and "AE6CachePressure" not in receiver,
       "本批不应加入 AE6 定时内存监控")
+
+# 1.6.14：只读电池轻量包，只新增达锂/百衡和天邦达，沿用现有页面。
+bms_family = (root / "Sources/TDSCarKitCore/BMSFamily.swift").read_text(encoding="utf-8")
+bms_protocol = (root / "Sources/TDSCarKitCore/BMSReadOnlyProtocol.swift").read_text(encoding="utf-8")
+bms_fields = (root / "Sources/TDSCarKitCore/BMSFieldCapabilities.swift").read_text(encoding="utf-8")
+check("case ant, yanyang, jikong, lanbao, jbd, luxing, daly, tianpower" in bms_family,
+      "达锂/天邦达板型未加入现有板型表")
+check("达锂 / 百衡保护板（实验）" in bms_family and "天邦达保护板（实验）" in bms_family,
+      "达锂/天邦达入口名称缺失")
+check('n.hasPrefix("DALY")' in bms_family and 'n.hasPrefix("TP_")' in bms_family,
+      "达锂/天邦达名称识别缺失")
+check("static let dalyQueries" in bms_protocol and "func drainTrialBoard" in bms_protocol,
+      "达锂/天邦达只读解码缺失")
+check("case .daly: return Self.dalyQueries.contains(b)" in bms_protocol
+      and "case .tianpower: return b == [0x55,4,0x83,0xaa]" in bms_protocol,
+      "达锂/天邦达只读命令白名单缺失")
+check("case .daly, .tianpower: return drainTrialBoard(now)" in bms_protocol,
+      "达锂/天邦达未接到现有只读会话")
+check("case .daly: nextVariant" in bms_fields and "case .tianpower: return [.cellDelta]" in bms_fields,
+      "达锂/天邦达字段可用性未接入")
+check("func feed(" in bms_protocol or "func append(" in bms_protocol,
+      "现有只读会话丢失")
+check((root / "Tests/TDSCarKitCoreTests/BMSTrialBoardsTests.swift").exists(),
+      "达锂/天邦达解码测试缺失")
+check("BMSLuXing" not in bms_protocol and "BMSDLSession" not in bms_protocol,
+      "本批不应并入陆行重连或电岭加密协议")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

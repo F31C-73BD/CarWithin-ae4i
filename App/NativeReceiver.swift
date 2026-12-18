@@ -102,6 +102,8 @@ final class NativeReceiver {
     var onVideoOutputState: ((String) -> Void)?
     /// 201：诊断断点——这次会话走到哪一步（1 控制连接 / 2 配对通过 / 3 开始播放），只记录不改流程。
     var onCarPlayStage: ((Int) -> Void)?
+    /// 1.6.11：只读诊断标记——手机是否真的发来了视频画面请求（类型 110），不改任何发送或等待动作。
+    var onCarPlayVideoStreamRequested: (() -> Void)?
     var onFailure: (() -> Void)?
 
     /// BMS updates are serialized with output startup; CoreGraphics images are
@@ -594,8 +596,12 @@ final class NativeReceiver {
             }
             if state.media == nil {
                 let media = CarPlayMediaSession(queue: queue, secret: secret, peerAddress: state.peerAddress,
-                                                audioEnabled: configuration.audioEnabled, hevc: configuration.videoCodec == .h265)
+                                                audioEnabled: configuration.audioEnabled, hevc: configuration.videoCodec == .h265,
+                                                useUptimeClock: configuration.usesLocalIOS16UptimeClock)
                 media.onLog = { [weak self] in self?.log($0) }
+                media.onVideoStreamRequested = { [weak self] in
+                    DispatchQueue.main.async { self?.onCarPlayVideoStreamRequested?() }
+                }
                 if configuration.browserAudio {
                     media.onBrowserAudio = { [weak self] stream, buffer, stamp in
                         self?.videoOutput.appendAudio(buffer, stream: stream, stamp: stamp)

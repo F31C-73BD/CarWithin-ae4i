@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.10" and str(build) == "205",
-      f"本次版本应为 1.6.10（205），实际 {version}（{build}）")
+check(version == "1.6.11" and str(build) == "206",
+      f"本次版本应为 1.6.11（206），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -36,6 +36,34 @@ check("0x1107" in controls and ".siri" in controls, "长按确认 → Siri 映�
 connection = (root / "App/TailingConnection.swift").read_text(encoding="utf-8")
 check("StructuredEventLog.shared.record(\"pxc.rx\"" in connection,
       "控制通道 pxc.rx 记录缺失")
+
+# 1.6.11：iOS 16 对时实验必须默认关闭、只改 MediaTiming；视频请求标记必须只读。
+media = (root / "App/MediaSockets.swift").read_text(encoding="utf-8")
+media_session = (root / "App/CarPlayMediaSession.swift").read_text(encoding="utf-8")
+configuration = (root / "App/ReceiverConfiguration.swift").read_text(encoding="utf-8")
+native = (root / "App/NativeReceiver.swift").read_text(encoding="utf-8")
+diagnosis = (root / "App/DiagnosisRun.swift").read_text(encoding="utf-8")
+oneclick = (root / "App/OneClickDiagnosis.swift").read_text(encoding="utf-8")
+check("useUptimeClock: Bool = false" in media, "MediaTiming 默认仍须使用系统时间")
+check("onClockMapped" in media, "开机计时首次对时标记缺失")
+check("!useUptimeClock || !self.mapped || abs(delta) <= 5" in media,
+      "开机计时对时缺少偏差限制")
+check("var usesLocalIOS16UptimeClock = false" in configuration,
+      "iOS 16 对时实验开关必须默认关闭")
+check("useUptimeClock: configuration.usesLocalIOS16UptimeClock" in native,
+      "NativeReceiver 未传递 iOS 16 对时开关")
+check('let localCarPlayIOS16UptimeKey = "localCarPlayIOS16UptimeClock"' in receiver,
+      "iOS 16 对时实验设置键缺失")
+check("operatingSystemVersion.majorVersion == 16" in receiver,
+      "对时实验必须限定 iOS 16")
+check("receiver.onCarPlayVideoStreamRequested" in receiver,
+      "未接入视频请求只读回调")
+check("var onCarPlayVideoStreamRequested" in native,
+      "NativeReceiver 缺少视频请求只读回调")
+check("本机 CarPlay 已收到视频画面请求" in media_session,
+      "视频请求只读记录缺失")
+check("videoRequested=" in diagnosis and "carPlayVideoRequested" in oneclick,
+      "诊断报告未记录是否收到视频请求")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

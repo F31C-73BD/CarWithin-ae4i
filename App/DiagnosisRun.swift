@@ -273,6 +273,8 @@ struct DiagnosisReport {
     var faultSummary: String? = nil
     /// 1.6.8：本次画面尺寸是仪表报的(reported)、按车型表推的(table)，还是保底 800×480(fallback)。
     var sizeSource: String? = nil
+    /// 1.6.11：手机是否真的发起了视频画面请求；只记录，不参与结论判定。
+    var carPlayVideoRequested: Bool? = nil
 
     func text() -> String {
         var lines: [String] = []
@@ -288,6 +290,9 @@ struct DiagnosisReport {
             lines.append("sizeSource=\(sizeSource)")
         }
         lines.append("target=\(target)")
+        if let carPlayVideoRequested {
+            lines.append("videoRequested=\(carPlayVideoRequested ? "是" : "否")")
+        }
         lines.append("startedAt=\(ISO8601DateFormatter().string(from: startedAt))")
         lines.append("finishedAt=\(ISO8601DateFormatter().string(from: finishedAt))")
         lines.append("duration=\(String(format: "%.1f", finishedAt.timeIntervalSince(startedAt)))s")

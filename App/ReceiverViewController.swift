@@ -330,6 +330,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var diagnosticLastUploadAt: Date?
     /// 201：诊断断点——这次 CarPlay 走到哪一步（0 没连上 / 1 控制连接 / 2 配对通过 / 3 开始播放）。
     private var diagnosticCarPlayStageValue = 0
+    /// 1.6.11：诊断只读标记——本次 CarPlay 是否真的收到了视频画面请求（类型 110）。
+    private var diagnosticCarPlayVideoRequestedValue = false
     /// 测试投屏 / 全系自适应要尝试的组合数（3 组：新协议 H.264、新协议 JPEG、旧协议 H.264）。
     static var zeehoComboCount: Int { ZeehoAdaptiveCombo.allCases.count }
     /// 本次会话是否已经因为“分辨率不匹配”自动换过车型（只换一次，避免来回跳）。
@@ -521,6 +523,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoExpNoExSwitch = UISwitch()
     private let followReportedSizeSwitch = UISwitch()
     private let zeehoAE5iCompactSwitch = UISwitch()
+    private let localCarPlayIOS16UptimeSwitch = UISwitch()
     private var pendingAutoStartReason: String?
     private var performingAutoStart = false
     private var autoWakeStartPending = false
@@ -712,6 +715,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private static let zeehoAE5iCompactSourceKey = "zeehoAE5iCompactSource"
+    private static let localCarPlayIOS16UptimeKey = "localCarPlayIOS16UptimeClock"
     private var zeehoAE5iCompactSourceEnabled: Bool {
         UserDefaults.standard.bool(forKey: Self.zeehoAE5iCompactSourceKey)
     }
@@ -1400,6 +1404,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onCarPlayStage = { [weak self] stage in
             guard let self else { return }
             self.diagnosticCarPlayStageValue = max(self.diagnosticCarPlayStageValue, stage)
+        }
+        receiver.onCarPlayVideoStreamRequested = { [weak self] in
+            self?.diagnosticCarPlayVideoRequestedValue = true
         }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
@@ -3798,6 +3805,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func configureDisplay(_ config: inout ReceiverConfiguration) {
         let screen = targetScreen
         let plan = planDisplay(for: screen)
+        // 1.6.11 实验（默认关）：只影响 iOS 16 的本机 CarPlay，并且只改对时基准。
+        config.usesLocalIOS16UptimeClock = modeControl.selectedSegmentIndex == 1
+            && ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 16
+            && UserDefaults.standard.bool(forKey: Self.localCarPlayIOS16UptimeKey)
         config.rightHandDrive = driveControl.selectedSegmentIndex == 1
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
@@ -5386,6 +5397,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    /// 1.6.11 实验（默认关）：仅 iOS 16 的本机 CarPlay 可用开机计时对时。
+    @objc private func localCarPlayIOS16UptimeChanged() {
+        let enabled = localCarPlayIOS16UptimeSwitch.isOn
+        UserDefaults.standard.set(enabled, forKey: Self.localCarPlayIOS16UptimeKey)
+        log(CWL("[EXP] 本机 CarPlay 对时改用开机计时（仅 iOS 16）：{1}", [onOffText(enabled)]))
+    }
+
     /// 1.6.7 实验：诊断重连换车辆身份（默认关，只影响诊断）。
     @objc private func diagnosticFreshIdentityChanged() {
         UserDefaults.standard.set(diagnosticFreshIdentitySwitch.isOn, forKey: "diagnosticFreshIdentity")
@@ -5862,6 +5880,8 @@ extension ReceiverViewController {
         followReportedSizeSwitch.addTarget(self, action: #selector(followReportedSizeChanged), for: .valueChanged)
         zeehoAE5iCompactSwitch.isOn = UserDefaults.standard.bool(forKey: Self.zeehoAE5iCompactSourceKey)
         zeehoAE5iCompactSwitch.addTarget(self, action: #selector(zeehoAE5iCompactSourceChanged), for: .valueChanged)
+        localCarPlayIOS16UptimeSwitch.isOn = UserDefaults.standard.bool(forKey: Self.localCarPlayIOS16UptimeKey)
+        localCarPlayIOS16UptimeSwitch.addTarget(self, action: #selector(localCarPlayIOS16UptimeChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "didApplyDefaultBaselineProfile") {
             // 统一默认编码档位为 Baseline：删掉旧选择，让默认值生效（仍可手动改成 Main）。
@@ -8851,7 +8871,7 @@ extension ReceiverViewController {
     }
 
     private func experimentSections() -> [SettingsSection] {
-        let zeehoLabs = SettingsSection(CWL("极核实验"), footer: CWL("默认全部关闭；每次只开一个，测完上传日志，没改善就关掉。只影响极核投屏，不改其他车型。"), [
+        var zeehoRows: [SettingsRow] = [
             .control(CWL("显式 ACK 媒体通知"), icon: ("checkmark.bubble.fill", .systemTeal), zeehoExpAckMediaSwitch),
             .control(CWL("开始投屏只发一次"), icon: ("arrow.up.circle.fill", .systemBlue), zeehoExpSingleStartSwitch),
             .control(CWL("AE8 用 1280×720"), icon: ("rectangle.on.rectangle", .systemIndigo), zeehoExpAE8CanvasSwitch),
@@ -8859,7 +8879,13 @@ extension ReceiverViewController {
             .control(CWL("AE5i 避开上下系统栏（实验）"), icon: ("rectangle.inset.filled", .systemIndigo), zeehoAE5iCompactSwitch),
             .control(CWL("显示尺寸用手机屏（实验）"), icon: ("iphone", .systemTeal), zeehoExpPhoneScreenSwitch),
             .control(CWL("身份不带能力扩展（实验）"), icon: ("person.badge.key", .systemPurple), zeehoExpNoExSwitch)
-        ])
+        ]
+        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 16 {
+            zeehoRows.insert(.control(CWL("本机对时改用开机计时（iOS 16 实验）"),
+                                      icon: ("clock.arrow.circlepath", .systemBlue),
+                                      localCarPlayIOS16UptimeSwitch), at: 4)
+        }
+        let zeehoLabs = SettingsSection(CWL("极核实验"), footer: CWL("默认全部关闭；每次只开一个，测完上传日志，没改善就关掉。只影响极核投屏，不改其他车型。"), zeehoRows)
         return [zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。「诊断重连换车辆身份」只影响诊断：每次重连换一个车辆身份，验证 iPhone 是不是按旧身份缓存了 CarPlay 会话；默认关。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
@@ -11941,6 +11967,8 @@ extension ReceiverViewController {
     var diagnosticMeterSizeTextNow: String? { meterSizeText }
     /// 201：这次 CarPlay 走到哪一步（0 没连上 / 1 控制连接 / 2 配对通过 / 3 开始播放）。
     var diagnosticCarPlayStage: Int { diagnosticCarPlayStageValue }
+    /// 1.6.11：这次 CarPlay 是否真的收到了视频画面请求（与“开始播放”分开记录）。
+    var diagnosticCarPlayVideoRequested: Bool { diagnosticCarPlayVideoRequestedValue }
     var diagnosticUsesAutomaticAddress: Bool { usesAutomaticZeehoAddress }
     var diagnosticTargetText: String {
         usesAutomaticZeehoAddress ? "" : (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -12065,6 +12093,7 @@ extension ReceiverViewController {
         diagnosticCarPlayFirstAt = nil
         // 201：每次重新请求 CarPlay 都从零开始记断点。
         diagnosticCarPlayStageValue = 0
+        diagnosticCarPlayVideoRequestedValue = false
         diagnosticStreamingAt = nil
         diagnosticBlackFrames = 0
         diagnosticFirstFrameSentAt = nil

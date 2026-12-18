@@ -8,6 +8,7 @@ final class CarPlayMediaSession {
     private let queue: DispatchQueue
     private let secret: SymmetricKey
     private let peerAddress: String
+    private let useUptimeClock: Bool
     private var eventListener: MediaTCPListener?
     private var videoListener: MediaTCPListener?
     private var event: MediaTCPConnection?
@@ -22,12 +23,17 @@ final class CarPlayMediaSession {
     private var cseq = 0
     private var videoPackets = 0
     private var videoBytes = 0
+    private var videoStreamRequestNotified = false
     var onLog: ((String) -> Void)?
     var onBrowserAudio: ((Int, AVAudioPCMBuffer, UInt64) -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
-    init(queue: DispatchQueue, secret: SymmetricKey, peerAddress: String, audioEnabled: Bool, hevc: Bool) {
+    /// 1.6.11：只读诊断标记，收到手机真正的视频画面请求时通知一次。
+    var onVideoStreamRequested: (() -> Void)?
+    init(queue: DispatchQueue, secret: SymmetricKey, peerAddress: String, audioEnabled: Bool, hevc: Bool,
+         useUptimeClock: Bool = false) {
         self.queue = queue; self.secret = secret; self.peerAddress = peerAddress
         self.audioEnabled = audioEnabled; self.hevc = hevc
+        self.useUptimeClock = useUptimeClock
     }
     func setup(_ data: Data) throws -> Data {
         guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
@@ -66,6 +72,11 @@ final class CarPlayMediaSession {
                 guard type.intValue == 110, let connectionID = stream["streamConnectionID"] as? NSNumber else {
                     throw ProtocolError.malformed(CWL("不支持的媒体流类型 {1}", [String(describing: type)]))
                 }
+                if !videoStreamRequestNotified {
+                    videoStreamRequestNotified = true
+                    onLog?(CWL("本机 CarPlay 已收到视频画面请求（类型 110）"))
+                    onVideoStreamRequested?()
+                }
                 guard eventListener != nil else { throw ProtocolError.malformed(CWL("初始 SETUP 前请求了屏幕流")) }
                 video?.stop(); video = nil; videoListener?.stop()
                 screen = ScreenStream(secret: secret, connectionID: connectionID.uint64Value)
@@ -103,7 +114,14 @@ final class CarPlayMediaSession {
             guard eventListener == nil else { throw ProtocolError.malformed(CWL("重复的初始 SETUP")) }
             let timingPort = (values["timingPort"] as? NSNumber)?.intValue ?? 0
             guard (0...65535).contains(timingPort) else { throw ProtocolError.malformed(CWL("时钟同步端口")) }
-            timing = try MediaTiming(queue: queue, peerAddress: peerAddress, peerPort: UInt16(timingPort))
+            timing = try MediaTiming(queue: queue, peerAddress: peerAddress, peerPort: UInt16(timingPort),
+                                     useUptimeClock: useUptimeClock)
+            onLog?(useUptimeClock ? CWL("本机对时方式：开机计时（iOS 16 实验）") : CWL("本机对时方式：系统时间"))
+            if useUptimeClock {
+                timing?.onClockMapped = { [weak self] in
+                    self?.onLog?(CWL("本机 iOS 16 已完成首次对时（开机计时）"))
+                }
+            }
             let listener = try MediaTCPListener(queue: queue, peerAddress: peerAddress); eventListener = listener
             listener.onConnection = { [weak self] connection in self?.acceptEvent(connection) }
             if let proposed = values["features"] as? [String] {

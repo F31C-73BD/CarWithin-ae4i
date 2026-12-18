@@ -78,7 +78,10 @@ final class MediaTiming {
     private var timer: DispatchSourceTimer?
     private var pending: Data?
     private var offset: Double = 0
-    private let origin = Date().timeIntervalSince1970 + 2_208_988_800
+    private let origin: Double
+    private var mapped = false
+    /// 1.6.11 实验：只在明确开启时记录首次对时，供 iOS 16 对照排查。
+    var onClockMapped: (() -> Void)?
     private let monotonic = ProcessInfo.processInfo.systemUptime
     private func now() -> Double { origin + ProcessInfo.processInfo.systemUptime - monotonic + offset }
     func timestamp() -> UInt64 { Self.encode(now()).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) } }
@@ -91,7 +94,9 @@ final class MediaTiming {
         let value = bytes.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
         return Double(value >> 32) + Double(value & 0xffffffff) / 4_294_967_296
     }
-    init(queue: DispatchQueue, peerAddress: String, peerPort: UInt16) throws {
+    init(queue: DispatchQueue, peerAddress: String, peerPort: UInt16, useUptimeClock: Bool = false) throws {
+        // 默认保持原逻辑；只有 iOS 16 的显式实验开关才改用开机计时。
+        origin = 2_208_988_800 + (useUptimeClock ? monotonic : Date().timeIntervalSince1970)
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         var remote = sockaddr_in(); remote.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); remote.sin_family = sa_family_t(AF_INET); remote.sin_port = peerPort.bigEndian
@@ -121,8 +126,15 @@ final class MediaTiming {
             } else if bytes[1] == 211, let pending = self.pending, message.subdata(in: 8..<16) == pending {
                 let t1 = Self.decode(pending), t2 = Self.decode(message.subdata(in: 16..<24)), t3 = Self.decode(message.suffix(8)), t4 = self.now()
                 let rtt = (t4 - t1) - (t3 - t2)
-                if rtt >= 0, rtt < 1 { self.offset += ((t2 - t1) + (t3 - t4)) / 2 }
                 self.pending = nil
+                guard rtt >= 0, rtt < 1 else { return }
+                let delta = ((t2 - t1) + (t3 - t4)) / 2
+                guard !useUptimeClock || !self.mapped || abs(delta) <= 5 else { return }
+                self.offset += delta
+                if !self.mapped {
+                    self.mapped = true
+                    self.onClockMapped?()
+                }
             }
         }
         source.setCancelHandler { close(fd) }; source.resume()

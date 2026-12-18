@@ -1642,6 +1642,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         networkStartupTask?.cancel()
     }
 
+    /// 1.6.13：只清极核当前输出可重建的画面缓存；其他输出和空闲状态完全不碰。
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        guard running, outputMode.zeehoProfile != nil else { return }
+        let footprint = ProjectionMemory.footprintMiB().map(String.init) ?? "-"
+        log(CWL("系统内存提醒：清理极核画面缓存 · 程序物理内存 {1} MB", [footprint]))
+        receiver.discardZeehoRenderCaches()
+    }
+
     /// Presets are listed on their own settings page; refresh it if it is open.
     private func refreshWiFiPresetMenu() { reloadVisibleSettings() }
     private func applyWiFiPreset(_ preset: WiFiPreset) {
@@ -8892,6 +8901,13 @@ extension ReceiverViewController {
             zeehoRows.insert(.control(CWL("本机对时改用开机计时（iOS 16 实验）"),
                                       icon: ("clock.arrow.circlepath", .systemBlue),
                                       localCarPlayIOS16UptimeSwitch), at: 4)
+        }
+        if running, outputMode.zeehoProfile != nil {
+            zeehoRows.append(.action(CWL("试清理一次画面缓存（测试）"), icon: ("trash", .systemRed)) { [unowned self] in
+                self.log(CWL("手动测试：清理极核画面缓存 · 程序物理内存 {1} MB",
+                             [ProjectionMemory.footprintMiB().map(String.init) ?? "-"]))
+                self.receiver.discardZeehoRenderCaches()
+            })
         }
         let zeehoLabs = SettingsSection(CWL("极核实验"), footer: CWL("默认全部关闭；每次只开一个，测完上传日志，没改善就关掉。只影响极核投屏，不改其他车型。"), zeehoRows)
         return [zeehoLabs, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。「诊断重连换车辆身份」只影响诊断：每次重连换一个车辆身份，验证 iPhone 是不是按旧身份缓存了 CarPlay 会话；默认关。"), [

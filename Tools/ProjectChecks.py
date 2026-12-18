@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.12" and str(build) == "207",
-      f"本次版本应为 1.6.12（207），实际 {version}（{build}）")
+check(version == "1.6.13" and str(build) == "208",
+      f"本次版本应为 1.6.13（208），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -80,6 +80,26 @@ check("toggle.setOn(false" in receiver, "选中扫描结果后未关闭自动查
 check("enum ZeehoCapabilities" in tail and "supportFunction" in tail,
       "极核仪表支持功能记录缺失")
 check("log(CWL(\"极核仪表支持功能" in tail, "写入极核支持功能日志缺失")
+
+# 1.6.13：只清可重建画面缓存；系统内存提醒与手动测试共用极核输出入口，不加定时器。
+canvas = (root / "App/InstrumentVideoCanvas.swift").read_text(encoding="utf-8")
+zeeho_out = (root / "App/ZeehoOutput.swift").read_text(encoding="utf-8")
+check("enum ProjectionMemory" in canvas and "TASK_VM_INFO" in canvas,
+      "进程物理内存采样缺失")
+check("func discardRenderCaches()" in canvas and "pools.removeAll()" in canvas,
+      "画面底板可重建缓存清理缺失")
+check("compositor?.clearCaches()" in canvas and "cachedJPEG = nil" in canvas,
+      "合成器或静态图缓存清理缺失")
+check("func discardRenderCaches()" in zeeho_out and "self.session === current" in zeeho_out,
+      "极核输出未按当前会话安全清理缓存")
+check("func discardZeehoRenderCaches()" in native and "zeeho.discardRenderCaches()" in native,
+      "接收器未转发极核画面缓存清理")
+check("override func didReceiveMemoryWarning()" in receiver
+      and "receiver.discardZeehoRenderCaches()" in receiver,
+      "系统内存提醒未接入极核缓存清理")
+check("试清理一次画面缓存（测试）" in receiver, "手动测试清理入口缺失")
+check("ae6MemoryTimer" not in receiver and "AE6CachePressure" not in receiver,
+      "本批不应加入 AE6 定时内存监控")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

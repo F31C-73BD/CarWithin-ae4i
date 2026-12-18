@@ -412,6 +412,11 @@ final class NativeReceiver {
     func probeZeehoControl() {
         zeeho.probeControlCommands()
     }
+
+    /// 1.6.13：只清理当前极核输出里可重建的画面缓存。
+    func discardZeehoRenderCaches() {
+        zeeho.discardRenderCaches()
+    }
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint]) {

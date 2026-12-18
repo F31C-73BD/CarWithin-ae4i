@@ -17,6 +17,15 @@ final class ZeehoOutput {
         queue.async { current?.setBMSOverlay(image, configuration: configuration) }
     }
 
+    /// 1.6.13：只清当前极核输出会话的可重建画面缓存；不清连接、编码器或当前一帧。
+    func discardRenderCaches() {
+        guard let current = session else { return }
+        queue.async { [weak self, weak current] in
+            guard let self, self.session === current else { return }
+            current.discardRenderCaches()
+        }
+    }
+
     /// 黑屏检测：CarPlay 源画面连续全黑时回调一次（主线程由接收端处理）。
     var onBlackFrames: (() -> Void)?
     /// 诊断页状态变化：true=车机正在显示诊断页，false=已切回 CarPlay 画面。
@@ -250,6 +259,14 @@ final class ZeehoOutput {
                 onLog(CWL("BMS 电池卡片已启用，本次极核输出自动改用兼容转码"))
                 requestKeyframe()
             }
+        }
+
+        /// 输出队列：清掉画面底板里可重新生成的缓冲池和静态图缓存，并记录前后物理内存。
+        func discardRenderCaches() {
+            let before = ProjectionMemory.footprintMiB().map(String.init) ?? "-"
+            canvas.discardRenderCaches()
+            let after = ProjectionMemory.footprintMiB().map(String.init) ?? "-"
+            onLog(CWL("极核画面缓存已清理 · 程序物理内存 {1} → {2} MB", [before, after]))
         }
 
         /// 输出队列：切换诊断页帧源（传 nil 恢复 CarPlay）。进入/退出后下一帧强制关键帧。

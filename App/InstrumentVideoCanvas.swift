@@ -1,19 +1,51 @@
 import CoreImage
 import CoreText
 import CoreVideo
+import Darwin
 import Foundation
 import ImageIO
 import UIKit
+
+/// 1.6.13：与系统内存压力口径一致的进程物理内存采样；失败时不报数。
+enum ProjectionMemory {
+    static func footprintMiB() -> Int? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return Int(info.phys_footprint / 1_048_576)
+    }
+}
 
 /// Shared canvas for Ninebot JPEG and Ninebot/ZEEHO H.264 outputs. Used only on the output queue.
 final class InstrumentVideoCanvas {
     private var bmsOverlay: CIImage?
     private var bmsConfiguration = ANTBMSCardConfiguration()
-    private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+    private var compositor: CIContext?
     /// 上游 1.0.8：缓存颜色空间，避免每帧创建。
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
     private var cachedJPEG: Data?
     private var cachedBounds: CGRect?
+
+    /// 1.6.13：只清可重建缓存；保留电池卡片、当前帧和画面布局。
+    func discardRenderCaches() {
+        cachedJPEG = nil
+        cachedBounds = nil
+        pools.removeAll()
+        compositor?.clearCaches()
+        compositor = nil
+    }
+
+    private func ensureCompositor() -> CIContext {
+        if let compositor { return compositor }
+        let created = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+        compositor = created
+        return created
+    }
 
     func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
         bmsOverlay = image.map { CIImage(cgImage: $0) }
@@ -24,7 +56,7 @@ final class InstrumentVideoCanvas {
     func jpeg(_ image: CVPixelBuffer, in bounds: CGRect, refresh: Bool) -> Data? {
         autoreleasepool { () -> Data? in
             if refresh || cachedJPEG == nil || cachedBounds != bounds {
-                cachedJPEG = compositor.jpegRepresentation(of: fittedCanvas(image, in: bounds),
+                cachedJPEG = ensureCompositor().jpegRepresentation(of: fittedCanvas(image, in: bounds),
                     colorSpace: colorSpace,
                     options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.8])
                 cachedBounds = bounds
@@ -74,7 +106,7 @@ final class InstrumentVideoCanvas {
         guard let buffer else { throw CanvasError.allocation(kCVReturnError) }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         autoreleasepool {
-            compositor.render(fittedCanvas(image, in: bounds), to: buffer, bounds: bounds, colorSpace: colorSpace)
+            ensureCompositor().render(fittedCanvas(image, in: bounds), to: buffer, bounds: bounds, colorSpace: colorSpace)
         }
         return buffer
     }

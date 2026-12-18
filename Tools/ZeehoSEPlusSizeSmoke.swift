@@ -3,7 +3,7 @@ import Foundation
 @main
 struct ZeehoSEPlusSizeSmoke {
     static func main() {
-        precondition(ZeehoFrameRate.allCases.map(\.rawValue) == [25, 30, 45, 50, 60])
+        precondition(ZeehoFrameRate.allCases.map(\.rawValue) == [25, 30, 40, 45, 50, 60])
         precondition(ZeehoFrameRate.fps25.sourceFPS == 30 && ZeehoFrameRate.fps25.bitrate == 2_500_000)
         precondition(ZeehoFrameRate.fps30.sourceFPS == 30 && ZeehoFrameRate.fps30.bitrate == 3_000_000)
         precondition(ZeehoFrameRate.fps60.sourceFPS == 60 && ZeehoFrameRate.fps60.bitrate == 6_000_000)
@@ -81,6 +81,18 @@ struct ZeehoSEPlusSizeSmoke {
         for (w, h) in [(2047, 968), (2048, 969), (2048, 481), (0, 968), (2560, 968), (2048, 1081), (65535, 65535)] {
             precondition(ae4i.outputSize(for: InstrumentFrameSize(width: w, height: h)) == nil)
         }
+        let ae5i = TailingDisplayProfile.zeehoAE5i
+        precondition(ae5i.preferredSize == InstrumentFrameSize(width: 1024, height: 484))
+        precondition(ae5i.panelSize == InstrumentFrameSize(width: 1024, height: 600))
+        precondition(ae5i.outputSize(for: ae5i.preferredSize) == ae5i.panelSize)
+        precondition(ae5i.outputSize(for: ae5i.panelSize) == ae5i.panelSize)
+        precondition(ae5i.bitrateScale == 1.5 && !ae5i.prioritizesEncodingQuality)
+        let ae3 = TailingDisplayProfile.zeehoAE3
+        let ae3Size = InstrumentFrameSize(width: 1600, height: 770)
+        precondition(ae3.preferredSize == ae3Size)
+        precondition(ae3.panelSize == ae3Size)
+        precondition(ae3.outputSize(for: ae3Size) == ae3Size)
+        precondition(ae3.bitrateScale == 2.5 && ae3.prioritizesEncodingQuality)
         let doubledReply = TailingProtocol.mediaConfiguration(size: ae4i.preferredSize, h264: ae4i.isZeeho)
         precondition(Array(doubledReply) == [2, 0, 0, 0, 0x00, 0x08, 0xc8, 0x03])
         let nonDefault = InstrumentFrameSize(width: 854, height: 480)
@@ -102,6 +114,6 @@ struct ZeehoSEPlusSizeSmoke {
         precondition(taller.fittedRect(for: source) == CGRect(x: 0, y: 4, width: 800, height: 480))
         let smaller = InstrumentFrameSize(width: 640, height: 384)
         precondition(smaller.fittedRect(for: source) == CGRect(x: 0, y: 0, width: 640, height: 384))
-        print("PASS: 25/30/60 FPS settings, wide canvas, 25 FPS transcode fallback, relay ordering/overflow/IDR recovery/byte bounds/1000 frames, 8 SE+ sizes, invalid sizes, media replies and aspect-fit")
+        print("PASS: 25/30/40/45/50/60 FPS settings, AE3/AE5i size profiles, wide canvas, 25 FPS transcode fallback, relay ordering/overflow/IDR recovery/byte bounds/1000 frames, 8 SE+ sizes, invalid sizes, media replies and aspect-fit")
     }
 }

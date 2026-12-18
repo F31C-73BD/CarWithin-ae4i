@@ -40,6 +40,9 @@ jobs:
       - name: Project checks (version / size / key safety / logging)
         run: python3 Tools/ProjectChecks.py
 
+      - name: ZEEHO size profile tests
+        run: bash Tools/test_zeeho_seplus.sh
+
       - name: Fetch accessory identity from the public 1.0.4 release
         run: |
           set -euo pipefail

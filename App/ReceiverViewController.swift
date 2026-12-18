@@ -520,6 +520,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoExpPhoneScreenSwitch = UISwitch()
     private let zeehoExpNoExSwitch = UISwitch()
     private let followReportedSizeSwitch = UISwitch()
+    private let zeehoAE5iCompactSwitch = UISwitch()
     private var pendingAutoStartReason: String?
     private var performingAutoStart = false
     private var autoWakeStartPending = false
@@ -650,7 +651,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         "AE4 SE+": (1600, 770),
         "AE4 Pro": (1024, 488),
         "AE4 SE": (1024, 600),
+        "AE5i": (1024, 600),
         "AE5i Pro": (1024, 600),
+        "AE3": (1600, 770),
+        "AE3 Pro": (1600, 770),
         "AE6 Pro": (2048, 968),
         "AE6": (1024, 484),
         "AE2 Pro": (1024, 480),
@@ -707,7 +711,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return aspect >= 1.2 && aspect <= 3.6
     }
 
+    private static let zeehoAE5iCompactSourceKey = "zeehoAE5iCompactSource"
+    private var zeehoAE5iCompactSourceEnabled: Bool {
+        UserDefaults.standard.bool(forKey: Self.zeehoAE5iCompactSourceKey)
+    }
+    private var isZeehoAE5iModel: Bool {
+        outputMode == .zeehoAE5iPro
+            || zeehoDisplayModel?.contains("AE5i") == true
+            || recognizedZeehoModel?.contains("AE5i") == true
+    }
+    private var isZeehoAE3Model: Bool {
+        zeehoDisplayModel?.contains("AE3") == true
+            || recognizedZeehoModel?.contains("AE3") == true
+    }
+
     private var effectiveZeehoPreset: InstrumentFrameSize? {
+        // 1.6.10 实验（默认关）：AE5i/AE5i Pro 的 CarPlay 源画布避开上下系统栏。
+        // 开关关闭时继续走原有行为（跟随上报/固定 1024×600）。
+        if isZeehoAE5iModel, zeehoAE5iCompactSourceEnabled {
+            return InstrumentFrameSize(width: 1024, height: 484)
+        }
         if zeehoStartMode == .model,
            (UserDefaults.standard.object(forKey: "zeehoFollowReportedSize") as? Bool ?? true),
            let model = zeehoDisplayModel,
@@ -748,6 +771,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var zeehoEffectiveProfile: TailingDisplayProfile? {
+        if isZeehoAE5iModel, zeehoAE5iCompactSourceEnabled { return .zeehoAE5i }
+        if isZeehoAE3Model { return .zeehoAE3 }
         if let sourcePreset = zeehoSourcePreset, sourcePreset.width == 1280,
            sourcePreset.height == 676 || sourcePreset.height == 720 {
             return .zeehoAE8
@@ -2598,12 +2623,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             ("AE4i Pro+", "AE4i Pro+"),
             ("AE6", "AE6"),
             ("AE8 MY25", "AE8 MY25"),
+            ("AE5i", "AE5i"),
             ("AE5i Pro", "AE5i Pro"),
             ("AE4 Pro", "AE4 Pro"),
             ("AE4 MAX", "AE4 MAX"),
+            ("AE3", "AE3"),
+            ("AE3 Pro", "AE3 Pro"),
             (CWL("未知车型"), CWL("未知车型"))
         ]
-        let sheet = UIAlertController(title: CWL("切换车型"), message: CWL("只影响显示名称；分辨率以仪表实际上报为准。"), preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: CWL("切换车型"), message: CWL("车型决定默认画面规格；最终以仪表实际上报为准。"), preferredStyle: .actionSheet)
         for (title, value) in choices {
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 self?.zeehoDisplayModel = value
@@ -5347,6 +5375,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshOverview()
     }
 
+    /// 1.6.10 实验（默认关）：AE5i/AE5i Pro 用 1024×484 源画布、1024×600 仪表面板。
+    @objc private func zeehoAE5iCompactSourceChanged() {
+        let enabled = zeehoAE5iCompactSwitch.isOn
+        UserDefaults.standard.set(enabled, forKey: Self.zeehoAE5iCompactSourceKey)
+        log(CWL("[EXP] AE5i 避开上下系统栏：{1}", [onOffText(enabled)]))
+        if !running {
+            zeehoAdaptiveSourceSize = zeehoSourcePreset
+            refreshOverview()
+        }
+    }
+
     /// 1.6.7 实验：诊断重连换车辆身份（默认关，只影响诊断）。
     @objc private func diagnosticFreshIdentityChanged() {
         UserDefaults.standard.set(diagnosticFreshIdentitySwitch.isOn, forKey: "diagnosticFreshIdentity")
@@ -5821,6 +5860,8 @@ extension ReceiverViewController {
         diagnosticFreshIdentitySwitch.addTarget(self, action: #selector(diagnosticFreshIdentityChanged), for: .valueChanged)
         followReportedSizeSwitch.isOn = (UserDefaults.standard.object(forKey: "zeehoFollowReportedSize") as? Bool) ?? true
         followReportedSizeSwitch.addTarget(self, action: #selector(followReportedSizeChanged), for: .valueChanged)
+        zeehoAE5iCompactSwitch.isOn = UserDefaults.standard.bool(forKey: Self.zeehoAE5iCompactSourceKey)
+        zeehoAE5iCompactSwitch.addTarget(self, action: #selector(zeehoAE5iCompactSourceChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "didApplyDefaultBaselineProfile") {
             // 统一默认编码档位为 Baseline：删掉旧选择，让默认值生效（仍可手动改成 Main）。
@@ -8815,6 +8856,7 @@ extension ReceiverViewController {
             .control(CWL("开始投屏只发一次"), icon: ("arrow.up.circle.fill", .systemBlue), zeehoExpSingleStartSwitch),
             .control(CWL("AE8 用 1280×720"), icon: ("rectangle.on.rectangle", .systemIndigo), zeehoExpAE8CanvasSwitch),
             .control(CWL("AE8 备用通道（实验）"), icon: ("antenna.radiowaves.left.and.right", .systemOrange), ae8FallbackSwitch),
+            .control(CWL("AE5i 避开上下系统栏（实验）"), icon: ("rectangle.inset.filled", .systemIndigo), zeehoAE5iCompactSwitch),
             .control(CWL("显示尺寸用手机屏（实验）"), icon: ("iphone", .systemTeal), zeehoExpPhoneScreenSwitch),
             .control(CWL("身份不带能力扩展（实验）"), icon: ("person.badge.key", .systemPurple), zeehoExpNoExSwitch)
         ])

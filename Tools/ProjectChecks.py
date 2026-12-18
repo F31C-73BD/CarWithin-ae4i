@@ -20,6 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
+check(version == "1.6.10" and str(build) == "205",
+      f"本次版本应为 1.6.10（205），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -48,6 +50,16 @@ except Exception:
 check(catalog_ok, "Localizable.xcstrings 不是合法 JSON")
 profile = (root / "App/TailingDisplayProfile.swift").read_text(encoding="utf-8")
 check("case fps40 = 40" in profile, "40 FPS 档缺失")
+check("case zeehoAE3" in profile, "AE3/AE3i 专用档缺失")
+check("width: 1024, height: 484" in profile, "AE5i 源画布 1024×484 缺失")
+check("width: 1024, height: 600" in profile, "AE5i 面板 1024×600 缺失")
+check("case .zeehoAE3: return 2.5" in profile, "AE3 码率倍率 2.5 缺失")
+check("self == .zeehoAE4i || self == .zeehoAE4Max25 || self == .zeehoAE3" in profile,
+      "AE3 画质优先设置缺失")
+check('"zeehoAE5iCompactSource"' in receiver, "AE5i 新画面实验开关默认键缺失")
+check("func zeehoAE5iCompactSourceChanged" in receiver, "AE5i 新画面实验开关回调缺失")
+check("case .zeehoAE5i: return InstrumentFrameSize(width: 1024, height: 484)" in profile,
+      "AE5i 新路径未选择 1024×484 源画布")
 
 # 1.5.79：SimpleZip 回环——用参考算法（store、CRC32、结构顺序）生成包并验证标准解压器能解开，
 # 防止 SimpleZip.swift 结构漂移再次产出坏包。
@@ -77,6 +89,7 @@ check(roundtrip_ok, "SimpleZip 回环校验失败（store 结构不可解压）"
 catalog = (root / "App/ModelCatalog.swift").read_text(encoding="utf-8")
 for baseline in ["AE8 S+ MY25", "AE4i Pro+", "AE5i Pro", "AE6 Ultra", "AE4 SE+"]:
     check(baseline in catalog, f"车型目录丢失基线车型: {baseline}")
+check('variants: ["AE5i", "AE5i Pro"]' in catalog, "AE5i 基础款目录缺失")
 check("static var allVariants" in catalog, "车型目录 allVariants 缺失")
 controls_source = controls
 check("maximumRepeats = 8" in controls_source, "按键连发上限应为 8")

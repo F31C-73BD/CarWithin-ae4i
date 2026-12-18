@@ -16,6 +16,8 @@ struct ReceiverConfiguration {
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
     var browserAudio = false
+    /// 1.6.15：默认关闭；打开后向 iPhone 声明第二块导航显示。
+    var externalMapEnabled = false
     /// 1.6.11 实验（默认关）：iOS 16 本机 CarPlay 对时改用开机计时。
     var usesLocalIOS16UptimeClock = false
     var airPlayStreamID: UUID?

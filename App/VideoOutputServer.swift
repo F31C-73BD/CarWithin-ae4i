@@ -540,6 +540,13 @@ final class VideoOutputServer {
         onLog?(reason)
     }
 
+    /// 1.6.15：主屏/副屏地图切换时重置浏览器播放流，避免混解两路画面。
+    func switchBrowserScreen(codec: VideoCodec, map: Bool) {
+        queue.async { [weak self] in
+            self?.resetStream(codec: codec, reason: map ? "外接画面切换到副屏地图" : "外接画面切换到主屏")
+        }
+    }
+
     private func cache(_ frame: Frame) {
         if frame.keyframe { gop.removeAll(); gopBytes = 0 }
         guard !gop.isEmpty || frame.keyframe else { return }

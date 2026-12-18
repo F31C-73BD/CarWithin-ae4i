@@ -55,6 +55,16 @@ enum CarPlayInfo {
             "keepAliveLowPower": false, "keepAliveSendStatsAsBody": false, "modes": modes,
             "extendedFeatures": ["vocoderInfo", "enhancedRequestCarUI"],
             "displays": [display], "hidDevices": hidDevices]
+        if config.externalMapEnabled {
+            // 1.6.15：只声明第二块导航显示，不增加触控设备；手机主画面仍保留原显示。
+            var map = display
+            map["uuid"] = CarPlayMediaSession.mapUUID
+            map["type"] = 111
+            map["primaryInputDevice"] = 0
+            map["features"] = 0
+            map["initialURL"] = "maps:/car/instrumentcluster/map"
+            info["displays"] = [display, map]
+        }
         if config.videoCodec == .h265 { info["hevcInfo"] = [String: Any]() }
         if let icon = config.oemIconPNG, let size = vehicleButtonSize(in: config) {
             // The car button on the CarPlay home screen; tapping it sends requestUI.

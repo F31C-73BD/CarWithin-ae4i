@@ -83,6 +83,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return selectedSoundOutput
     }
     private let videoOutputSwitch = UISwitch()
+    /// 1.6.15：默认关闭的副屏纯地图开关。
+    private let browserMapSwitch = UISwitch()
     /// 后台保活方式：音频（省电，默认）/ 画中画（更稳，本地预览降到 2 FPS）。
     private enum BackgroundSurvival: Int { case audio = 0, pictureInPicture = 1 }
     private var backgroundSurvivalMode = BackgroundSurvival(
@@ -3736,6 +3738,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func refreshVideoOutputSummary() {
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
+        browserMapSwitch.isEnabled = !running
         videoOutputPortField.isEnabled = !running && outputMode == .browser && videoOutputSwitch.isOn
         secureVideoOutputPortField.isEnabled = videoOutputPortField.isEnabled
         if outputMode == .airPlay {
@@ -3832,6 +3835,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : followsCarScreen ? (screen.map { CWL("车机屏幕 {1}", [String(describing: $0.title)]) } ?? CWL("尚无车机屏幕，用固定分辨率")) : CWL("固定尺寸")
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: source), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
         config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
+        config.externalMapEnabled = browserMapSwitch.isOn && (outputMode != .browser || config.videoOutputPort != nil)
         if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
         if let profile = zeehoEffectiveProfile {
             if let testIndex = zeehoTestGroupIndex, ZeehoAdaptiveCombo.allCases.indices.contains(testIndex) {
@@ -6073,6 +6077,11 @@ extension ReceiverViewController {
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
+        browserMapSwitch.isOn = defaults.bool(forKey: "browserInstrumentMap")
+        browserMapSwitch.addAction(UIAction { [weak self] _ in
+            guard let self, !self.running else { return }
+            UserDefaults.standard.set(self.browserMapSwitch.isOn, forKey: "browserInstrumentMap")
+        }, for: .valueChanged)
         backgroundSurvivalControl.selectedSegmentIndex = backgroundSurvivalMode == .pictureInPicture ? 1 : 0
         backgroundSurvivalControl.addTarget(self, action: #selector(backgroundSurvivalChanged), for: .valueChanged)
         zeehoFormatControl.selectedSegmentIndex = ReceiverConfiguration.zeehoJPEGHandshake ? 1 : 0
@@ -6608,7 +6617,7 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(CWL("连接与输出"), connection),
-                SettingsSection("CarPlay", [
+                SettingsSection("CarPlay", footer: CWL("停止投屏后可切换。纯地图只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { [unowned self] in
                         if self.outputMode.zeehoProfile != nil {
                             if let size = self.meterSizeText {
@@ -6619,6 +6628,7 @@ extension ReceiverViewController {
                         if let motorcycle = self.outputMode.motorcycleProfile, motorcycle.transport != .thinkerRide { return CWL("跟随仪表上报尺寸") }
                         return self.outputMode.usesInstrumentWiFi ? CWL("仪表固定尺寸") : self.followsCarScreen ? CWL("跟随车机") : self.resolutionControl.selectedTitle.components(separatedBy: "（").first
                     }) { [unowned self] in self.displayPage() },
+                    .control(CWL("副屏纯地图"), icon: ("map", .systemGreen), browserMapSwitch),
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
                     .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { [unowned self] in
                         switch self.soundOutput {

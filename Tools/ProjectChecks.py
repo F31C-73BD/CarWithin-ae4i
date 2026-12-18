@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.14" and str(build) == "209",
-      f"本次版本应为 1.6.14（209），实际 {version}（{build}）")
+check(version == "1.6.15" and str(build) == "210",
+      f"本次版本应为 1.6.15（210），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -126,6 +126,30 @@ check((root / "Tests/TDSCarKitCoreTests/BMSTrialBoardsTests.swift").exists(),
       "达锂/天邦达解码测试缺失")
 check("BMSLuXing" not in bms_protocol and "BMSDLSession" not in bms_protocol,
       "本批不应并入陆行重连或电岭加密协议")
+
+# 1.6.15：副屏纯地图默认关闭，只声明第二显示并分流地图/主屏，不改手机主屏与触摸。
+info = (root / "App/CarPlayInfo.swift").read_text(encoding="utf-8")
+config = (root / "App/ReceiverConfiguration.swift").read_text(encoding="utf-8")
+media_session = (root / "App/CarPlayMediaSession.swift").read_text(encoding="utf-8")
+output_server = (root / "App/VideoOutputServer.swift").read_text(encoding="utf-8")
+check("var externalMapEnabled = false" in config, "副屏纯地图必须默认关闭")
+check("if config.externalMapEnabled" in info and "CarPlayMediaSession.mapUUID" in info
+      and 'map["type"] = 111' in info and 'maps:/car/instrumentcluster/map' in info,
+      "副屏第二显示声明或地图入口缺失")
+check("static let mapUUID" in media_session and "func setupMap" in media_session
+      and "func requestMapKeyFrame" in media_session and 'features.append("altScreen")' in media_session,
+      "副屏地图接收或地图关键画面请求缺失")
+check("final class BrowserScreenRouter" in media_session and "func endMain()" in media_session
+      and "func endMap()" in media_session, "主屏与地图路由或断流清理缺失")
+check("BrowserScreenRouter" in native and "appendToOutputs" in native
+      and "requestMapKeyFrame()" in native, "接收器未接入主屏/地图分流")
+check("if !configuration.externalMapEnabled" in native, "开启副屏纯地图后网页触控未关闭")
+check("func switchBrowserScreen" in output_server, "浏览器切到地图时未重置播放流")
+check("private let browserMapSwitch" in receiver and '"browserInstrumentMap"' in receiver
+      and "config.externalMapEnabled = browserMapSwitch.isOn" in receiver,
+      "设置页副屏纯地图开关未接入启动配置")
+check("副屏纯地图" in receiver and "browserMapSwitch.isEnabled = !running" in receiver,
+      "副屏开关入口或运行中禁用缺失")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

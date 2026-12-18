@@ -5,11 +5,17 @@ import CryptoKit
 import AVFoundation
 
 final class CarPlayMediaSession {
+    // 1.6.15：第二块显示只承载导航地图，触控仍只走主屏。
+    static let mapUUID = "b7e6c5a0-2222-4000-8000-000000000002"
     private let queue: DispatchQueue
     private let secret: SymmetricKey
     private let peerAddress: String
     private let useUptimeClock: Bool
     private var eventListener: MediaTCPListener?
+    private var mapListener: MediaTCPListener?
+    private var mapConnection: MediaTCPConnection?
+    private var mapID: UInt64?
+    private var lastMapRequest = -Double.infinity
     private var videoListener: MediaTCPListener?
     private var event: MediaTCPConnection?
     private var video: MediaTCPConnection?
@@ -24,6 +30,8 @@ final class CarPlayMediaSession {
     private var videoPackets = 0
     private var videoBytes = 0
     private var videoStreamRequestNotified = false
+    var browserScreens: BrowserScreenRouter?
+    var onResumeBrowserMain: (() -> Void)?
     var onLog: ((String) -> Void)?
     var onBrowserAudio: ((Int, AVAudioPCMBuffer, UInt64) -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
@@ -69,15 +77,20 @@ final class CarPlayMediaSession {
                     onLog?(CWL("音频流 {1} 已就绪：{2} {3} Hz / {4} 声道", [String(describing: type), String(describing: format.name), String(describing: format.sampleRate), String(describing: format.channels)]))
                     continue
                 }
-                guard type.intValue == 110, let connectionID = stream["streamConnectionID"] as? NSNumber else {
+                guard type.intValue == 110 || (type.intValue == 111 && browserScreens != nil),
+                      let connectionID = stream["streamConnectionID"] as? NSNumber else {
                     throw ProtocolError.malformed(CWL("不支持的媒体流类型 {1}", [String(describing: type)]))
+                }
+                guard eventListener != nil else { throw ProtocolError.malformed(CWL("初始 SETUP 前请求了屏幕流")) }
+                if type.intValue == 111 {
+                    replies.append(["type": 111, "dataPort": try setupMap(connectionID.uint64Value)])
+                    continue
                 }
                 if !videoStreamRequestNotified {
                     videoStreamRequestNotified = true
                     onLog?(CWL("本机 CarPlay 已收到视频画面请求（类型 110）"))
                     onVideoStreamRequested?()
                 }
-                guard eventListener != nil else { throw ProtocolError.malformed(CWL("初始 SETUP 前请求了屏幕流")) }
                 video?.stop(); video = nil; videoListener?.stop()
                 screen = ScreenStream(secret: secret, connectionID: connectionID.uint64Value)
                 videoPackets = 0
@@ -102,7 +115,12 @@ final class CarPlayMediaSession {
                             }
                         } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
                     }
-                    connection.onClose = { [weak self] in self?.video = nil; self?.onLog?(CWL("视频通道已关闭")) }
+                    connection.onClose = { [weak self, weak connection] in
+                        guard let self, let connection, self.video === connection else { return }
+                        self.video = nil
+                        self.browserScreens?.endMain()
+                        self.onLog?(CWL("视频通道已关闭"))
+                    }
                     connection.start()
                     self.armFirstVideoRecovery()
                 }
@@ -127,11 +145,72 @@ final class CarPlayMediaSession {
             if let proposed = values["features"] as? [String] {
                 onLog?(CWL("iPhone 提议的会话功能：{1}", [String(describing: proposed.joined(separator: ", "))]))
             }
-            let features = hevc ? ["hevc", "viewAreas"] : ["viewAreas"]
+            var features = hevc ? ["hevc", "viewAreas"] : ["viewAreas"]
+            if browserScreens != nil { features.append("altScreen") }
             response = ["eventPort": listener.port, "timingPort": timing!.port, "enabledFeatures": features]
             onLog?(CWL("事件/时钟同步监听器已就绪：{1}/{2}", [String(describing: listener.port), String(describing: timing!.port)]))
         }
         return try PropertyListSerialization.data(fromPropertyList: response, format: .binary, options: 0)
+    }
+
+    /// 1.6.15：接收手机发来的导航地图流；它与主屏各自维护画面开头，不能混用。
+    private func setupMap(_ id: UInt64) throws -> UInt16 {
+        guard browserScreens != nil else { throw ProtocolError.malformed("altScreen") }
+        if mapID == id, let mapListener { return mapListener.port }
+        stopMap()
+        let listener = try MediaTCPListener(queue: queue, peerAddress: peerAddress)
+        mapID = id
+        mapListener = listener
+        listener.onConnection = { [weak self, weak listener] connection in
+            guard let self, let listener, self.mapListener === listener, self.mapConnection == nil else {
+                connection.stop(); return
+            }
+            let screen = ScreenStream(secret: self.secret, connectionID: id)
+            self.mapConnection = connection
+            connection.onBytes = { [weak self, weak connection] bytes in
+                guard let self, let connection, self.mapConnection === connection else { return }
+                do {
+                    for unit in try screen.append(bytes) {
+                        self.browserScreens?.receive(unit, codec: screen.codec, map: true)
+                    }
+                } catch {
+                    self.onLog?(CWL("副屏地图数据被拒绝：{1}", [String(describing: error)]))
+                    throw error
+                }
+            }
+            connection.onClose = { [weak self, weak connection] in
+                guard let self, let connection, self.mapConnection === connection else { return }
+                self.stopMap()
+            }
+            connection.start()
+            self.onLog?(CWL("副屏地图通道已连接，等待完整地图画面"))
+            for delay in [1, 3, 6] {
+                self.queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self, weak connection] in
+                    guard let self, let connection, self.mapConnection === connection,
+                          self.browserScreens?.showingMap == false else { return }
+                    self.requestMapKeyFrame()
+                }
+            }
+        }
+        return listener.port
+    }
+
+    func requestMapKeyFrame() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard mapConnection != nil, now - lastMapRequest >= 0.5 else { return }
+        if sendCommand(["type": "forceKeyFrame", "params": ["uuid": Self.mapUUID]], label: CWL("副屏地图关键帧")) {
+            lastMapRequest = now
+        }
+    }
+
+    private func stopMap(resume: Bool = true) {
+        let connection = mapConnection, listener = mapListener
+        mapConnection = nil; mapListener = nil; mapID = nil; lastMapRequest = -.infinity
+        connection?.stop(); listener?.stop()
+        if browserScreens?.endMap() == true, resume {
+            onLog?(CWL("副屏地图已断开，等待主屏画面"))
+            onResumeBrowserMain?()
+        }
     }
 
     private func armFirstVideoRecovery() {
@@ -217,10 +296,13 @@ final class CarPlayMediaSession {
         } catch { onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)])); event.stop(); return false }
     }
     func stop() {
+        stopMap(resume: false)
+        browserScreens?.endMain()
         audio.values.forEach { $0.stop() }; audio.removeAll()
         CarPlayAudio.endMediaSession()
-        eventListener?.stop(); videoListener?.stop(); event?.stop(); video?.stop(); timing?.stop()
+        eventListener?.stop(); mapListener?.stop(); videoListener?.stop(); event?.stop(); mapConnection?.stop(); video?.stop(); timing?.stop()
         eventListener = nil; videoListener = nil; event = nil; video = nil; timing = nil; screen = nil; eventCipher = nil
+        mapListener = nil; mapConnection = nil; mapID = nil
     }
     func feedback() throws -> Data? {
         guard !audio.isEmpty, let timing else { return nil }
@@ -233,10 +315,60 @@ final class CarPlayMediaSession {
               let streams = values["streams"] as? [[String: Any]] else { stop(); return true }
         for stream in streams {
             guard let type = stream["type"] as? NSNumber else { continue }
-            if type.intValue == 110 { video?.stop(); video = nil; videoListener?.stop(); videoListener = nil; screen = nil }
+            if type.intValue == 110 {
+                video?.stop(); video = nil; videoListener?.stop(); videoListener = nil; screen = nil
+                browserScreens?.endMain()
+            }
+            if type.intValue == 111 { stopMap() }
             audio.removeValue(forKey: type.intValue)?.stop()
         }
         return false
     }
     deinit { stop() }
+}
+
+/// 1.6.15：两路画面各自保存开头数据，完整地图画面到了才切换；不把主屏和地图拼成一路。
+final class BrowserScreenRouter {
+    typealias Output = (Data, VideoCodec, Bool, Bool) -> Void
+    private let output: Output
+    private var main = VideoParameterSets(codec: .h264)
+    private var secondary = VideoParameterSets(codec: .h264)
+    private var source: Bool?
+    var showingMap: Bool { source == true }
+    init(output: @escaping Output) { self.output = output }
+
+    func endMain() {
+        main = VideoParameterSets(codec: .h264)
+        if !showingMap { source = nil }
+    }
+
+    @discardableResult func endMap() -> Bool {
+        secondary = VideoParameterSets(codec: .h264)
+        guard showingMap else { return false }
+        source = nil
+        return true
+    }
+
+    func receive(_ unit: Data, codec: VideoCodec, map: Bool) {
+        guard let units = try? AnnexB.units(in: unit) else { return }
+        var sets = map ? secondary : main
+        if sets.codec != codec { sets = VideoParameterSets(codec: codec) }
+        var keyframe = false
+        for nal in units {
+            if codec.parameterSet(nal) != nil { sets.absorb(nal) }
+            if codec.isRandomAccess(nal) { keyframe = true }
+        }
+        if map { secondary = sets } else { main = sets }
+        guard map || !showingMap else { return }
+        if source == map { output(unit, codec, map, false); return }
+        guard sets.isComplete, keyframe else { return }
+        var opening = Data()
+        for parameter in sets.ordered {
+            opening.append(contentsOf: [0, 0, 0, 1])
+            opening.append(parameter)
+        }
+        opening.append(unit)
+        source = map
+        output(opening, codec, map, true)
+    }
 }

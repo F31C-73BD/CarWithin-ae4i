@@ -156,7 +156,9 @@ final class NativeReceiver {
             self.videoOutput.onState = { [weak self] in self?.onVideoOutputState?($0) }
             self.videoOutput.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: $0) }
             self.displaySize = (configuration.width, configuration.height)
-            self.videoOutput.onTouches = { [weak self] source, points in self?.touches(source: source, points) }
+            self.videoOutput.onTouches = { [weak self] source, points in
+                if !configuration.externalMapEnabled { self?.touches(source: source, points) }
+            }
             self.videoOutput.onControl = { [weak self] in self?.press($0) }
             self.videoOutput.onDisplay = { [weak self] display, viewerID in
                 DispatchQueue.main.async { self?.onBrowserDisplay?(display, viewerID) }
@@ -461,7 +463,13 @@ final class NativeReceiver {
     }
     /// Thread-safe entry for decoders (local display, browser viewers) that need a fresh keyframe.
     func requestKeyFrame(reason: String) {
-        queue.async { [weak self] in self?.requestKeyFrameOnQueue(reason: reason) }
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let media = self.activeMedia, media.browserScreens?.showingMap == true {
+                media.requestMapKeyFrame()
+            }
+            self.requestKeyFrameOnQueue(reason: reason)
+        }
     }
     private func requestKeyFrameOnQueue(reason: String) {
         let now = DispatchTime.now()
@@ -591,6 +599,28 @@ final class NativeReceiver {
             }
         }
     }
+    /// 1.6.15：把当前选定的一路画面送到所有外部输出；默认关闭副屏地图时仍由主屏直接调用。
+    private func appendToOutputs(_ data: Data, codec: VideoCodec, keyframe: Bool,
+                                 configuration: ReceiverConfiguration) {
+        videoOutput.append(data, codec: codec)
+        if configuration.zeehoAddress != nil {
+            if configuration.zeehoProfile == .zeeho62 { zeeho62.append(data, codec: codec, keyframe: keyframe) }
+            else { zeeho.append(data, codec: codec, keyframe: keyframe) }
+        }
+        if configuration.ninebotAddress != nil { ninebot.append(data, codec: codec, keyframe: keyframe) }
+        if let profile = configuration.motorcycleProfile {
+            if profile.transport == .easyConn { motorcyclePXC.append(data, codec: codec, keyframe: keyframe) }
+            else { motorcycle.append(data, codec: codec, keyframe: keyframe) }
+        }
+        if let cfmoto = configuration.cfmotoProfile {
+            let output = cfmoto == .sixInch ? cfmoto62 : cfmoto5
+            output.append(data, codec: codec, keyframe: keyframe)
+        }
+        if configuration.tailingAddress != nil { tailing.append(data, codec: codec) }
+        if configuration.carLifeEnabled { carLife.append(data, codec: codec) }
+        if configuration.carLinkRelayAddress != nil { carLink.append(data, codec: codec) }
+    }
+
     private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,
                          identity: AccessoryIdentity) throws -> RTSPResponse {
         switch (request.method, request.target.components(separatedBy: "?")[0]) {
@@ -613,33 +643,41 @@ final class NativeReceiver {
                     }
                 }
                 if let nightMode { media.setNightMode(nightMode) }
-                media.onVideo = { [weak self] data, codec in
-                    guard let self else { return }
+                if configuration.externalMapEnabled {
+                    media.onResumeBrowserMain = { [weak self, weak media, weak state] in
+                        guard let self, let media, let state, state.media === media else { return }
+                        self.log(CWL("副屏地图已断开，请求主屏新画面"))
+                        self.requestKeyFrameOnQueue(reason: CWL("副屏切回主屏"))
+                    }
+                    media.browserScreens = BrowserScreenRouter { [weak self, weak media, weak state] data, codec, map, changed in
+                        guard let self, let media, let state, state.media === media else { return }
+                        if changed {
+                            self.log(map ? CWL("外接画面切换到副屏地图") : CWL("外接画面切换到主屏"))
+                            if configuration.videoOutputPort != nil {
+                                self.videoOutput.switchBrowserScreen(codec: codec, map: map)
+                            }
+                        }
+                        let keyframe = changed || Self.containsRandomAccess(data, codec: codec)
+                        if keyframe { self.keyframeArrived() }
+                        self.noteFirstCarPlayFrame(bytes: data.count, codec: codec, keyframe: keyframe)
+                        self.appendToOutputs(data, codec: codec, keyframe: keyframe, configuration: configuration)
+                    }
+                }
+                media.onVideo = { [weak self, weak media, weak state] data, codec in
+                    guard let self, let media, let state, state.media === media else { return }
                     #if DEBUG
                     let diagnosticArrival = ProcessInfo.processInfo.systemUptime
                     defer { self.recordPerformance(arrival: diagnosticArrival, bytes: data.count,
                         work: ProcessInfo.processInfo.systemUptime - diagnosticArrival) }
                     #endif
                     let keyframe = Self.containsRandomAccess(data, codec: codec)
-                    if keyframe { self.keyframeArrived() }
-                    self.noteFirstCarPlayFrame(bytes: data.count, codec: codec, keyframe: keyframe)
-                    self.videoOutput.append(data, codec: codec)
-                    if configuration.zeehoAddress != nil {
-                        if configuration.zeehoProfile == .zeeho62 { self.zeeho62.append(data, codec: codec, keyframe: keyframe) }
-                        else { self.zeeho.append(data, codec: codec, keyframe: keyframe) }
+                    if let router = media.browserScreens {
+                        router.receive(data, codec: codec, map: false)
+                    } else {
+                        if keyframe { self.keyframeArrived() }
+                        self.noteFirstCarPlayFrame(bytes: data.count, codec: codec, keyframe: keyframe)
+                        self.appendToOutputs(data, codec: codec, keyframe: keyframe, configuration: configuration)
                     }
-                    if configuration.ninebotAddress != nil { self.ninebot.append(data, codec: codec, keyframe: keyframe) }
-                    if let profile = configuration.motorcycleProfile {
-                        if profile.transport == .easyConn { self.motorcyclePXC.append(data, codec: codec, keyframe: keyframe) }
-                        else { self.motorcycle.append(data, codec: codec, keyframe: keyframe) }
-                    }
-                    if let cfmoto = configuration.cfmotoProfile {
-                        let output = cfmoto == .sixInch ? self.cfmoto62 : self.cfmoto5
-                        output.append(data, codec: codec, keyframe: keyframe)
-                    }
-                    if configuration.tailingAddress != nil { self.tailing.append(data, codec: codec) }
-                    if configuration.carLifeEnabled { self.carLife.append(data, codec: codec) }
-                    if configuration.carLinkRelayAddress != nil { self.carLink.append(data, codec: codec) }
                     guard self.localVideoEnabled else { return }
                     if self.localSkipping {
                         guard keyframe, self.localInFlight < self.maximumLocalInFlight / 2 else { return }

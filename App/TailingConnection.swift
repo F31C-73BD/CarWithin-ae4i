@@ -26,6 +26,18 @@ struct TailingPorts {
     static let ios = TailingPorts(control: 10922, auxiliary: 10711, video: 10710, announcement: 10930)
 }
 
+/// 1.6.12：保存仪表在 0x10010 自报的 supportFunction 摘要，供设置页查看。
+enum ZeehoCapabilities {
+    static let defaultsKey = "zeehoLastCapabilities"
+
+    static func summary(bits: UInt32) -> String {
+        let indexes = (0..<32).filter { bits & (1 << UInt32($0)) != 0 }
+        let hex = String(bits, radix: 16)
+        guard !indexes.isEmpty else { return "0x\(hex)（未置位）" }
+        return "0x\(hex)（置位 \(indexes.map(String.init).joined(separator: ","))）"
+    }
+}
+
 /// 台铃 JPEG 和极核 H.264 共用的 PXC 投屏会话。
 final class TailingConnection: @unchecked Sendable {
     private let localIP: String
@@ -439,6 +451,11 @@ final class TailingConnection: @unchecked Sendable {
                 }
                 if !isZeeho && name != "TL-DASH-V2" {
                     throw TailingError.protocolFailure(CWL("目标能力不是已支持的 TL-DASH-V2"))
+                }
+                if isZeeho, let bits = (object["supportFunction"] as? NSNumber)?.uint32Value {
+                    let summary = ZeehoCapabilities.summary(bits: bits)
+                    UserDefaults.standard.set(summary, forKey: ZeehoCapabilities.defaultsKey)
+                    log(CWL("极核仪表支持功能：{1}", [summary]))
                 }
                 condition.lock(); let identity = self.identity; condition.unlock()
                 guard let identity else { throw TailingError.closed }

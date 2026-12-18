@@ -3,6 +3,143 @@ import Foundation
 import Darwin
 #endif
 
+/// 极核仪表在仪表 Wi-Fi 上通过 Bonjour 公告的 `_EasyConn._tcp` 服务。
+struct ZeehoDiscoveredDash: Equatable {
+    let serviceName: String
+    let host: String
+    let port: Int
+    let md5HUID: String?
+    let pxcVersion: String?
+    let model: String?
+
+    var summary: String {
+        var parts: [String] = [host]
+        if port > 0 { parts[0] += ":\(port)" }
+        if let md5HUID, !md5HUID.isEmpty { parts.append("HUID \(md5HUID.prefix(8))…") }
+        if let pxcVersion, !pxcVersion.isEmpty { parts.append("PXC \(pxcVersion)") }
+        if let model, !model.isEmpty { parts.append(model) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// 1.6.12：只用于手动扫描展示；不改变自动查找、连接或重连流程。
+final class ZeehoDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+    static let shared = ZeehoDiscovery()
+
+    private let browser = NetServiceBrowser()
+    private var services: [NetService] = []
+    private var resolved: [ZeehoDiscoveredDash] = []
+    private var completion: (([ZeehoDiscoveredDash]) -> Void)?
+    private var timeoutTimer: Timer?
+
+    private(set) var isRunning = false
+
+    func start(timeout: TimeInterval = 4,
+               completion: @escaping ([ZeehoDiscoveredDash]) -> Void) {
+        stop()
+        self.completion = completion
+        resolved = []
+        services = []
+        isRunning = true
+        browser.delegate = self
+        browser.schedule(in: .current, forMode: .common)
+        browser.searchForServices(ofType: "_EasyConn._tcp.", inDomain: "local.")
+        timeoutTimer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
+            self?.finish()
+        }
+        if let timeoutTimer { RunLoop.current.add(timeoutTimer, forMode: .common) }
+    }
+
+    func stop() {
+        browser.delegate = nil
+        if isRunning { browser.stop() }
+        services.forEach { $0.delegate = nil; $0.stop() }
+        services = []
+        timeoutTimer?.invalidate()
+        timeoutTimer = nil
+        isRunning = false
+        completion = nil
+    }
+
+    private func finish() {
+        guard isRunning else { return }
+        let result = resolved
+        let callback = completion
+        stop()
+        callback?(result)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        guard isRunning, services.count < 64 else { return }
+        services.append(service)
+        service.delegate = self
+        service.resolve(withTimeout: 2)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        resolved.removeAll { $0.serviceName == service.name }
+        services.removeAll { $0 === service }
+    }
+
+    func netServiceBrowserDidStopSearch(_ browser: NetServiceBrowser) {
+        finish()
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
+        finish()
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard isRunning, services.contains(where: { $0 === sender }),
+              let host = Self.ipv4Address(of: sender) else { return }
+        let txt = Self.txt(of: sender)
+        let item = ZeehoDiscoveredDash(
+            serviceName: sender.name,
+            host: host,
+            port: sender.port,
+            md5HUID: txt["md5HUID"] ?? txt["huid"] ?? txt["md5huid"],
+            pxcVersion: txt["pxcVersion"] ?? txt["pxcversion"],
+            model: txt["model"] ?? txt["carType"] ?? txt["name"]
+        )
+        if let index = resolved.firstIndex(where: { $0.host == item.host && $0.port == item.port }) {
+            resolved[index] = item
+        } else {
+            resolved.append(item)
+        }
+    }
+
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {}
+
+    private static func ipv4Address(of service: NetService) -> String? {
+        guard let addresses = service.addresses else { return nil }
+        for data in addresses {
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let ok = data.withUnsafeBytes { buffer -> Int32 in
+                guard buffer.count >= MemoryLayout<sockaddr_in>.size,
+                      let base = buffer.baseAddress else { return -1 }
+                let address = base.assumingMemoryBound(to: sockaddr.self)
+                guard address.pointee.sa_family == sa_family_t(AF_INET) else { return -1 }
+                return getnameinfo(address, socklen_t(buffer.count),
+                                   &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+            }
+            guard ok == 0 else { continue }
+            let text = String(cString: host)
+            if !text.isEmpty, !text.hasPrefix("127.") { return text }
+        }
+        return nil
+    }
+
+    private static func txt(of service: NetService) -> [String: String] {
+        guard let data = service.txtRecordData() else { return [:] }
+        let raw = NetService.dictionary(fromTXTRecord: data)
+        var result: [String: String] = [:]
+        for (key, value) in raw {
+            result[key] = String(data: value, encoding: .utf8)
+        }
+        return result
+    }
+}
+
 enum TailingDiscovery {
     static let savedAddressKey = "zeehoLastDiscoveredAddress"
 
@@ -74,6 +211,24 @@ enum TailingDiscovery {
             }
         }
         return nil
+    }
+
+    /// 只让同一网段、同一公告端口且带极核身份线索的服务进入手动列表。
+    static func matchingDashes(_ dashes: [ZeehoDiscoveredDash], localIP: String,
+                               mask: String, port: UInt16) -> [ZeehoDiscoveredDash] {
+        dashes.filter { dash in
+            guard dash.port == Int(port), dash.host != localIP,
+                  (dash.md5HUID?.isEmpty == false && dash.pxcVersion?.isEmpty == false) ||
+                  dash.model?.uppercased().contains("ZEEHO") == true ||
+                  dash.serviceName.uppercased().contains("ZEEHO") else { return false }
+            return candidates(localIP: localIP, netmask: mask, previousIP: dash.host).first == dash.host
+        }
+    }
+
+    static func localDashes(_ dashes: [ZeehoDiscoveredDash], localIP: String,
+                            port: UInt16) -> [ZeehoDiscoveredDash] {
+        guard let mask = netmask(localIP: localIP) else { return [] }
+        return matchingDashes(dashes, localIP: localIP, mask: mask, port: port)
     }
 
     static func connect(localIP: String, port: UInt16,

@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.11" and str(build) == "206",
-      f"本次版本应为 1.6.11（206），实际 {version}（{build}）")
+check(version == "1.6.12" and str(build) == "207",
+      f"本次版本应为 1.6.12（207），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -64,6 +64,22 @@ check("本机 CarPlay 已收到视频画面请求" in media_session,
       "视频请求只读记录缺失")
 check("videoRequested=" in diagnosis and "carPlayVideoRequested" in oneclick,
       "诊断报告未记录是否收到视频请求")
+
+# 1.6.12：手动 Bonjour 扫描只读展示，点选后才写地址；能力记录只记录不改握手。
+discovery = (root / "App/TailingDiscovery.swift").read_text(encoding="utf-8")
+tail = (root / "App/TailingConnection.swift").read_text(encoding="utf-8")
+check("final class ZeehoDiscovery" in discovery, "极核 Bonjour 扫描器缺失")
+check('searchForServices(ofType: "_EasyConn._tcp.", inDomain: "local.")' in discovery,
+      "极核扫描器未查询 _EasyConn._tcp 服务")
+check("static func matchingDashes" in discovery and "static func localDashes" in discovery,
+      "极核扫描结果同网段/端口筛选缺失")
+check("扫描极核仪表（Bonjour）" in receiver and "private func scanZeehoDashes" in receiver,
+      "设置页手动扫描入口缺失")
+check("ZeehoCapabilities.defaultsKey" in receiver, "设置页未显示上次极核支持功能摘要")
+check("toggle.setOn(false" in receiver, "选中扫描结果后未关闭自动查找")
+check("enum ZeehoCapabilities" in tail and "supportFunction" in tail,
+      "极核仪表支持功能记录缺失")
+check("log(CWL(\"极核仪表支持功能" in tail, "写入极核支持功能日志缺失")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

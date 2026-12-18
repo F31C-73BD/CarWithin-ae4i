@@ -8205,6 +8205,14 @@ extension ReceiverViewController {
                 } else {
                     rows.append(.field(CWL("仪表 IP 地址"), activeZeehoAddressField, placeholder: "192.168.0.1"))
                 }
+                if !running, !waitingForNetwork, !testingCasting, !diagnosticComboRunning {
+                    rows.append(.action(CWL("扫描极核仪表（Bonjour）"), icon: ("dot.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
+                        self.scanZeehoDashes()
+                    })
+                }
+                if let caps = UserDefaults.standard.string(forKey: ZeehoCapabilities.defaultsKey), !caps.isEmpty {
+                    rows.append(.info(CWL("上次极核仪表能力"), caps))
+                }
                 var meterText = [meterName, meterSizeText].compactMap { $0 }.joined(separator: " · ")
                 if let recognized = recognizedZeehoModel { meterText += " · 识别：" + recognized }
                 rows.append(.info(CWL("本机仪表"), meterText.isEmpty ? "-" : meterText))
@@ -9064,6 +9072,65 @@ extension ReceiverViewController {
         sheet.popoverPresentationController?.sourceView = presenter.view
         sheet.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
         presenter.present(sheet, animated: true)
+    }
+
+    /// 1.6.12：只做手动 Bonjour 扫描；点选后才写入固定地址并关闭自动查找。
+    private func scanZeehoDashes() {
+        guard !running, !waitingForNetwork, !testingCasting, !diagnosticComboRunning else { return }
+        guard let local = ReceiverConfiguration.wifiIPv4Address() else {
+            alert(CWL("未连接 Wi-Fi"), CWL("请先连接仪表 Wi-Fi。"))
+            return
+        }
+        guard let presenter = settingsNavigation?.topViewController else { return }
+        let mode = outputMode
+        updateZeehoStatus(CWL("正在通过 Bonjour 扫描极核仪表…"))
+        reloadVisibleSettings()
+        ZeehoDiscovery.shared.start(timeout: 4) { [weak self, weak presenter] results in
+            guard let self, let presenter,
+                  self.settingsNavigation?.topViewController === presenter,
+                  presenter.presentedViewController == nil,
+                  presenter.viewIfLoaded?.window != nil,
+                  !self.running, !self.waitingForNetwork, !self.testingCasting, !self.diagnosticComboRunning,
+                  self.outputMode == mode else { return }
+            guard ReceiverConfiguration.wifiIPv4Address() == local else {
+                self.updateZeehoStatus(CWL("网络已变化，请重新扫描。"))
+                self.reloadVisibleSettings()
+                return
+            }
+            let dashes = TailingDiscovery.localDashes(results, localIP: local, port: TailingPorts.ios.announcement)
+                .sorted { $0.host == $1.host ? $0.port < $1.port : $0.host < $1.host }
+            self.updateZeehoStatus(dashes.isEmpty
+                ? CWL("未发现极核仪表，请确认已连接仪表 Wi-Fi。")
+                : CWL("扫描完成，发现 {1} 台极核仪表。", [String(dashes.count)]))
+            self.reloadVisibleSettings()
+            guard !dashes.isEmpty else { return }
+            let sheet = UIAlertController(title: CWL("选择极核仪表"),
+                                          message: CWL("选择后将使用固定地址，并关闭自动查找。"),
+                                          preferredStyle: .actionSheet)
+            for dash in dashes {
+                sheet.addAction(UIAlertAction(title: dash.serviceName + "\n" + dash.summary,
+                                              style: .default) { [weak self] _ in
+                    guard let self, !self.running, !self.waitingForNetwork, !self.testingCasting,
+                          !self.diagnosticComboRunning, self.outputMode == mode,
+                          ReceiverConfiguration.wifiIPv4Address() == local else { return }
+                    self.activeZeehoAddressField.text = dash.host
+                    self.saveHeadUnitOutput()
+                    let toggle = mode == .zeehoSEPlus
+                        ? self.zeehoSEPlusAutomaticSwitch : self.zeeho62AutomaticSwitch
+                    toggle.setOn(false, animated: true)
+                    self.updateZeehoStatus(CWL("已选择极核仪表 ") + dash.host)
+                    self.zeehoAutomaticAddressChanged()
+                })
+            }
+            sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY,
+                                            width: 0, height: 0)
+                popover.permittedArrowDirections = []
+            }
+            presenter.present(sheet, animated: true)
+        }
     }
 
     private func aboutIdentityCard() -> UIView {

@@ -21,7 +21,7 @@ final class ZeehoOutput {
     func discardRenderCaches() {
         guard let current = session else { return }
         queue.async { [weak self, weak current] in
-            guard let self, self.session === current else { return }
+            guard let self, let current, self.session === current else { return }
             current.discardRenderCaches()
         }
     }

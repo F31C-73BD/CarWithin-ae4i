@@ -21,6 +21,31 @@ enum ProjectionMemory {
     }
 }
 
+/// 1.6.19：AE6 Pro 持续高内存判断；只决定何时清理可重建缓存。
+struct AE6CachePressure {
+    private var previousHigh: TimeInterval?
+    private var lastTrim = -Double.infinity
+
+    mutating func shouldTrim(footprintMiB: Int?, now: TimeInterval) -> Bool {
+        guard let footprintMiB, footprintMiB >= 1200, now - lastTrim >= 90 else {
+            previousHigh = nil
+            return false
+        }
+        guard let previousHigh, now - previousHigh <= 25 else {
+            self.previousHigh = now
+            return false
+        }
+        guard now - previousHigh >= 9 else { return false }
+        recordTrim(at: now)
+        return true
+    }
+
+    mutating func recordTrim(at now: TimeInterval) {
+        previousHigh = nil
+        lastTrim = now
+    }
+}
+
 /// Shared canvas for Ninebot JPEG and Ninebot/ZEEHO H.264 outputs. Used only on the output queue.
 final class InstrumentVideoCanvas {
     private var bmsOverlay: CIImage?

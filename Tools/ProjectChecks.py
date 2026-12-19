@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.18" and str(build) == "213",
-      f"本次版本应为 1.6.18（213），实际 {version}（{build}）")
+check(version == "1.6.19" and str(build) == "214",
+      f"本次版本应为 1.6.19（214），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -98,9 +98,6 @@ check("override func didReceiveMemoryWarning()" in receiver
       and "receiver.discardZeehoRenderCaches()" in receiver,
       "系统内存提醒未接入极核缓存清理")
 check("试清理一次画面缓存（测试）" in receiver, "手动测试清理入口缺失")
-check("ae6MemoryTimer" not in receiver and "AE6CachePressure" not in receiver,
-      "本批不应加入 AE6 定时内存监控")
-
 # 1.6.14：只读电池轻量包，只新增达锂/百衡和天邦达，沿用现有页面。
 bms_family = (root / "Sources/TDSCarKitCore/BMSFamily.swift").read_text(encoding="utf-8")
 bms_protocol = (root / "Sources/TDSCarKitCore/BMSReadOnlyProtocol.swift").read_text(encoding="utf-8")
@@ -209,6 +206,22 @@ check("reconnectPolicy = BMSReconnectPolicy()" in bms_client
       "手动操作后的重连状态清理缺失")
 check((root / "Tests/TDSCarKitCoreTests/BMSReconnectPolicyTests.swift").exists(),
       "陆行重连策略测试缺失")
+
+# 1.6.19：只给 AE6 Pro 每 10 秒看内存，达到持续偏高条件才清现有可重建缓存。
+memory_canvas = (root / "App/InstrumentVideoCanvas.swift").read_text(encoding="utf-8")
+check("struct AE6CachePressure" in memory_canvas and "footprintMiB >= 1200" in memory_canvas
+      and "now - lastTrim >= 90" in memory_canvas and "now - previousHigh <= 25" in memory_canvas
+      and "now - previousHigh >= 9" in memory_canvas,
+      "AE6 Pro 内存压力阈值或时间窗口缺失")
+check("withTimeInterval: 10, repeats: true" in receiver and "startAE6MemoryMonitorIfNeeded()" in receiver,
+      "AE6 Pro 每 10 秒检查未启动")
+check("private var isAE6ProMemoryWatch: Bool" in receiver and "outputMode == .zeehoAE6" in receiver,
+      "自动清理未限定在 AE6 Pro")
+check("self.receiver.discardZeehoRenderCaches()" in receiver
+      and "AE6 Pro 程序物理内存持续偏高" in receiver,
+      "自动清理未使用现有可重建缓存入口或未写记录")
+check("stopAE6MemoryMonitor()" in receiver and "ae6MemoryTimer?.invalidate()" in receiver,
+      "停止投屏或退出时未清理 AE6 Pro 定时器")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

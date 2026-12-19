@@ -367,6 +367,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     var zeehoAdaptiveAutoMatched = false
     /// 诊断：每 30 秒记录一次内存，定位 jetsam（用一会就被系统杀）。
     var memoryLogTimer: Timer?
+    /// 1.6.19：仅 AE6 Pro 持续高内存时自动清理可重建画面缓存。
+    private var ae6MemoryTimer: Timer?
+    private var ae6Pressure = AE6CachePressure()
     var waitsForExternalOutput: Bool {
         outputMode != .browser && outputMode != .carLife && outputMode != .airPlay
     }
@@ -729,6 +732,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var isZeehoAE3Model: Bool {
         zeehoDisplayModel?.contains("AE3") == true
             || recognizedZeehoModel?.contains("AE3") == true
+    }
+    private var isAE6ProMemoryWatch: Bool {
+        outputMode == .zeehoAE6
+            || zeehoDisplayModel?.contains("AE6 Pro") == true
+            || recognizedZeehoModel?.contains("AE6 Pro") == true
     }
 
     private var effectiveZeehoPreset: InstrumentFrameSize? {
@@ -1640,6 +1648,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     deinit {
+        ae6MemoryTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
     }
@@ -1648,9 +1657,38 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         guard running, outputMode.zeehoProfile != nil else { return }
+        if isAE6ProMemoryWatch { ae6Pressure.recordTrim(at: ProcessInfo.processInfo.systemUptime) }
         let footprint = ProjectionMemory.footprintMiB().map(String.init) ?? "-"
         log(CWL("系统内存提醒：清理极核画面缓存 · 程序物理内存 {1} MB", [footprint]))
         receiver.discardZeehoRenderCaches()
+    }
+
+    /// 1.6.19：只在 AE6 Pro 投屏时每 10 秒判断一次；停止、换车型或识别不符时立刻停表。
+    private func startAE6MemoryMonitorIfNeeded() {
+        ae6MemoryTimer?.invalidate()
+        ae6MemoryTimer = nil
+        guard running, isAE6ProMemoryWatch else { return }
+        ae6Pressure = AE6CachePressure()
+        let timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] timer in
+            guard let self, self.running, self.isAE6ProMemoryWatch else {
+                timer.invalidate()
+                self?.ae6MemoryTimer = nil
+                return
+            }
+            let footprint = ProjectionMemory.footprintMiB()
+            if self.ae6Pressure.shouldTrim(footprintMiB: footprint,
+                                           now: ProcessInfo.processInfo.systemUptime) {
+                self.log(CWL("AE6 Pro 程序物理内存持续偏高（{1} MB），请求清理画面缓存",
+                             [footprint.map(String.init) ?? "-"]))
+                self.receiver.discardZeehoRenderCaches()
+            }
+        }
+        ae6MemoryTimer = timer
+    }
+
+    private func stopAE6MemoryMonitor() {
+        ae6MemoryTimer?.invalidate()
+        ae6MemoryTimer = nil
     }
 
     /// Presets are listed on their own settings page; refresh it if it is open.
@@ -3032,6 +3070,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             zeehoTestNoteMeterData(huName: reportedName, sizeText: reportedSizeText)
         }
         if changed {
+            if running { startAE6MemoryMonitorIfNeeded() }
             reloadVisibleSettings()
             // 合并成一行，方便用户直接复制反馈「HUName + 上报尺寸 + 识别结果」。
             if let name = meterName, let size = meterSizeText {
@@ -5122,6 +5161,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             view.endEditing(true)
             prepareOutputGate()
             running = true
+            startAE6MemoryMonitorIfNeeded()
         rebuildModelMenu(); modeControl.isEnabled = false; setEditing(false)
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
             antBMS.setReceiving(true)
@@ -5168,6 +5208,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         view.endEditing(true)
         prepareOutputGate()
         running = true; modeControl.isEnabled = false; setEditing(false)
+        startAE6MemoryMonitorIfNeeded()
         antBMS.recordingVehicleName = headUnitOutput.selectedTitle
         antBMS.setReceiving(true)
         startButton.setTitle(CWL("停止接收"), for: .normal)
@@ -5322,6 +5363,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         running = false
+        stopAE6MemoryMonitor()
         rebuildModelMenu()
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil

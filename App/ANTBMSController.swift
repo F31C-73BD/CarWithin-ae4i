@@ -33,6 +33,7 @@ final class ANTBMSController: NSObject {
     private let bmsOverlay = BMSOverlayPresenter()
     private let bmsEnabledSwitch = UISwitch()
     private let bmsPosition = ChoiceMenu(items: ANTBMSCardConfiguration.Position.allCases.map(\.title))
+    private let bmsCardStyle = ChoiceMenu(items: ANTBMSCardConfiguration.Style.allCases.map(\.title))
     private let bmsCardSize = ChoiceMenu(items: ANTBMSCardConfiguration.Size.allCases.map(\.title))
     private let bmsCardBackground = ChoiceMenu(items: ANTBMSCardConfiguration.Background.allCases.map(\.title))
     private var bmsCardConfiguration = ANTBMSCardConfiguration()
@@ -77,14 +78,17 @@ final class ANTBMSController: NSObject {
         bmsEnabledSwitch.isOn = UserDefaults.standard.bool(forKey: "antBMSEnabled")
         bmsEnabledSwitch.addTarget(self, action: #selector(bmsSettingsChanged), for: .valueChanged)
         bmsPosition.addTarget(self, action: #selector(bmsCardAppearanceChanged), for: .valueChanged)
+        bmsCardStyle.addTarget(self, action: #selector(bmsCardAppearanceChanged), for: .valueChanged)
         bmsCardBackground.addTarget(self, action: #selector(bmsCardAppearanceChanged), for: .valueChanged)
         bmsCardConfiguration = ANTBMSCardConfiguration(
             savedFields: UserDefaults.standard.stringArray(forKey: "antBMSCardFields"),
             sizeRawValue: UserDefaults.standard.object(forKey: "antBMSCardSize") as? Int,
             positionRawValue: UserDefaults.standard.object(forKey: "antBMSPosition") as? Int,
-            backgroundRawValue: UserDefaults.standard.object(forKey: "antBMSCardBackground") as? Int)
+            backgroundRawValue: UserDefaults.standard.object(forKey: "antBMSCardBackground") as? Int,
+            styleRawValue: UserDefaults.standard.object(forKey: "antBMSCardStyle") as? Int)
         bmsCardSize.selectedSegmentIndex = bmsCardConfiguration.size.rawValue
         bmsPosition.selectedSegmentIndex = bmsCardConfiguration.position.rawValue
+        bmsCardStyle.selectedSegmentIndex = bmsCardConfiguration.style.rawValue
         bmsCardBackground.selectedSegmentIndex = bmsCardConfiguration.background.rawValue
         bmsCardSize.addTarget(self, action: #selector(bmsCardSizeChanged), for: .valueChanged)
         for field in ANTBMSCardConfiguration.Field.allCases {
@@ -128,6 +132,7 @@ final class ANTBMSController: NSObject {
     }
 
     @objc private func bmsCardAppearanceChanged() {
+        bmsCardConfiguration.style = ANTBMSCardConfiguration.Style(rawValue: bmsCardStyle.selectedSegmentIndex) ?? .classic
         bmsCardConfiguration.position = ANTBMSCardConfiguration.Position(rawValue: bmsPosition.selectedSegmentIndex) ?? .topRight
         bmsCardConfiguration.background = ANTBMSCardConfiguration.Background(rawValue: bmsCardBackground.selectedSegmentIndex) ?? .standard
         saveBMSCardConfiguration()
@@ -138,6 +143,7 @@ final class ANTBMSController: NSObject {
         UserDefaults.standard.set(bmsCardConfiguration.size.rawValue, forKey: "antBMSCardSize")
         UserDefaults.standard.set(bmsCardConfiguration.position.rawValue, forKey: "antBMSPosition")
         UserDefaults.standard.set(bmsCardConfiguration.background.rawValue, forKey: "antBMSCardBackground")
+        UserDefaults.standard.set(bmsCardConfiguration.style.rawValue, forKey: "antBMSCardStyle")
         refreshBMS()
         reloadVisibleSettings()
     }
@@ -146,8 +152,17 @@ final class ANTBMSController: NSObject {
         bmsCardConfiguration = ANTBMSCardConfiguration(savedFields: fields.map(\.rawValue),
             sizeRawValue: bmsCardConfiguration.size.rawValue,
             positionRawValue: bmsCardConfiguration.position.rawValue,
-            backgroundRawValue: bmsCardConfiguration.background.rawValue)
+            backgroundRawValue: bmsCardConfiguration.background.rawValue,
+            styleRawValue: bmsCardConfiguration.style.rawValue)
         for (field, control) in bmsFieldSwitches { control.isOn = bmsCardConfiguration.fields.contains(field) }
+        saveBMSCardConfiguration()
+    }
+
+    private func applyNinebotCorner() {
+        bmsCardConfiguration.useNinebotCorner()
+        bmsCardStyle.selectedSegmentIndex = bmsCardConfiguration.style.rawValue
+        bmsCardSize.selectedSegmentIndex = bmsCardConfiguration.size.rawValue
+        bmsPosition.selectedSegmentIndex = bmsCardConfiguration.position.rawValue
         saveBMSCardConfiguration()
     }
 
@@ -390,7 +405,11 @@ final class ANTBMSController: NSObject {
         bmsCardPreview.update(reading: bmsClient.freshReading, configuration: bmsCardConfiguration,
                              aspectRatio: aspectRatio, family: bmsClient.selectedFamily)
         return page("BMS 卡片显示") { [unowned self] in
-            var sections = [SettingsSection("布局", footer: "修改后立即同步到手机、九号 4.3/5/7 寸和极核 5/6.2 寸投屏，并自动保存。卡片最多两行；减少显示项可留出更多地图空间。", [
+            var sections = [SettingsSection("布局", footer: "修改后立即同步到手机、九号 4.3/5/7 寸和极核 5/6.2 寸投屏，并自动保存。经典两行样式保持原样；竖版卡片把第一项显示为大字，其余字段逐行排列。", [
+                .action(CWL("九号右下角"), icon: ("rectangle.bottomthird.inset.filled", .systemBlue)) { [unowned self] in
+                    self.applyNinebotCorner()
+                },
+                .control(CWL("卡片样式"), self.bmsCardStyle),
                 .control("字号", self.bmsCardSize),
                 .control("显示位置", self.bmsPosition),
                 .control("背景", self.bmsCardBackground),

@@ -36,6 +36,7 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
         public var title: String { ["小", "中", "大"][rawValue] }
         /// Both compositors use this fraction of their video width.
         public var widthFraction: Double { [0.36, 0.46, 0.58][rawValue] }
+        public var verticalWidthFraction: Double { [0.14, 0.17, 0.21][rawValue] }
     }
 
     /// Keep the two original right-side values so existing preferences migrate.
@@ -52,15 +53,23 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
         public var opacity: Double { [0.45, 0.86, 1][rawValue] }
     }
 
+    /// 1.6.16：经典两行保持原样，竖版卡片用于窄而高的右下角布局。
+    public enum Style: Int, CaseIterable, Sendable {
+        case classic, vertical
+        public var title: String { [CWL("经典两行"), CWL("竖版卡片")][rawValue] }
+    }
+
     public static let compactFields: [Field] = [.charge, .voltage, .cellDelta]
     public private(set) var fields: [Field]
     public var size: Size
     public var position: Position
     public var background: Background
+    public var style: Style
 
     /// Missing/invalid saved preferences preserve the original six-field card.
     public init(savedFields: [String]? = nil, sizeRawValue: Int? = nil,
-                positionRawValue: Int? = nil, backgroundRawValue: Int? = nil) {
+                positionRawValue: Int? = nil, backgroundRawValue: Int? = nil,
+                styleRawValue: Int? = nil) {
         var seen = Set<Field>()
         let normalized = (savedFields?.compactMap(Field.init(rawValue:)) ?? Field.allCases)
             .filter { seen.insert($0).inserted }
@@ -68,6 +77,31 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
         size = sizeRawValue.flatMap(Size.init(rawValue:)) ?? .medium
         position = positionRawValue.flatMap(Position.init(rawValue:)) ?? .topRight
         background = backgroundRawValue.flatMap(Background.init(rawValue:)) ?? .standard
+        style = styleRawValue.flatMap(Style.init(rawValue:)) ?? .classic
+    }
+
+    /// First displayed field stays the large value; later fields keep their saved order.
+    public mutating func useNinebotCorner() {
+        style = .vertical
+        size = .medium
+        position = .bottomRight
+    }
+
+    /// Top-left frame shared by phone preview, bitmap overlay and both video compositors.
+    public func overlayFrame(in bounds: CGRect, imageSize: CGSize) -> CGRect {
+        guard bounds.width > 0, bounds.height > 0, imageSize.width > 0, imageSize.height > 0 else { return .zero }
+        let margin = min(max(6, bounds.width * 0.007), min(bounds.width, bounds.height) / 4)
+        let targetWidth = style == .vertical
+            ? min(bounds.width * CGFloat(size.verticalWidthFraction), bounds.height * 0.32)
+            : bounds.width * CGFloat(size.widthFraction)
+        let scale = min(targetWidth / imageSize.width,
+                        (bounds.height - 2 * margin) / imageSize.height,
+                        (bounds.width - 2 * margin) / imageSize.width)
+        let width = imageSize.width * scale
+        let height = imageSize.height * scale
+        let x = bounds.minX + margin + (position.isAtRight ? bounds.width - 2 * margin - width : 0)
+        let y = bounds.minY + margin + (position.isAtTop ? 0 : bounds.height - 2 * margin - height)
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     /// Keep at least one metric visible, preserving the user's preferred order.

@@ -120,14 +120,8 @@ final class InstrumentVideoCanvas {
             y: (bounds.height - scaled.extent.height) / 2))
         let canvas = positioned.composited(over: CIImage(color: .black)).cropped(to: bounds)
         guard let bmsOverlay else { return canvas }
-        let overlayWidth = bounds.width * CGFloat(bmsConfiguration.size.widthFraction)
-        let factor = overlayWidth / bmsOverlay.extent.width
-        let scaledOverlay = bmsOverlay.transformed(by: CGAffineTransform(scaleX: factor, y: factor))
-        let margin = max(6, bounds.width * 0.007)
-        let overlay = scaledOverlay.transformed(by: CGAffineTransform(
-            translationX: bmsConfiguration.position.isAtRight ? bounds.maxX - margin - scaledOverlay.extent.width : margin,
-            y: bmsConfiguration.position.isAtTop ? bounds.maxY - margin - scaledOverlay.extent.height : margin))
-        return overlay.composited(over: canvas).cropped(to: bounds)
+        return BMSVideoCompositor.composite(bmsOverlay, configuration: bmsConfiguration,
+                                            over: canvas, in: bounds)
     }
 }
 

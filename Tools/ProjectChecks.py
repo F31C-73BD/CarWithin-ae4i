@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.15" and str(build) == "210",
-      f"本次版本应为 1.6.15（210），实际 {version}（{build}）")
+check(version == "1.6.16" and str(build) == "211",
+      f"本次版本应为 1.6.16（211），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -150,6 +150,30 @@ check("private let browserMapSwitch" in receiver and '"browserInstrumentMap"' in
       "设置页副屏纯地图开关未接入启动配置")
 check("副屏纯地图" in receiver and "browserMapSwitch.isEnabled = !running" in receiver,
       "副屏开关入口或运行中禁用缺失")
+
+# 1.6.16：只做电池卡片竖版和九号右下角预设，旧默认不变。
+battery_card = (root / "Sources/TDSCarKitCore/ANTBMSCardConfiguration.swift").read_text(encoding="utf-8")
+battery_overlay = (root / "App/BMSOverlay.swift").read_text(encoding="utf-8")
+battery_preview = (root / "App/BMSCardPreviewView.swift").read_text(encoding="utf-8")
+battery_controller = (root / "App/ANTBMSController.swift").read_text(encoding="utf-8")
+check("public enum Style: Int, CaseIterable, Sendable" in battery_card
+      and "case classic, vertical" in battery_card, "电池卡片样式缺失")
+check("public var style: Style" in battery_card and "style = styleRawValue.flatMap(Style.init(rawValue:)) ?? .classic" in battery_card,
+      "旧卡片默认必须是经典两行")
+check("func useNinebotCorner()" in battery_card
+      and "style = .vertical" in battery_card and "position = .bottomRight" in battery_card,
+      "九号右下角预设缺失")
+check("func overlayFrame(in bounds: CGRect, imageSize: CGSize)" in battery_card,
+      "竖版卡片摆放范围缺失")
+check("renderVertical" in battery_overlay and "BMSOverlayImageView" in battery_overlay,
+      "竖版卡片绘制或预览布局缺失")
+check("configuration.overlayFrame(in: bounds" in battery_preview,
+      "卡片预览未使用统一摆放范围")
+check("九号右下角" in battery_controller and "applyNinebotCorner" in battery_controller
+      and '"antBMSCardStyle"' in battery_controller,
+      "电池卡片的样式保存或九号右下角入口缺失")
+check("browserInstrumentMap" not in battery_overlay and "mapCard" not in battery_controller,
+      "本包不应加入浏览器电池浮层")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

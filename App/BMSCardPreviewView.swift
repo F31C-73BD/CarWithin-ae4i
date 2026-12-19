@@ -16,6 +16,7 @@ final class BMSCardPreviewView: UIView {
     private var aspectConstraint: NSLayoutConstraint?
     private var renderedText: [String]?
     private var renderedBackground: ANTBMSCardConfiguration.Background?
+    private var renderedStyle: ANTBMSCardConfiguration.Style?
 
     func update(reading: ANTBMSReading?, configuration: ANTBMSCardConfiguration, aspectRatio: CGFloat, family: BMSFamily? = nil) {
         if self.configuration != configuration { self.configuration = configuration }
@@ -23,8 +24,8 @@ final class BMSCardPreviewView: UIView {
         var previewReading = reading ?? Self.example
         if reading == nil, let family { previewReading.family = family }
         let text = configuration.lines(for: previewReading)
-        if renderedText != text || renderedBackground != configuration.background {
-            renderedText = text; renderedBackground = configuration.background
+        if renderedText != text || renderedBackground != configuration.background || renderedStyle != configuration.style {
+            renderedText = text; renderedBackground = configuration.background; renderedStyle = configuration.style
             image = BMSOverlayPresenter.preview(previewReading, configuration: configuration)
         }
         accessibilityValue = (reading == nil ? "示例数据，非实时读数。" : "实时数据。")
@@ -61,12 +62,7 @@ final class BMSCardPreviewView: UIView {
         route.addLine(to: CGPoint(x: bounds.width * 0.68, y: 0))
         UIColor.systemBlue.withAlphaComponent(0.7).setStroke(); route.lineWidth = 5; route.lineJoinStyle = .round; route.stroke()
         guard let image else { return }
-        let width = bounds.width * CGFloat(configuration.size.widthFraction)
-        let height = width * CGFloat(image.height) / CGFloat(image.width)
-        let margin: CGFloat = 6
-        UIImage(cgImage: image).draw(in: CGRect(
-            x: configuration.position.isAtRight ? bounds.width - margin - width : margin,
-            y: configuration.position.isAtTop ? margin : bounds.height - margin - height,
-            width: width, height: height))
+        let frame = configuration.overlayFrame(in: bounds, imageSize: CGSize(width: image.width, height: image.height))
+        UIImage(cgImage: image).draw(in: frame)
     }
 }

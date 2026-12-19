@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.16" and str(build) == "211",
-      f"本次版本应为 1.6.16（211），实际 {version}（{build}）")
+check(version == "1.6.17" and str(build) == "212",
+      f"本次版本应为 1.6.17（212），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -174,6 +174,23 @@ check("九号右下角" in battery_controller and "applyNinebotCorner" in batter
       "电池卡片的样式保存或九号右下角入口缺失")
 check("browserInstrumentMap" not in battery_overlay and "mapCard" not in battery_controller,
       "本包不应加入浏览器电池浮层")
+
+# 1.6.17：浏览器电池卡片只随副屏纯地图开启，推最新卡片且不拦截触摸。
+video_server = (root / "App/VideoOutputServer.swift").read_text(encoding="utf-8")
+browser_page = (root / "App/BrowserReceiverPage.swift").read_text(encoding="utf-8")
+check("mapEnabled: Bool = false" in video_server and "self?.mapEnabled = mapEnabled" in video_server,
+      "浏览器卡片开关未接入视频输出")
+check("func updateMapCard" in video_server and "func sendMapCard" in video_server
+      and "sendMapCard(to: [client])" in video_server,
+      "浏览器卡片推送或新连接补发缺失")
+check("self.videoOutput.updateMapCard(image, configuration: configuration)" in native,
+      "电池卡片变化未传给浏览器输出")
+check("mapEnabled: configuration.externalMapEnabled" in native,
+      "浏览器卡片未限定在副屏纯地图开关")
+check("if(m.type==='mapCard')" in browser_page and "function updateMapCard" in browser_page
+      and "pointer-events:none" in browser_page and "updateMapCard({})" in browser_page,
+      "浏览器卡片图层或清空逻辑缺失")
+check("1.0.3-" in browser_page, "浏览器页面版本未更新以重载旧页面")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.2-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.3-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -319,7 +319,9 @@ function connect(){
  ws.onclose=()=>restart('连接已断开',false);ws.onerror=()=>{};
 }
 function onText(m){
+ if(m.type==='mapCard'){updateMapCard(m);return}
  if(m.type==='hello'){
+  updateMapCard({});
   if(m.page!==PAGE_VERSION){location.reload();return}
   if(PERF[m.perf]){perfMode=m.perf;P=PERF[m.perf]}
   showTouches=!!m.showTouches;audioOffered=!!m.audio;ensureAudioPlayback();
@@ -603,6 +605,24 @@ function picture(){
  const vw=(useWebCodecs?view.width:video.videoWidth)||16,vh=(useWebCodecs?view.height:video.videoHeight)||9;
  const s=Math.min(r.width/vw,r.height/vh),w=vw*s,h=vh*s;return{x0:r.left+(r.width-w)/2,y0:r.top+(r.height-h)/2,w,h}
 }
+const mapCard=document.createElement('img');
+mapCard.style.cssText='position:fixed;pointer-events:none;display:none';
+document.querySelector('main').appendChild(mapCard);
+let cardRect;
+function positionCard(){
+ if(!cardRect)return;
+ const p=picture(),[x,y,w,h]=cardRect;
+ Object.assign(mapCard.style,{left:(p.x0+p.w*x)+'px',top:(p.y0+p.h*y)+'px',
+  width:p.w*w+'px',height:p.h*h+'px',display:'block'});
+}
+function updateMapCard(m){
+ cardRect=Array.isArray(m.rect)&&m.rect.length===4?m.rect:null;
+ if(!cardRect||!m.png){mapCard.style.display='none';return}
+ mapCard.src='data:image/png;base64,'+m.png;
+ positionCard();
+}
+window.addEventListener('resize',positionCard);
+video.addEventListener('resize',positionCard);
 function sendFingers(){
  const p=picture(),points=[];
  for(const f of fingers.values())points.push({id:f.id,x:Math.max(0,Math.min(1,(f.cx-p.x0)/p.w)),y:Math.max(0,Math.min(1,(f.cy-p.y0)/p.h))});

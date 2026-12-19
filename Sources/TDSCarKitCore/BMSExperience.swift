@@ -6,6 +6,31 @@ public enum BMSConnectionPhase: Equatable {
     case receiving, reconnecting, needsAccess, needsFamily, bluetoothUnavailable
 }
 
+/// 1.6.18：陆行断开后优先等一次新广播再连，避免粘着旧蓝牙连接反复重试。
+struct BMSReconnectPolicy {
+    enum Action { case waitForDisconnect, rescan, connect }
+    private var pendingScan: UUID?
+
+    mutating func disconnected(id: UUID, family: BMSFamily) {
+        pendingScan = family == .luxing ? id : nil
+    }
+
+    mutating func action(id: UUID, family: BMSFamily, disconnectAge: TimeInterval?) -> Action {
+        if id != pendingScan || family != .luxing { pendingScan = nil }
+        if let age = disconnectAge, age < 3 || (family != .ant && family != .luxing) {
+            return .waitForDisconnect
+        }
+        return pendingScan == id ? .rescan : .connect
+    }
+
+    /// A matching advertisement or the end of that scan clears the rescan gate once.
+    mutating func finishScan(id: UUID, family: BMSFamily) -> Bool {
+        guard family == .luxing, pendingScan == id else { return false }
+        pendingScan = nil
+        return true
+    }
+}
+
 public struct BMSConnectionPresentation: Equatable {
     public enum Tone: Equatable { case neutral, working, good, attention }
     public enum Action: Equatable { case enable, scan, retry, access, family, settings, none }

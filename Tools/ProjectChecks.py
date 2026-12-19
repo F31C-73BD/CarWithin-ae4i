@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.17" and str(build) == "212",
-      f"本次版本应为 1.6.17（212），实际 {version}（{build}）")
+check(version == "1.6.18" and str(build) == "213",
+      f"本次版本应为 1.6.18（213），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -191,6 +191,24 @@ check("if(m.type==='mapCard')" in browser_page and "function updateMapCard" in b
       and "pointer-events:none" in browser_page and "updateMapCard({})" in browser_page,
       "浏览器卡片图层或清空逻辑缺失")
 check("1.0.3-" in browser_page, "浏览器页面版本未更新以重载旧页面")
+
+# 1.6.18：只给陆行加先重扫再重连，手动停止/换板型清策略。
+bms_experience = (root / "Sources/TDSCarKitCore/BMSExperience.swift").read_text(encoding="utf-8")
+bms_client = (root / "App/ANTBMSClient.swift").read_text(encoding="utf-8")
+check("struct BMSReconnectPolicy" in bms_experience and "pendingScan = family == .luxing ? id : nil" in bms_experience,
+      "陆行重连策略缺失或作用范围过宽")
+check("reconnectPolicy.action(id:id,family:family" in bms_client
+      and "reconnectPolicy.finishScan(id:id,family:self.selectedFamily)" in bms_client
+      and "reconnectPolicy.finishScan(id:item.identifier,family:selectedFamily)" in bms_client,
+      "陆行重扫判定或重连接线缺失")
+check("陆行连接已清理，下次重连先重新扫描已选设备" in bms_client
+      and "陆行重扫超时，尝试按已保存的设备标识连接" in bms_client,
+      "陆行重连清理或超时回退记录缺失")
+check("reconnectPolicy = BMSReconnectPolicy()" in bms_client
+      and "private var disconnecting: [UUID: TimeInterval]" in bms_client,
+      "手动操作后的重连状态清理缺失")
+check((root / "Tests/TDSCarKitCoreTests/BMSReconnectPolicyTests.swift").exists(),
+      "陆行重连策略测试缺失")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

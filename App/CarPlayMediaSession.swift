@@ -11,6 +11,8 @@ final class CarPlayMediaSession {
     private let secret: SymmetricKey
     private let peerAddress: String
     private let useUptimeClock: Bool
+    private let tracksOpeningPicture: Bool
+    private var openingPictureLogged = false
     private var eventListener: MediaTCPListener?
     private var mapListener: MediaTCPListener?
     private var mapConnection: MediaTCPConnection?
@@ -38,10 +40,11 @@ final class CarPlayMediaSession {
     /// 1.6.11：只读诊断标记，收到手机真正的视频画面请求时通知一次。
     var onVideoStreamRequested: (() -> Void)?
     init(queue: DispatchQueue, secret: SymmetricKey, peerAddress: String, audioEnabled: Bool, hevc: Bool,
-         useUptimeClock: Bool = false) {
+         useUptimeClock: Bool = false, tracksOpeningPicture: Bool = false) {
         self.queue = queue; self.secret = secret; self.peerAddress = peerAddress
         self.audioEnabled = audioEnabled; self.hevc = hevc
         self.useUptimeClock = useUptimeClock
+        self.tracksOpeningPicture = tracksOpeningPicture
     }
     func setup(_ data: Data) throws -> Data {
         guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
@@ -92,7 +95,9 @@ final class CarPlayMediaSession {
                     onVideoStreamRequested?()
                 }
                 video?.stop(); video = nil; videoListener?.stop()
-                screen = ScreenStream(secret: secret, connectionID: connectionID.uint64Value)
+                screen = ScreenStream(secret: secret, connectionID: connectionID.uint64Value,
+                                      tracksOpeningPicture: tracksOpeningPicture)
+                openingPictureLogged = false
                 videoPackets = 0
                 videoBytes = 0
                 let listener = try MediaTCPListener(queue: queue, peerAddress: peerAddress); videoListener = listener
@@ -112,6 +117,10 @@ final class CarPlayMediaSession {
                                     self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节）", [String(describing: screen.codec.displayName), String(describing: self.videoPackets), String(describing: unit.count)]))
                                 }
                                 self.onVideo?(unit, screen.codec)
+                            }
+                            if self.tracksOpeningPicture, screen.hasOpeningPicture, !self.openingPictureLogged {
+                                self.openingPictureLogged = true
+                                self.onLog?(CWL("[EXP] iOS 16 启动：第一张完整画面已到"))
                             }
                         } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
                     }
@@ -214,13 +223,14 @@ final class CarPlayMediaSession {
     }
 
     private func armFirstVideoRecovery() {
-        guard let video, videoPackets == 0 else { return }
+        guard let video, videoPackets == 0 || (tracksOpeningPicture && screen?.hasOpeningPicture == false) else { return }
         recoverFirstVideoUnit(on: video, attempt: 1)
     }
 
     private func recoverFirstVideoUnit(on connection: MediaTCPConnection, attempt: Int) {
         queue.asyncAfter(deadline: .now() + (attempt == 1 ? 2 : 3)) { [weak self, weak connection] in
-            guard let self, let connection, self.video === connection, self.videoPackets == 0 else { return }
+            guard let self, let connection, self.video === connection,
+                  self.videoPackets == 0 || (self.tracksOpeningPicture && self.screen?.hasOpeningPicture == false) else { return }
             let sent = self.requestKeyFrame()
             self.onLog?(CWL("等待首帧：视频 TCP 已读 {1} 字节，第 {2} 次关键帧请求{3}", [String(describing: self.videoBytes), String(describing: attempt), String(describing: sent ? CWL("已发送") : CWL("未发送"))]))
             if attempt < 2 { self.recoverFirstVideoUnit(on: connection, attempt: attempt + 1) }

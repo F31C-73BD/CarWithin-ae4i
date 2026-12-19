@@ -8,9 +8,13 @@ public final class ScreenStream {
     private var buffer = Data()
     private var counter: UInt64 = 0
     private var failed = false
+    private let tracksOpeningPicture: Bool
+    private var openingParameters = VideoParameterSets(codec: .h264)
+    public private(set) var hasOpeningPicture = false
     /// Codec announced by the most recent configuration record. H.264 until one arrives.
     public private(set) var codec: VideoCodec = .h264
-    public init(secret: SymmetricKey, connectionID: UInt64) {
+    public init(secret: SymmetricKey, connectionID: UInt64, tracksOpeningPicture: Bool = false) {
+        self.tracksOpeningPicture = tracksOpeningPicture
         key = PairVerify.derive(secret, salt: "DataStream-Salt\(connectionID)", info: "DataStream-Output-Encryption-Key")
     }
     /// Each returned access unit is Annex-B, including parameter-set configuration units.
@@ -32,7 +36,15 @@ public final class ScreenStream {
                     for shift in stride(from: 0, through: 56, by: 8) { nonce.append(UInt8(truncatingIfNeeded: counter >> shift)) }
                     let box = try ChaChaPoly.SealedBox(nonce: .init(data: nonce), ciphertext: body.dropLast(16), tag: body.suffix(16))
                     let plain = try ChaChaPoly.open(box, using: key, authenticating: header)
-                    counter += 1; result.append(try Self.annexB(plain))
+                    let picture = try Self.annexB(plain)
+                    counter += 1
+                    if tracksOpeningPicture && !hasOpeningPicture && !picture.isEmpty {
+                        let units = try AnnexB.units(in: picture)
+                        for unit in units { openingParameters.absorb(unit) }
+                        hasOpeningPicture = openingParameters.isComplete && units.contains(where: codec.isRandomAccess)
+                        if hasOpeningPicture { openingParameters = VideoParameterSets(codec: codec) }
+                    }
+                    result.append(picture)
                 case 1:
                     // iOS can send a header-only configuration record before the next
                     // real codec configuration. Keep the previous codec and stream open.
@@ -44,7 +56,12 @@ public final class ScreenStream {
                         let prefix = body.prefix(24).map { String(format: "%02x", $0) }.joined()
                         throw ProtocolError.malformed(CWL("{1}（配置记录 {2} 字节：{3}）", [String(describing: error.localizedDescription), String(describing: body.count), String(describing: prefix)]))
                     }
-                    self.codec = parsed.0; result.append(parsed.1)
+                    self.codec = parsed.0
+                    if tracksOpeningPicture && !hasOpeningPicture {
+                        openingParameters = VideoParameterSets(codec: codec)
+                        for unit in try AnnexB.units(in: parsed.1) { openingParameters.absorb(unit) }
+                    }
+                    result.append(parsed.1)
                 default: break // Timing/extension records have no picture data.
                 }
             }

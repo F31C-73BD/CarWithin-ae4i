@@ -529,6 +529,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let followReportedSizeSwitch = UISwitch()
     private let zeehoAE5iCompactSwitch = UISwitch()
     private let localCarPlayIOS16UptimeSwitch = UISwitch()
+    private let localCarPlayIOS16OpeningSwitch = UISwitch()
     private var pendingAutoStartReason: String?
     private var performingAutoStart = false
     private var autoWakeStartPending = false
@@ -721,6 +722,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private static let zeehoAE5iCompactSourceKey = "zeehoAE5iCompactSource"
     private static let localCarPlayIOS16UptimeKey = "localCarPlayIOS16UptimeClock"
+    private static let localCarPlayIOS16OpeningKey = "localCarPlayIOS16OpeningRecovery"
     private var zeehoAE5iCompactSourceEnabled: Bool {
         UserDefaults.standard.bool(forKey: Self.zeehoAE5iCompactSourceKey)
     }
@@ -3860,6 +3862,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.usesLocalIOS16UptimeClock = modeControl.selectedSegmentIndex == 1
             && ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 16
             && UserDefaults.standard.bool(forKey: Self.localCarPlayIOS16UptimeKey)
+        config.usesLocalIOS16OpeningRecovery = modeControl.selectedSegmentIndex == 1
+            && ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 16
+            && UserDefaults.standard.bool(forKey: Self.localCarPlayIOS16OpeningKey)
         config.rightHandDrive = driveControl.selectedSegmentIndex == 1
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
@@ -5459,6 +5464,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("[EXP] 本机 CarPlay 对时改用开机计时（仅 iOS 16）：{1}", [onOffText(enabled)]))
     }
 
+    /// 1.6.20 实验（默认关）：16 版系统启动时跟踪完整开头画面，必要时按原时点补要。
+    @objc private func localCarPlayIOS16OpeningChanged() {
+        let enabled = localCarPlayIOS16OpeningSwitch.isOn
+        UserDefaults.standard.set(enabled, forKey: Self.localCarPlayIOS16OpeningKey)
+        log(CWL("[EXP] iOS 16 启动补关键画面（仅本机 CarPlay）：{1}", [onOffText(enabled)]))
+    }
+
     /// 1.6.7 实验：诊断重连换车辆身份（默认关，只影响诊断）。
     @objc private func diagnosticFreshIdentityChanged() {
         UserDefaults.standard.set(diagnosticFreshIdentitySwitch.isOn, forKey: "diagnosticFreshIdentity")
@@ -5937,6 +5949,8 @@ extension ReceiverViewController {
         zeehoAE5iCompactSwitch.addTarget(self, action: #selector(zeehoAE5iCompactSourceChanged), for: .valueChanged)
         localCarPlayIOS16UptimeSwitch.isOn = UserDefaults.standard.bool(forKey: Self.localCarPlayIOS16UptimeKey)
         localCarPlayIOS16UptimeSwitch.addTarget(self, action: #selector(localCarPlayIOS16UptimeChanged), for: .valueChanged)
+        localCarPlayIOS16OpeningSwitch.isOn = UserDefaults.standard.bool(forKey: Self.localCarPlayIOS16OpeningKey)
+        localCarPlayIOS16OpeningSwitch.addTarget(self, action: #selector(localCarPlayIOS16OpeningChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "didApplyDefaultBaselineProfile") {
             // 统一默认编码档位为 Baseline：删掉旧选择，让默认值生效（仍可手动改成 Main）。
@@ -8953,6 +8967,9 @@ extension ReceiverViewController {
             zeehoRows.insert(.control(CWL("本机对时改用开机计时（iOS 16 实验）"),
                                       icon: ("clock.arrow.circlepath", .systemBlue),
                                       localCarPlayIOS16UptimeSwitch), at: 4)
+            zeehoRows.insert(.control(CWL("iOS 16 启动补关键画面（实验）"),
+                                      icon: ("play.rectangle", .systemIndigo),
+                                      localCarPlayIOS16OpeningSwitch), at: 5)
         }
         if running, outputMode.zeehoProfile != nil {
             zeehoRows.append(.action(CWL("试清理一次画面缓存（测试）"), icon: ("trash", .systemRed)) { [unowned self] in

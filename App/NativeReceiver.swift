@@ -374,6 +374,9 @@ final class NativeReceiver {
                     switch update {
                     case .ready:
                         self.log(CWL("收到控制连接"))
+                        if configuration.usesLocalIOS16OpeningRecovery {
+                            self.log(CWL("[EXP] iOS 16 启动：控制连接已建立"))
+                        }
                         ProtocolTrace.shared.record(direction: "MARK", port: 7000, data: Data("CarPlay 控制连接就绪".utf8))
                         DispatchQueue.main.async { [weak self] in
                             self?.onControlConnected?()
@@ -634,9 +637,13 @@ final class NativeReceiver {
             if state.media == nil {
                 let media = CarPlayMediaSession(queue: queue, secret: secret, peerAddress: state.peerAddress,
                                                 audioEnabled: configuration.audioEnabled, hevc: configuration.videoCodec == .h265,
-                                                useUptimeClock: configuration.usesLocalIOS16UptimeClock)
+                                                useUptimeClock: configuration.usesLocalIOS16UptimeClock,
+                                                tracksOpeningPicture: configuration.usesLocalIOS16OpeningRecovery)
                 media.onLog = { [weak self] in self?.log($0) }
                 media.onVideoStreamRequested = { [weak self] in
+                    if configuration.usesLocalIOS16OpeningRecovery {
+                        self?.log(CWL("[EXP] iOS 16 启动：收到视频画面请求"))
+                    }
                     DispatchQueue.main.async { self?.onCarPlayVideoStreamRequested?() }
                 }
                 if configuration.browserAudio {
@@ -715,6 +722,9 @@ final class NativeReceiver {
         case ("RECORD", _):
             guard state.media != nil else { throw ProtocolError.malformed(CWL("在 SETUP 前收到 RECORD")) }
             log(CWL("已接受 CarPlay RECORD，正在等待视频"))
+            if configuration.usesLocalIOS16OpeningRecovery {
+                log(CWL("[EXP] iOS 16 启动：播放开始已接受"))
+            }
             DispatchQueue.main.async { [weak self] in self?.onCarPlayStage?(3) }
             return RTSPResponse()
         case ("POST", "/pair-setup"):

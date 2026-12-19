@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.19" and str(build) == "214",
-      f"本次版本应为 1.6.19（214），实际 {version}（{build}）")
+check(version == "1.6.20" and str(build) == "215",
+      f"本次版本应为 1.6.20（215），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -222,6 +222,28 @@ check("self.receiver.discardZeehoRenderCaches()" in receiver
       "自动清理未使用现有可重建缓存入口或未写记录")
 check("stopAE6MemoryMonitor()" in receiver and "ae6MemoryTimer?.invalidate()" in receiver,
       "停止投屏或退出时未清理 AE6 Pro 定时器")
+
+# 1.6.20：16 版启动补要实验默认关，只跟踪完整开头画面并在原时点补要两次。
+ios16_stream = (root / "Sources/TDSCarKitCore/ScreenStream.swift").read_text(encoding="utf-8")
+ios16_media = (root / "App/CarPlayMediaSession.swift").read_text(encoding="utf-8")
+check("var usesLocalIOS16OpeningRecovery = false" in config,
+      "16 版启动补要实验必须默认关闭")
+check("tracksOpeningPicture: Bool = false" in ios16_stream and "hasOpeningPicture" in ios16_stream
+      and "openingParameters.isComplete && units.contains(where: codec.isRandomAccess)" in ios16_stream,
+      "完整开头画面跟踪缺失")
+check("tracksOpeningPicture: Bool = false" in ios16_media
+      and "self.videoPackets == 0 || (self.tracksOpeningPicture && self.screen?.hasOpeningPicture == false)" in ios16_media,
+      "原来两次补要时点未接入完整开头画面判断")
+check("tracksOpeningPicture: configuration.usesLocalIOS16OpeningRecovery" in native,
+      "接收器未传入启动补要实验开关")
+check("localCarPlayIOS16OpeningKey" in receiver and "iOS 16 启动补关键画面（实验）" in receiver
+      and "operatingSystemVersion.majorVersion == 16" in receiver and "modeControl.selectedSegmentIndex == 1" in receiver,
+      "16 版启动补要独立开关或适用条件缺失")
+check("[EXP] iOS 16 启动：控制连接已建立" in native and "[EXP] iOS 16 启动：播放开始已接受" in native
+      and "[EXP] iOS 16 启动：收到视频画面请求" in native and "[EXP] iOS 16 启动：第一张完整画面已到" in ios16_media,
+      "启动阶段记录缺失")
+check("struct VerifiedMediaStreams" not in ios16_media and "SameDeviceProbe" not in ios16_media,
+      "本包不应改配对验证或同一设备探测")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

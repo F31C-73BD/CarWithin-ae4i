@@ -20,6 +20,8 @@ struct ReceiverConfiguration {
     var externalMapEnabled = false
     /// 1.6.11 实验（默认关）：iOS 16 本机 CarPlay 对时改用开机计时。
     var usesLocalIOS16UptimeClock = false
+    /// 1.6.20：独立实验，默认关闭；只在 iOS 16 本机 CarPlay 跟踪开头完整画面。
+    var usesLocalIOS16OpeningRecovery = false
     var airPlayStreamID: UUID?
     var rightHandDrive = false
     var videoOutputPort: UInt16?

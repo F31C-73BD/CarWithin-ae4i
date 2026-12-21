@@ -28,6 +28,8 @@ final class BackgroundKeepAlive: @unchecked Sendable {
     private var interruptionTask: UIBackgroundTaskIdentifier = .invalid
 
     var isRunning: Bool { stateLock.withLock { runningFlag } }
+    /// 1.6.23：静音播放是否真的还在响；必须串行队列读取，不能只看 runningFlag。
+    var isPlaying: Bool { queue.sync { player?.isPlaying == true } }
     var onLog: ((String) -> Void)?
 
     private static let lock = NSLock()
@@ -41,6 +43,14 @@ final class BackgroundKeepAlive: @unchecked Sendable {
 
     @discardableResult
     func start() -> Bool {
+        if stateLock.withLock({ runningFlag }) {
+            // 切路由可能刚把静音播放停掉，不能等下一次 1 秒看门狗或挂起后才处理。
+            return queue.sync {
+                guard isRunning else { return false }
+                if player?.isPlaying != true { revive(reason: CWL("检测到静音播放已停止")) }
+                return player?.isPlaying == true
+            }
+        }
         let shouldStart = stateLock.withLock { () -> Bool in
             guard !runningFlag else { return false }
             runningFlag = true

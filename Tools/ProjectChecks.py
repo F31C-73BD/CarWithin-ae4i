@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.22" and str(build) == "217",
-      f"本次版本应为 1.6.22（217），实际 {version}（{build}）")
+check(version == "1.6.23" and str(build) == "218",
+      f"本次版本应为 1.6.23（218），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -308,6 +308,32 @@ check("testMainLoopPauseAllowsOnlyOneRecoveryWindowUntilNextSample" in watchdog_
 check("outputMode.zeehoAE6" not in bms_client_22 and "BackgroundVideoProgress" not in bms_client_22
       and "BackgroundKeepAlive" not in bms_client_22,
       "1.6.22 不应混入后台视频或其他功能")
+
+# 1.6.23：后台按实际投出的主屏/地图限次补关键帧，静音保持被停时立即复活；不混浏览器监听重试。
+background_progress = (root / "App/CarPlayMediaSession.swift").read_text(encoding="utf-8")
+check("struct BackgroundVideoProgress" in background_progress
+      and "guard attempts < 3, now >= nextCheck, let lastFrame, now - lastFrame >= 5" in background_progress
+      and "nextCheck = now + (attempts == 1 ? 10 : 20)" in background_progress
+      and "var hasProjectedVideoConnection: Bool" in background_progress,
+      "后台视频进度结构或次数限制缺失")
+check("func monitorBackgroundVideo(_ enabled: Bool)" in native
+      and "timer.schedule(deadline: .now() + 5, repeating: 5, leeway: .seconds(1))" in native
+      and "media.projectedVideo.needsKeyFrame(map: map, now: now)" in native
+      and "self.backgroundVideoTimer?.cancel(); self.backgroundVideoTimer = nil" in native
+      and "stopBackgroundVideoMonitor()" in native,
+      "后台主屏/地图停帧监测未接入接收器")
+check("media.projectedVideo.received(map: map" in native and "media.projectedVideo.received(map: false" in native,
+      "后台进度未按实际主屏/地图帧更新")
+check("keepAlive.start()" in receiver and "keepAlive.isPlaying" in receiver
+      and "receiver.monitorBackgroundVideo(true)" in receiver and "receiver.monitorBackgroundVideo(false)" in receiver,
+      "前后台接线或静音播放判断缺失")
+keepalive = (root / "App/BackgroundKeepAlive.swift").read_text(encoding="utf-8")
+check("var isPlaying: Bool { queue.sync { player?.isPlaying == true } }" in keepalive
+      and "if stateLock.withLock({ runningFlag }) {" in keepalive
+      and "revive(reason: CWL(\"检测到静音播放已停止\"))" in keepalive,
+      "静音播放被系统停掉时未立即复活")
+check("koveMapInputEpoch" not in background_progress and "CarLinkDiscovery" not in native,
+      "1.6.23 不应混入凯越专用地图或 CarLink")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

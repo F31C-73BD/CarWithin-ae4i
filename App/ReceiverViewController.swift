@@ -5806,6 +5806,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
     }
     @objc private func foregrounded() {
+        receiver.monitorBackgroundVideo(false)
         refreshNetworkAddresses()
         guard running else {
             if autoReconnectWaiting, !waitingForNetwork {
@@ -5829,11 +5830,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 测试投屏需要前台逐组推进；进后台直接结束，避免 40 秒里空转。
         if zeehoTestRunning { cancelZeehoComboTest() }
         guard running else { return }
-        // willResignActive may have failed to start it (e.g. the session was busy); try once more
-        // before deciding the session cannot survive in the background.
-        if keepAliveSwitch.isOn, !diagnosticSessionActive, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
+        // willResignActive 有时还没把静音保持拉起来；进后台前再试一次，失败就让系统决定能否继续。
+        if keepAliveSwitch.isOn, !diagnosticSessionActive {
+            let wasRunning = keepAlive.isRunning
+            let playing = keepAlive.start()
+            if !wasRunning && playing { log(CWL("后台保持在进入后台时重试成功")) }
+            if wasRunning && !playing { log(CWL("后台保持暂时中断，等待音频会话恢复，电池轮询和投屏可能暂停")) }
+        }
         if canRunInBackground {
-            log(keepAlive.isRunning ? CWL("App 已进入后台，CarPlay 继续运行") : CWL("App 已进入后台，由画中画保持运行"))
+            receiver.monitorBackgroundVideo(true)
+            if keepAlive.isPlaying { log(CWL("App 已进入后台，CarPlay 继续运行")) }
+            else if pictureInPicture.canKeepSessionInBackground { log(CWL("App 已进入后台，由画中画保持运行")) }
             // 1.5.73：显式标记后台保留编码，日志/协议抓包继续记录，回前台时间线能接上。
             log(CWL("后台保留编码：编码与协议日志继续记录"))
         } else {

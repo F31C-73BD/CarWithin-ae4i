@@ -4,7 +4,45 @@ import Foundation
 import CryptoKit
 import AVFoundation
 
+/// 1.6.23：后台只统计真正送往外接输出的当前主屏/地图；停帧请求有上限，不在这里重启会话。
+struct BackgroundVideoProgress {
+    private(set) var lastFrame: TimeInterval?
+    private(set) var map = false
+    private(set) var attempts = 0
+    private var nextCheck: TimeInterval = .infinity
+    private var awaitingFrame = false
+
+    mutating func begin(now: TimeInterval) {
+        attempts = 0
+        nextCheck = now + 5
+        awaitingFrame = false
+    }
+
+    mutating func end() {
+        nextCheck = .infinity
+        awaitingFrame = false
+    }
+
+    mutating func received(map: Bool, now: TimeInterval) -> Bool {
+        let resumed = awaitingFrame && self.map == map
+        self.map = map
+        lastFrame = now
+        awaitingFrame = false
+        return resumed
+    }
+
+    mutating func needsKeyFrame(map: Bool, now: TimeInterval) -> Bool {
+        guard attempts < 3, now >= nextCheck, let lastFrame, now - lastFrame >= 5,
+              self.map == map else { return false }
+        attempts += 1
+        nextCheck = now + (attempts == 1 ? 10 : 20)
+        awaitingFrame = true
+        return true
+    }
+}
+
 final class CarPlayMediaSession {
+    var projectedVideo = BackgroundVideoProgress()
     // 1.6.15：第二块显示只承载导航地图，触控仍只走主屏。
     static let mapUUID = "b7e6c5a0-2222-4000-8000-000000000002"
     private let queue: DispatchQueue
@@ -204,12 +242,15 @@ final class CarPlayMediaSession {
         return listener.port
     }
 
-    func requestMapKeyFrame() {
+    @discardableResult
+    func requestMapKeyFrame() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        guard mapConnection != nil, now - lastMapRequest >= 0.5 else { return }
+        guard mapConnection != nil, now - lastMapRequest >= 0.5 else { return false }
         if sendCommand(["type": "forceKeyFrame", "params": ["uuid": Self.mapUUID]], label: CWL("副屏地图关键帧")) {
             lastMapRequest = now
+            return true
         }
+        return false
     }
 
     private func stopMap(resume: Bool = true) {
@@ -260,6 +301,7 @@ final class CarPlayMediaSession {
         armFirstVideoRecovery()
     }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
+    var hasProjectedVideoConnection: Bool { browserScreens?.showingMap == true ? mapConnection != nil : video != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.
     func touch(_ contacts: [CarPlayInfo.TouchContact]) {
         _ = sendHID(CarPlayInfo.HID.touch, CarPlayInfo.touchReport(contacts), label: CWL("触控"))

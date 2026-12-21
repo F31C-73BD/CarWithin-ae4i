@@ -15,11 +15,59 @@ final class NativeReceiver {
     private var localSkipping = false
     private let maximumLocalInFlight = 12
     private var localVideoEnabled = true
+    private var backgroundVideoTimer: DispatchSourceTimer?
 
     func setLocalVideoEnabled(_ enabled: Bool) {
         queue.async { [weak self] in
             self?.localVideoEnabled = enabled
             if !enabled { self?.localSkipping = false }
+        }
+    }
+
+    /// 1.6.23：后台只对真正投出的主屏/地图看有没有新帧，最多补要 3 次关键画面，不重启会话。
+    func monitorBackgroundVideo(_ enabled: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.stopBackgroundVideoMonitor()
+            guard enabled else { return }
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now() + 5, repeating: 5, leeway: .seconds(1))
+            weak var observed: CarPlayMediaSession?
+            func begin(_ media: CarPlayMediaSession) {
+                observed = media
+                media.projectedVideo.begin(now: ProcessInfo.processInfo.systemUptime)
+            }
+            if let media = self.activeMedia { begin(media) }
+            timer.setEventHandler { [weak self] in
+                guard let self, let media = self.activeMedia else { return }
+                guard observed === media else { begin(media); return }
+                let map = media.browserScreens?.showingMap == true
+                let now = ProcessInfo.processInfo.systemUptime
+                guard media.hasEventChannel, media.hasProjectedVideoConnection,
+                      media.projectedVideo.needsKeyFrame(map: map, now: now) else { return }
+                let sent = map ? media.requestMapKeyFrame() : media.requestKeyFrame()
+                let gap = Int(now - (media.projectedVideo.lastFrame ?? now))
+                self.log(CWL("后台外接视频源 {1} 已 {2} 秒无新帧，关键帧请求 {3}/3，发送{4}",
+                             [map ? "111" : "110", String(gap), String(media.projectedVideo.attempts), sent ? CWL("成功") : CWL("未完成")]))
+                if media.projectedVideo.attempts >= 3 { self.backgroundVideoTimer?.cancel(); self.backgroundVideoTimer = nil }
+            }
+            self.backgroundVideoTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func stopBackgroundVideoMonitor() {
+        guard let timer = backgroundVideoTimer else { return }
+        timer.cancel()
+        backgroundVideoTimer = nil
+        if let media = activeMedia {
+            let progress = media.projectedVideo
+            if let last = progress.lastFrame {
+                let gap = Int(ProcessInfo.processInfo.systemUptime - last)
+                log(CWL("结束后台监测，外接视频源 {1}，距上帧 {2} 秒，后台补帧请求 {3} 次，事件通道{4}",
+                         [progress.map ? "111" : "110", String(gap), String(progress.attempts), media.hasEventChannel ? CWL("可用") : CWL("不可用")]))
+            }
+            media.projectedVideo.end()
         }
     }
     #if DEBUG
@@ -510,6 +558,7 @@ final class NativeReceiver {
         (try? AnnexB.units(in: accessUnit))?.contains { codec.isRandomAccess($0) } ?? false
     }
     private func stopOnQueue() {
+        stopBackgroundVideoMonitor()
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
         videoOutput.stop()
@@ -669,6 +718,9 @@ final class NativeReceiver {
                         let keyframe = changed || Self.containsRandomAccess(data, codec: codec)
                         if keyframe { self.keyframeArrived() }
                         self.noteFirstCarPlayFrame(bytes: data.count, codec: codec, keyframe: keyframe)
+                        if media.projectedVideo.received(map: map, now: ProcessInfo.processInfo.systemUptime) {
+                            self.log(CWL("后台外接视频源 {1} 再次收到画面", [map ? "111" : "110"]))
+                        }
                         self.appendToOutputs(data, codec: codec, keyframe: keyframe, configuration: configuration)
                     }
                 }
@@ -685,6 +737,9 @@ final class NativeReceiver {
                     } else {
                         if keyframe { self.keyframeArrived() }
                         self.noteFirstCarPlayFrame(bytes: data.count, codec: codec, keyframe: keyframe)
+                        if media.projectedVideo.received(map: false, now: ProcessInfo.processInfo.systemUptime) {
+                            self.log(CWL("后台外接视频源 110 再次收到画面"))
+                        }
                         self.appendToOutputs(data, codec: codec, keyframe: keyframe, configuration: configuration)
                     }
                     guard self.localVideoEnabled else { return }

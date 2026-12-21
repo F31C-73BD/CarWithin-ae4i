@@ -148,6 +148,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let orientationControl = ChoiceMenu(items: [CWL("横屏"), CWL("竖屏")])
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private var networkStartupTask: Task<Void, Never>?
+    private var networkAttempt: WiFiStartup? {
+        willSet { networkAttempt?.cancel() }
+    }
+    private var browserWiFiStability = WiFiStartupStability()
+    private var lastWiFiPath: NWPath?
     private var waitingForNetwork = false
     private var networkRestartCount = 0
     private var localStartupID: UUID?
@@ -1594,9 +1599,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshScreenMenu()
         }
         #endif
-        wifiPathMonitor.pathUpdateHandler = { [weak self] _ in
+        wifiPathMonitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
                 guard let self else { return }
+                if self.lastWiFiPath != path {
+                    self.lastWiFiPath = path
+                    self.browserWiFiStability.invalidate()
+                }
+                _ = self.stableBrowserAddress(self.browserAddress)
                 self.refreshNetworkAddresses()
                 if self.autoReconnectWaiting, !self.running, !self.waitingForNetwork,
                    !self.autoReconnectStarting, !self.castPreflightInFlight,
@@ -5119,12 +5129,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 waitForLocalNetwork(waitingForVehicle: false)
                 return
             }
+            let settlesBrowserNetwork = usesBrowserWiFiStability
+            if settlesBrowserNetwork, stableBrowserAddress(address) == nil {
+                waitForLocalNetwork(waitingForVehicle: false)
+                return
+            }
             var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
                 ssid: ssidField.text ?? "", password: password, wifiChannel: channel,
                 audioEnabled: soundOutput != .phone,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: diagnosticCarPlayDeviceID)
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
+            if settlesBrowserNetwork, let changed = browserWiFiStability.lastChange {
+                config.retriesLocalSourceAfterWiFiChange = networkRestartCount > 0
+                    || ProcessInfo.processInfo.systemUptime - changed < 20
+            }
             configureDisplay(&config)
             let useTestPattern = testPatternOverride ?? pendingTestPatternOverride ?? testPatternMode
             // 组合检测期间永远不走测试图：只输出诊断页 9 宫格，旧测试图板不参与。
@@ -5239,54 +5258,98 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshBrowserAddressLabels()
     }
 
+    private var usesBrowserWiFiStability: Bool {
+        outputMode == .browser && UIDevice.current.userInterfaceIdiom == .phone
+    }
+
+    private func stableBrowserAddress(_ address: String?) -> String? {
+        browserWiFiStability.stableAddress(address, now: ProcessInfo.processInfo.systemUptime)
+    }
+
     private func waitForLocalNetwork(waitingForVehicle: Bool) {
         waitingForNetwork = true
         modeControl.isEnabled = false
         setEditing(false)
         startButton.setTitle(CWL("取消连接"), for: .normal)
         statusLabel.text = waitingForVehicle
-            ? "正在连接车辆。请在系统设置加入仪表 Wi-Fi。"
+            ? CWL("正在连接车辆。请在系统设置加入仪表 Wi-Fi。")
             : CWL("正在等待 Wi-Fi 分配 IP 地址…")
         networkStartupTask?.cancel()
+        let gate = WiFiStartup(now: ProcessInfo.processInfo.systemUptime, vehicle: waitingForVehicle)
+        networkAttempt = gate
+        let resuming = restartingAutomatically
         networkStartupTask = Task { [weak self] in
-            var candidate: String?
-            for _ in 0..<(waitingForVehicle ? 120 : 20) {
+            var lastHint = ""
+            while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, self.networkAttempt === gate, self.waitingForNetwork else { return }
+                let active = UIApplication.shared.applicationState == .active
                 let address = self.localCarPlayAddress
-                if let address, address == candidate, UIApplication.shared.applicationState == .active {
+                let settled = self.usesBrowserWiFiStability ? self.stableBrowserAddress(address) : address
+                let step = gate.sample(now: ProcessInfo.processInfo.systemUptime, active: active, address: settled)
+                if step == .finished { return }
+                if step == .ready {
+                    self.networkAttempt = nil
                     self.waitingForNetwork = false
                     self.modeControl.isEnabled = true
                     self.setEditing(true)
-                    self.restartingAutomatically = self.networkRestartCount > 0
+                    self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                    self.restartingAutomatically = resuming
+                    self.log(CWL("Wi-Fi 地址已稳定，继续启动"))
                     self.toggleReceiver()
                     self.restartingAutomatically = false
                     return
                 }
-                candidate = address
+                guard active || step == .expired else { continue }
+                let linkLocal = ReceiverConfiguration.localIPv4Addresses(interface: "en0", includeLinkLocal: true)
+                    .contains { $0.hasPrefix("169.254.") }
+                let hint: String
+                if address != nil {
+                    hint = CWL("正在确认 Wi-Fi 地址是否稳定…")
+                } else if linkLocal {
+                    hint = CWL("Wi-Fi 只有 169.254 本地地址，正在等待分配可用 IP。")
+                } else if self.wifiPathMonitor.currentPath.status == .satisfied {
+                    hint = CWL("已连上 Wi-Fi，正在等待分配 IPv4 地址。")
+                } else {
+                    hint = CWL("请加入目标 Wi-Fi，返回后将自动继续。")
+                }
+                if step == .expired {
+                    self.stop()
+                    self.statusLabel.text = linkLocal && address == nil
+                        ? CWL("Wi-Fi 仍只有 169.254 地址。请重连热点，检查 DHCP 后重试。")
+                        : CWL("等待 Wi-Fi 超时，请确认网络和 IPv4 地址后重新启动。")
+                    self.log(self.statusLabel.text ?? "")
+                    return
+                }
+                if lastHint != hint {
+                    self.statusLabel.text = hint
+                    self.log(hint)
+                    lastHint = hint
+                }
             }
-            guard let self else { return }
-            self.stop()
-            self.statusLabel.text = CWL("未获得 Wi-Fi 地址。请连接正确的 Wi-Fi 后重试。")
         }
     }
 
     private func watchStartupAddress(_ initialAddress: String) {
         networkStartupTask?.cancel()
+        networkAttempt = nil
+        guard networkRestartCount < 2 else { return }
+        let gate = WiFiStartup(now: ProcessInfo.processInfo.systemUptime, vehicle: false, monitoring: initialAddress)
+        networkAttempt = gate
         networkStartupTask = Task { [weak self] in
-            var candidate: String?
-            var stableSamples = 0
-            var lostAddress = false
-            for _ in 0..<90 {
+            while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled, let self, self.running, !self.displayedVideo else { return }
-                let address = self.localCarPlayAddress
+                guard !Task.isCancelled, let self, self.networkAttempt === gate,
+                      self.running, !self.displayedVideo else { return }
                 self.refreshNetworkAddresses()
-                if address == nil { lostAddress = true }
-                if address != candidate { candidate = address; stableSamples = 0 }
-                stableSamples += 1
-                guard let address, address != initialAddress || lostAddress, stableSamples >= 3,
-                      self.networkRestartCount < 2, UIApplication.shared.applicationState == .active else { continue }
+                let address = self.localCarPlayAddress
+                let settled = self.usesBrowserWiFiStability ? self.stableBrowserAddress(address) : address
+                let canRestart = (address == nil || settled != nil) && UIApplication.shared.applicationState == .active
+                switch gate.sample(now: ProcessInfo.processInfo.systemUptime, active: canRestart, address: address) {
+                case .wait: continue
+                case .expired, .finished: self.networkAttempt = nil; return
+                case .ready: break
+                }
                 self.networkRestartCount += 1
                 self.log(CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
                 self.stop(keepVehicleNavigation: true)
@@ -5350,6 +5413,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         localStartupID = nil
         networkStartupTask?.cancel()
         networkStartupTask = nil
+        networkAttempt = nil
+        browserWiFiStability.invalidate()
         waitingForNetwork = false
         clearStartupHint()
         airPlayReady = false
@@ -5584,6 +5649,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carLifeAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
+        networkAttempt?.pause()
         guard running else { return }
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
@@ -5609,6 +5675,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func becameActive() {
         videoSurface.previewFrameRate = nil
         lastActiveAt = Date()
+        _ = stableBrowserAddress(browserAddress)
         refreshNetworkAddresses()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)

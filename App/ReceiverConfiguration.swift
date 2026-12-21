@@ -22,6 +22,8 @@ struct ReceiverConfiguration {
     var usesLocalIOS16UptimeClock = false
     /// 1.6.20：独立实验，默认关闭；只在 iOS 16 本机 CarPlay 跟踪开头完整画面。
     var usesLocalIOS16OpeningRecovery = false
+    /// 1.6.21：iPhone 浏览器外部输出在 Wi-Fi 切换后，允许本机控制连接补发与有限重建。
+    var retriesLocalSourceAfterWiFiChange = false
     var airPlayStreamID: UUID?
     var rightHandDrive = false
     var videoOutputPort: UInt16?
@@ -152,7 +154,7 @@ struct ReceiverConfiguration {
             && targetParts[2] == localParts[2]
     }
 
-    static func localIPv4Addresses(interface: String? = nil) -> [String] {
+    static func localIPv4Addresses(interface: String? = nil, includeLinkLocal: Bool = false) -> [String] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0 else { return [] }
         defer { freeifaddrs(first) }
@@ -168,7 +170,7 @@ struct ReceiverConfiguration {
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                 let value = String(cString: host)
-                if interface != nil && (value.hasPrefix("169.254.") || value.hasPrefix("0.")) { continue }
+                if interface != nil && ((!includeLinkLocal && value.hasPrefix("169.254.")) || value.hasPrefix("0.")) { continue }
                 if name == "en0" { result.insert(value, at: 0) }
                 else { result.append(value) }
             }

@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.20" and str(build) == "215",
-      f"本次版本应为 1.6.20（215），实际 {version}（{build}）")
+check(version == "1.6.21" and str(build) == "216",
+      f"本次版本应为 1.6.21（216），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -244,6 +244,38 @@ check("[EXP] iOS 16 启动：控制连接已建立" in native and "[EXP] iOS 16 
       "启动阶段记录缺失")
 check("struct VerifiedMediaStreams" not in ios16_media and "SameDeviceProbe" not in ios16_media,
       "本包不应改配对验证或同一设备探测")
+
+# 1.6.21：选项 B，Wi-Fi 启动等待、地址稳定、控制补发与一次重建整链；不混其他功能。
+wifi_gate = (root / "Sources/TDSCarKitCore/WiFiStartup.swift").read_text(encoding="utf-8")
+same_probe = (root / "App/SameDeviceProbe.swift").read_text(encoding="utf-8")
+check("final class WiFiStartup" in wifi_gate and "struct WiFiStartupStability" in wifi_gate
+      and "struct WiFiPendingStop" in wifi_gate and "first != 169 || UInt8(parts[1]) != 254" in wifi_gate,
+      "Wi-Fi 地址状态机或地址合法性检查缺失")
+check("remaining = initialAddress == nil ? (vehicle ? 240 : 120) : 180" in wifi_gate
+      and "now - started < 300" in wifi_gate and "samples >= (initialAddress == nil ? 2 : 3)" in wifi_gate,
+      "Wi-Fi 等待时长或稳定采样条件缺失")
+check("let gate = WiFiStartup(now: ProcessInfo.processInfo.systemUptime, vehicle: waitingForVehicle)" in receiver
+      and "guard !Task.isCancelled, let self, self.networkAttempt === gate, self.waitingForNetwork else { return }" in receiver,
+      "本地启动未接入受代次保护的 Wi-Fi 等待")
+check("gate.sample(now: ProcessInfo.processInfo.systemUptime, active: canRestart, address: address)" in receiver
+      and "networkAttempt?.pause()" in receiver and "browserWiFiStability.invalidate()" in receiver,
+      "启动后地址切换或前后台暂停逻辑缺失")
+check("var retriesLocalSourceAfterWiFiChange" in config
+      and "config.retriesLocalSourceAfterWiFiChange = networkRestartCount > 0" in receiver
+      and "usesBrowserWiFiStability" in receiver and "outputMode == .browser && UIDevice.current.userInterfaceIdiom == .phone" in receiver,
+      "浏览器地址稳定或切换后重试条件未接入")
+check("retryAfterNetworkHandoff" in same_probe and "restartedAfterHandoff" in same_probe
+      and "for delay in (alreadyRestarted ? [2.0, 5.0, 9.0] : [2.0, 5.0])" in same_probe
+      and "DispatchQueue.main.asyncAfter(deadline: .now() + 8)" in same_probe
+      and "restartedAfterHandoff: true" in same_probe,
+      "本机控制连接补发或一次重建缺失")
+check("for delay in [3.0, 6.0, 9.0]" in same_probe and "guard !alreadyRestarted else { return }" in same_probe,
+      "原普通重试路径或重建次数上限缺失")
+wifi_tests_path = root / "Tests/TDSCarKitCoreTests/WiFiStartupTests.swift"
+wifi_tests = wifi_tests_path.read_text(encoding="utf-8") if wifi_tests_path.exists() else ""
+check("testRejectUnusableAddresses" in wifi_tests and "testRecoveryAfterLossOrSwitch" in wifi_tests
+      and "testCancelledWaitSuppressesFirstDelayedEndpointOnly" in wifi_tests,
+      "Wi-Fi 状态机测试缺失")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

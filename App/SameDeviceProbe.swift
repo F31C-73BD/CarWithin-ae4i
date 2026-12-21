@@ -20,15 +20,19 @@ final class SameDeviceProbe {
     private var requested = false
     private var controlConnected = false
     private var expectsLocalControl = true
+    private var restartedAfterHandoff = false
+    private var lastConnectionIdentifier: String?
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
 
     /// 201：诊断里每次重连可以换一个新的配件连接编号（设备身份不变），避免 iOS 复用上一次半死的连接。
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true,
-               connectionIdentifier: String? = nil) {
+               connectionIdentifier: String? = nil, restartedAfterHandoff: Bool = false) {
         stop(); active = true; self.identity = identity; self.configuration = configuration
         self.expectsLocalControl = expectsLocalControl
+        self.restartedAfterHandoff = restartedAfterHandoff
+        self.lastConnectionIdentifier = connectionIdentifier
         let run = generation
         let identifier = connectionIdentifier ?? configuration.deviceID
         // 诊断：不同 iOS 版本的 CoreAccessories 私有方法可能不同，把清单记进日志。
@@ -69,8 +73,10 @@ final class SameDeviceProbe {
         controlConnected = true
         stage(CWL("CarPlay 控制连接已建立，正在协商会话"))
     }
-    private func requestSession(_ configuration: ReceiverConfiguration) throws {
-        let wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
+    private func requestSession(_ configuration: ReceiverConfiguration, includeWiFi: Bool = true) throws {
+        let wifi: AccessoryMessages.WiFi? = includeWiFi
+            ? try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
+            : nil
         // 诊断：把发给 iPhone 的 CarPlay 启动参数记下来，便于对比不同 iOS 版本。
         onLog?(CWL("CarPlay 启动请求：本机 {1}:{2} · Wi-Fi「{3}」· 通道 {4} · deviceID {5} · 密码 {6} 位", [
             String(describing: configuration.address), String(describing: configuration.port),
@@ -79,6 +85,28 @@ final class SameDeviceProbe {
         ]))
         try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi))
+    }
+    private func retryAfterNetworkHandoff(_ configuration: ReceiverConfiguration, includeWiFi: Bool) {
+        let run = generation
+        let alreadyRestarted = restartedAfterHandoff
+        let identifier = lastConnectionIdentifier
+        for delay in (alreadyRestarted ? [2.0, 5.0, 9.0] : [2.0, 5.0]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.active, self.generation == run, !self.controlConnected,
+                      ReceiverConfiguration.wifiIPv4Address() == configuration.address else { return }
+                do { try self.requestSession(configuration, includeWiFi: includeWiFi) }
+                catch { self.finish(CWL("会话重试失败：{1}", [String(describing: error.localizedDescription)])) }
+            }
+        }
+        guard !alreadyRestarted else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.active, self.generation == run,
+                  UIApplication.shared.applicationState == .active, !self.controlConnected, let identity = self.identity,
+                  ReceiverConfiguration.wifiIPv4Address() == configuration.address else { return }
+            self.onLog?("Wi-Fi 切换后仍未收到本机控制连接，保留接收端，重建本机 CarPlay 配件端点。")
+            self.start(configuration: configuration, identity: identity, connectionIdentifier: identifier,
+                       restartedAfterHandoff: true)
+        }
     }
     private func stage(_ message: String) { onLog?(message); onStage?(message) }
     private func finish(_ message: String) { onLog?(message); stop(); onFinished?(message) }
@@ -153,8 +181,11 @@ final class SameDeviceProbe {
                     group.value.map { String(format: "%02X", $0) }.joined(separator: " ")]))
             }
             if controlConnected || (!expectsLocalControl && requested) { return }
+            if configuration.retriesLocalSourceAfterWiFiChange, requested { return }
             try requestSession(configuration)
-            if !requested && expectsLocalControl {
+            if !requested && expectsLocalControl && configuration.retriesLocalSourceAfterWiFiChange {
+                retryAfterNetworkHandoff(configuration, includeWiFi: true)
+            } else if !requested && expectsLocalControl {
                 let run = generation
                 for delay in [3.0, 6.0, 9.0] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in

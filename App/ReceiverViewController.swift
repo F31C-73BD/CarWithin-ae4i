@@ -183,6 +183,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoRestarts = 0
     /// 1.6.24：浏览器监听器失效后的重试时刻；60 秒窗口内最多 2 次。
     private var listenerRetries: [TimeInterval] = []
+    /// 1.6.25：快速切网后的 8 秒一键加入兜底；token 防止旧任务影响新手动启动。
+    private var fastHandoffFallbackTask: DispatchWorkItem?
+    private var fastHandoffToken: UUID?
     /// 0 = normal, 1 = 30 FPS, 2 = also at most 720p. Raised by CWL("自动重启") when a browser keeps hitching.
     private var lightLevel = 0
     private var restartingAutomatically = false
@@ -3210,7 +3213,111 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshInlinePreview()
     }
 
+    private var rememberedInstrumentWiFi: InstrumentWiFiMemory? {
+        guard let data = UserDefaults.standard.data(forKey: "wifiFastHandoff.instrument.v1"),
+              let memory = try? JSONDecoder().decode(InstrumentWiFiMemory.self, from: data),
+              let gatewayPrefix = WiFiFastHandoffPolicy.subnetPrefix(of: memory.gateway),
+              gatewayPrefix == memory.prefix else { return nil }
+        return memory
+    }
+
+    private func rememberInstrumentWiFiConnected() {
+        guard let local = ReceiverConfiguration.wifiIPv4Address(),
+              let prefix = WiFiFastHandoffPolicy.subnetPrefix(of: local),
+              let gateway = instrumentTargetIP(local: local),
+              WiFiFastHandoffPolicy.subnetPrefix(of: gateway) == prefix else { return }
+        let ssid = (WiFiPresetStore.selected()?.ssid ?? ssidField.text ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ssid.isEmpty else { return }
+        let memory = InstrumentWiFiMemory(ssid: ssid, prefix: prefix, gateway: gateway)
+        if let data = try? JSONEncoder().encode(memory) {
+            UserDefaults.standard.set(data, forKey: "wifiFastHandoff.instrument.v1")
+            log(CWL("[WIFI-FAST] 已记住仪表网络 {1} / {2}.x / 网关 {3}", [ssid, prefix, gateway]))
+        }
+        if fastHandoffToken != nil {
+            log(CWL("[WIFI-FAST] 快速切网后仪表验真通过，取消一键加入兜底"))
+            cancelFastHandoffFallback()
+        }
+    }
+
+    private func cancelFastHandoffFallback() {
+        fastHandoffFallbackTask?.cancel()
+        fastHandoffFallbackTask = nil
+        fastHandoffToken = nil
+    }
+
+    /// 1.6.25：仅在有历史成功记录、当前地址不在该仪表网段、且已保存匹配热点和凭据时，
+    /// 跳过对当前家庭网关的无效 10930 验真，直接发携带仪表热点的启动请求让 iOS 切网。
+    private func startFastInstrumentHandoffIfEligible() -> Bool {
+        guard !performingAutoStart, !autoReconnectStarting, !restartingAutomatically,
+              !diagnosticSessionActive, !testingCasting, !zeehoTestRunning,
+              outputMode.zeehoProfile != nil,
+              let memory = rememberedInstrumentWiFi,
+              let selected = WiFiPresetStore.selected() else { return false }
+        let password = (try? WiFiCredentials.password(for: selected.ssid)) ?? passwordField.text ?? ""
+        let hasCredential = selected.isOpen || !password.isEmpty
+        let local = ReceiverConfiguration.wifiIPv4Address()
+        guard WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: local, currentSSID: currentWiFiName, selectedSSID: selected.ssid,
+            hasCredential: hasCredential, remembered: memory) else { return false }
+
+        castPreflightTimer?.invalidate()
+        castPreflightTimer = nil
+        castPreflightInFlight = false
+        castPreflightStartedAt = nil
+        castPreflightProbeRunning = false
+        castPreflightPassed = true
+        castPhase = .connecting
+        log(CWL("[WIFI-FAST] 当前本机 {1} 不在上次仪表网段 {2}.x，跳过家庭网关验真；直接发 CarPlay 启动请求触发切换",
+                [local ?? "-", memory.prefix]))
+        statusLabel.text = CWL("正在切换到仪表热点…")
+        refreshHomeHeaderAndButtons()
+        refreshInlinePreview()
+
+        cancelFastHandoffFallback()
+        let token = UUID()
+        fastHandoffToken = token
+        let fallbackPassword = selected.isOpen ? "" : password
+        let work = DispatchWorkItem { [weak self] in
+            self?.runFastHandoffFallback(token: token, memory: memory,
+                                         ssid: selected.ssid, password: fallbackPassword)
+        }
+        fastHandoffFallbackTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+        toggleReceiver()
+        return true
+    }
+
+    private func runFastHandoffFallback(token: UUID, memory: InstrumentWiFiMemory,
+                                        ssid: String, password: String) {
+        guard fastHandoffToken == token else { return }
+        fastHandoffFallbackTask = nil
+        let current = ReceiverConfiguration.wifiIPv4Address()
+        if WiFiFastHandoffPolicy.isOnRememberedInstrument(currentLocal: current, remembered: memory) {
+            log(CWL("[WIFI-FAST] 8 秒检查时已在仪表网段 {1}.x，不调用一键加入", [memory.prefix]))
+            return
+        }
+        guard running || castPreflightInFlight || waitingForNetwork else {
+            log(CWL("[WIFI-FAST] 8 秒检查时启动流程已结束且未切网，不调用一键加入"))
+            return
+        }
+        log(CWL("[WIFI-FAST] 8 秒仍未切到仪表网段 {1}.x（当前 {2}），调用系统一键加入兜底：{3}",
+                [memory.prefix, current ?? "-", ssid]))
+        statusLabel.text = CWL("8 秒未自动切到仪表热点，正在请求系统加入 {1}…", [ssid])
+        let credentials = WiFiJoin.Credentials(ssid: ssid, password: password)
+        Task { @MainActor [weak self] in
+            let (ok, message) = await WiFiJoin.join(credentials)
+            guard let self, self.fastHandoffToken == token else { return }
+            self.log(CWL("[WIFI-FAST] 一键加入兜底{1}：{2}",
+                         [ok ? CWL("返回成功") : CWL("失败"), message]))
+            self.statusLabel.text = ok
+                ? CWL("系统已接受加入请求，等待仪表热点地址并继续…")
+                : CWL("自动切换未完成，请在系统设置手动连接仪表热点后重试")
+        }
+    }
+
     private func beginWiFiPreflight() {
+        if startFastInstrumentHandoffIfEligible() { return }
         castPreflightInFlight = true
         castPreflightStartedAt = Date()
         noteCastFlow(castFlow.start(reason: CWL("开始启动")))
@@ -3269,6 +3376,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.instrumentWiFiProbeOK = true
                 self.instrumentWiFiProbeSettled = true
                 self.castPreflightPassed = true
+                self.rememberInstrumentWiFiConnected()
                 noteCastFlow(self.castFlow.preflightPassed(reason: CWL("预检通过")))
                 self.log(CWL("仪表 Wi-Fi 验真通过，开始启动"))
                 self.toggleReceiver()
@@ -3328,6 +3436,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func cancelWiFiPreflight() {
+        cancelFastHandoffFallback()
         castPreflightTimer?.invalidate()
         castPreflightTimer = nil
         castPreflightInFlight = false
@@ -4504,6 +4613,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
            ReceiverConfiguration.isValidInstrumentTarget(saved, local: local) {
             return saved
         }
+        if let remembered = rememberedInstrumentWiFi,
+           WiFiFastHandoffPolicy.isOnRememberedInstrument(currentLocal: local, remembered: remembered),
+           ReceiverConfiguration.isValidInstrumentTarget(remembered.gateway, local: local) {
+            return remembered.gateway
+        }
         return prefix + ".1"
     }
 
@@ -5024,6 +5138,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if running || waitingForNetwork {
             AutoStartCoordinator.shared.recordManualStop()
+            cancelFastHandoffFallback()
             stop()
             return
         }

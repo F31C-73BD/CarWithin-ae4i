@@ -97,3 +97,46 @@ struct WiFiStartupStability {
         return address
     }
 }
+
+/// 1.6.25：只记住上次真实验真通过的仪表热点；不拿它替代对当前地址的验真。
+struct InstrumentWiFiMemory: Codable, Equatable {
+    let ssid: String
+    let prefix: String
+    let gateway: String
+}
+
+/// 启动时判断是否明显还在别的网络上；信息不全、地址无效、已在仪表网段或当前 SSID
+/// 就是该仪表热点时一律不走快速切网，保留原来的 10930 验真流程。
+enum WiFiFastHandoffPolicy {
+    static func subnetPrefix(of ipv4: String) -> String? {
+        let parts = ipv4.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var octets: [Int] = []
+        for part in parts {
+            guard let value = Int(part), (0...255).contains(value) else { return nil }
+            octets.append(value)
+        }
+        if octets[0] == 0 || octets[0] == 127 || octets[0] >= 224 { return nil }
+        if octets[0] == 169 && octets[1] == 254 { return nil }
+        return "\(octets[0]).\(octets[1]).\(octets[2])"
+    }
+
+    static func isOnRememberedInstrument(currentLocal: String?, remembered: InstrumentWiFiMemory?) -> Bool {
+        guard let remembered, let currentLocal,
+              let current = subnetPrefix(of: currentLocal) else { return false }
+        return current == remembered.prefix
+    }
+
+    static func shouldSkipPreflight(currentLocal: String?, currentSSID: String?, selectedSSID: String?,
+                                    hasCredential: Bool, remembered: InstrumentWiFiMemory?) -> Bool {
+        guard let remembered, hasCredential,
+              let selected = selectedSSID?.trimmingCharacters(in: .whitespacesAndNewlines), !selected.isEmpty,
+              selected.caseInsensitiveCompare(remembered.ssid) == .orderedSame,
+              let currentLocal, let currentPrefix = subnetPrefix(of: currentLocal),
+              currentPrefix != remembered.prefix else { return false }
+        // currentWiFiName 在部分系统/权限下可能读不到；只把“已知且正好是目标仪表 SSID”当反向证据。
+        if let currentSSID = currentSSID?.trimmingCharacters(in: .whitespacesAndNewlines), !currentSSID.isEmpty,
+           currentSSID.caseInsensitiveCompare(remembered.ssid) == .orderedSame { return false }
+        return true
+    }
+}

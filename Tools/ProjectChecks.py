@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.24" and str(build) == "219",
-      f"本次版本应为 1.6.24（219），实际 {version}（{build}）")
+check(version == "1.6.25" and str(build) == "220",
+      f"本次版本应为 1.6.25（220），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -356,6 +356,41 @@ check("listenerRetries.removeAll()" in receiver and "handleReceiverFailure(reaso
       "手动启动未清重试记录或失败未转交恢复入口")
 check("BMSLinkWatchdog" not in receiver and "struct BackgroundVideoProgress" not in native,
       "1.6.24 不应混入其他改动")
+
+# 1.6.25：日志证实的启动自动切网加速 + 8 秒一键加入兜底；其他流程保留。
+fast_policy = (root / "Sources/TDSCarKitCore/WiFiStartup.swift").read_text(encoding="utf-8")
+fast_tests = (root / "Tests/TDSCarKitCoreTests/WiFiStartupTests.swift").read_text(encoding="utf-8")
+check("struct InstrumentWiFiMemory" in fast_policy and "enum WiFiFastHandoffPolicy" in fast_policy
+      and "static func shouldSkipPreflight" in fast_policy
+      and "static func isOnRememberedInstrument" in fast_policy,
+      "快速切网判定或仪表网络记忆结构缺失")
+check("private func startFastInstrumentHandoffIfEligible() -> Bool" in receiver
+      and "WiFiFastHandoffPolicy.shouldSkipPreflight(" in receiver
+      and "跳过家庭网关验真；直接发 CarPlay 启动请求触发切换" in receiver
+      and "statusLabel.text = CWL(\"正在切换到仪表热点…\")" in receiver
+      and "castPreflightPassed = true" in receiver,
+      "快速切网入口、状态提示或跳过预检接线缺失")
+check("private func rememberInstrumentWiFiConnected()" in receiver
+      and "wifiFastHandoff.instrument.v1" in receiver
+      and "self.rememberInstrumentWiFiConnected()" in receiver
+      and "WiFiFastHandoffPolicy.isOnRememberedInstrument(currentLocal: local, remembered: remembered)" in receiver
+      and "return remembered.gateway" in receiver,
+      "上次成功仪表网段未保存或未优先用于验真网关")
+check("DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)" in receiver
+      and "private func runFastHandoffFallback(token: UUID, memory: InstrumentWiFiMemory," in receiver
+      and "let (ok, message) = await WiFiJoin.join(credentials)" in receiver
+      and "调用系统一键加入兜底" in receiver
+      and "一键加入兜底{1}" in receiver,
+      "8 秒一键加入兜底或结果日志缺失")
+check("AutoStartCoordinator.shared.recordManualStop()\n            cancelFastHandoffFallback()" in receiver
+      and "cancelFastHandoffFallback()" in receiver.split("private func cancelWiFiPreflight()")[1][:300]
+      and "guard fastHandoffToken == token else { return }" in receiver,
+      "手动停止或取消等待未使兜底失效")
+check("testFastHandoffOnlyWhenRememberedSavedAndClearlyOnAnotherNetwork" in fast_tests
+      and "testFastHandoffRejectsUnusableAddressesAndRecognizesInstrumentSubnet" in fast_tests,
+      "快速切网纯判定测试缺失")
+check("BMSLinkWatchdog" not in receiver and "BackgroundVideoProgress" not in receiver,
+      "1.6.25 不应改动其他模块")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

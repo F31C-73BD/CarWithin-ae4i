@@ -107,4 +107,43 @@ final class WiFiStartupTests: XCTestCase {
         stop.reset()
         XCTAssertFalse(stop.consume(on: 1, hasEndpoint: true))
     }
+
+    func testFastHandoffOnlyWhenRememberedSavedAndClearlyOnAnotherNetwork() {
+        let memory = InstrumentWiFiMemory(ssid: "ZEEHO-049908", prefix: "192.168.49", gateway: "192.168.49.1")
+        XCTAssertTrue(WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: "192.168.124.24", currentSSID: "HomeWiFi", selectedSSID: "ZEEHO-049908",
+            hasCredential: true, remembered: memory))
+        XCTAssertTrue(WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: "192.168.124.24", currentSSID: nil, selectedSSID: "zeeho-049908",
+            hasCredential: true, remembered: memory))
+        XCTAssertFalse(WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: "192.168.49.10", currentSSID: "HomeWiFi", selectedSSID: "ZEEHO-049908",
+            hasCredential: true, remembered: memory))
+        XCTAssertFalse(WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: "192.168.124.24", currentSSID: "ZEEHO-049908", selectedSSID: "ZEEHO-049908",
+            hasCredential: true, remembered: memory))
+        XCTAssertFalse(WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: "192.168.124.24", currentSSID: "HomeWiFi", selectedSSID: "OTHER-HOTSPOT",
+            hasCredential: true, remembered: memory))
+        XCTAssertFalse(WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: "192.168.124.24", currentSSID: "HomeWiFi", selectedSSID: "ZEEHO-049908",
+            hasCredential: false, remembered: memory))
+        XCTAssertFalse(WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: "192.168.124.24", currentSSID: "HomeWiFi", selectedSSID: "ZEEHO-049908",
+            hasCredential: true, remembered: nil))
+    }
+
+    func testFastHandoffRejectsUnusableAddressesAndRecognizesInstrumentSubnet() {
+        let memory = InstrumentWiFiMemory(ssid: "ZEEHO-049908", prefix: "192.168.49", gateway: "192.168.49.1")
+        XCTAssertNil(WiFiFastHandoffPolicy.subnetPrefix(of: "169.254.3.4"))
+        XCTAssertNil(WiFiFastHandoffPolicy.subnetPrefix(of: "127.0.0.1"))
+        XCTAssertNil(WiFiFastHandoffPolicy.subnetPrefix(of: "192.168.49"))
+        XCTAssertNil(WiFiFastHandoffPolicy.subnetPrefix(of: "192.168.999.1"))
+        XCTAssertFalse(WiFiFastHandoffPolicy.shouldSkipPreflight(
+            currentLocal: "169.254.3.4", currentSSID: "HomeWiFi", selectedSSID: "ZEEHO-049908",
+            hasCredential: true, remembered: memory))
+        XCTAssertTrue(WiFiFastHandoffPolicy.isOnRememberedInstrument(currentLocal: "192.168.49.10", remembered: memory))
+        XCTAssertFalse(WiFiFastHandoffPolicy.isOnRememberedInstrument(currentLocal: "192.168.50.10", remembered: memory))
+        XCTAssertFalse(WiFiFastHandoffPolicy.isOnRememberedInstrument(currentLocal: nil, remembered: memory))
+    }
 }

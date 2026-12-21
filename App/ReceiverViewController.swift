@@ -181,6 +181,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var screenAdaptation: DispatchWorkItem?
     /// Automatic restarts for lighter settings in this connection; at most two.
     private var autoRestarts = 0
+    /// 1.6.24：浏览器监听器失效后的重试时刻；60 秒窗口内最多 2 次。
+    private var listenerRetries: [TimeInterval] = []
     /// 0 = normal, 1 = 30 FPS, 2 = also at most 720p. Raised by CWL("自动重启") when a browser keeps hitching.
     private var lightLevel = 0
     private var restartingAutomatically = false
@@ -1554,7 +1556,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }
-        receiver.onFailure = { [weak self] in self?.failExternalOutput(CWL("仪表没有响应")) }
+        receiver.onFailure = { [weak self] reason in
+            guard let self, self.running else { return }
+            self.handleReceiverFailure(reason)
+        }
         bluetooth.onFailure = { [weak self] message in
             self?.stop()
             self?.statusLabel.text = message
@@ -3503,6 +3508,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
     }
 
+    /// 1.6.24：只对浏览器外部输出、本机模式、视频输出开启时的系统监听器失效做有限恢复。
+    private func handleReceiverFailure(_ reason: NativeReceiver.Failure) {
+        let now = ProcessInfo.processInfo.systemUptime
+        listenerRetries.removeAll { now - $0 >= 60 }
+        guard reason == .defunctListener, outputMode == .browser,
+              modeControl.selectedSegmentIndex == 1, videoOutputSwitch.isOn,
+              listenerRetries.count < 2 else {
+            failExternalOutput(CWL("仪表没有响应"))
+            return
+        }
+        listenerRetries.append(now)
+        log(CWL("浏览器投屏监听失效，正在恢复连接（第 {1}/2 次）", [String(listenerRetries.count)]))
+        restartCarPlay(reason: CWL("浏览器投屏监听失效，正在恢复连接"), preservingBackgroundAudio: true)
+    }
+
     private func failExternalOutput(_ message: String) {
         if waitsForExternalOutput {
             markCastFailed(CWL("仪表连接失败：") + message)
@@ -5139,7 +5159,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 audioEnabled: soundOutput != .phone,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: diagnosticCarPlayDeviceID)
-            if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
+            if !restartingAutomatically {
+                autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil
+                listenerRetries.removeAll()
+            }
             if settlesBrowserNetwork, let changed = browserWiFiStability.lastChange {
                 config.retriesLocalSourceAfterWiFiChange = networkRestartCount > 0
                     || ProcessInfo.processInfo.systemUptime - changed < 20
@@ -5361,7 +5384,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    private func stop(keepVehicleNavigation: Bool = false) {
+    private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false) {
         noteCastFlow(castFlow.stop(reason: CWL("停止投屏")))
         handlebarVolume.stop()
         castPreflightTimer?.invalidate()
@@ -5438,7 +5461,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-        pictureInPicture.stop(); keepAlive.stop(); locationKeepAlive.stop(); skippedLocalVideo = false
+        pictureInPicture.stop()
+        if !preservingBackgroundAudio { keepAlive.stop() }
+        locationKeepAlive.stop(); skippedLocalVideo = false
         hideFullscreen(); videoActions.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
         castTimeoutTask?.cancel()
@@ -5762,7 +5787,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         restartCarPlay(reason: reason, forPerformance: true)
     }
-    private func restartCarPlay(reason: String, forPerformance: Bool = false) {
+    private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false) {
         guard running, modeControl.selectedSegmentIndex == 1 else { return }
         if forPerformance {
             guard autoRestarts < 2 else { return }
@@ -5770,7 +5795,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
         let keepScreen = reportedScreen, keepViewer = primaryViewer, level = lightLevel, count = autoRestarts
-        stop()
+        stop(preservingBackgroundAudio: preservingBackgroundAudio)
         statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, !self.running else { return }

@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.23" and str(build) == "218",
-      f"本次版本应为 1.6.23（218），实际 {version}（{build}）")
+check(version == "1.6.24" and str(build) == "219",
+      f"本次版本应为 1.6.24（219），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -334,6 +334,28 @@ check("var isPlaying: Bool { queue.sync { player?.isPlaying == true } }" in keep
       "静音播放被系统停掉时未立即复活")
 check("koveMapInputEpoch" not in background_progress and "CarLinkDiscovery" not in native,
       "1.6.23 不应混入凯越专用地图或 CarLink")
+
+# 1.6.24：浏览器模式监听器失效有限重试；其他失败与其他模式保持原停止路径。
+check("enum Failure { case defunctListener, other }" in native
+      and "if case .dns(-65569) = error { reason = .defunctListener }" in native
+      and "private func fail(_ message: String, reason: Failure = .other)" in native
+      and "onFailure?(reason)" in native,
+      "监听器失效分类或原因透传缺失")
+check("private var listenerRetries: [TimeInterval] = []" in receiver
+      and "listenerRetries.removeAll { now - $0 >= 60 }" in receiver
+      and "reason == .defunctListener, outputMode == .browser" in receiver
+      and "modeControl.selectedSegmentIndex == 1, videoOutputSwitch.isOn" in receiver
+      and "listenerRetries.count < 2" in receiver,
+      "浏览器监听重试条件或 60 秒两次上限缺失")
+check("restartCarPlay(reason: CWL(\"浏览器投屏监听失效，正在恢复连接\"), preservingBackgroundAudio: true)" in receiver
+      and "private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false)" in receiver
+      and "if !preservingBackgroundAudio { keepAlive.stop() }" in receiver
+      and "stop(preservingBackgroundAudio: preservingBackgroundAudio)" in receiver,
+      "重试未保留后台音频或停止路径未按开关处理")
+check("listenerRetries.removeAll()" in receiver and "handleReceiverFailure(reason)" in receiver,
+      "手动启动未清重试记录或失败未转交恢复入口")
+check("BMSLinkWatchdog" not in receiver and "struct BackgroundVideoProgress" not in native,
+      "1.6.24 不应混入其他改动")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

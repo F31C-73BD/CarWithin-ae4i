@@ -152,7 +152,8 @@ final class NativeReceiver {
     var onCarPlayStage: ((Int) -> Void)?
     /// 1.6.11：只读诊断标记——手机是否真的发来了视频画面请求（类型 110），不改任何发送或等待动作。
     var onCarPlayVideoStreamRequested: (() -> Void)?
-    var onFailure: (() -> Void)?
+    enum Failure { case defunctListener, other }
+    var onFailure: ((Failure) -> Void)?
 
     /// BMS updates are serialized with output startup; CoreGraphics images are
     /// immutable and reused by the instrument encoder until the next update.
@@ -406,7 +407,12 @@ final class NativeReceiver {
                         self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                         candidate.cancel(); self.listener = nil
                         self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
-                    } else { self.fail(CWL("监听器失败：{1}", [String(describing: error.localizedDescription)])) }
+                    } else {
+                        let reason: Failure
+                        if case .dns(-65569) = error { reason = .defunctListener }
+                        else { reason = .other }
+                        self.fail(CWL("监听器失败：{1}", [String(describing: error.localizedDescription)]), reason: reason)
+                    }
                 default: break
                 }
             }
@@ -447,9 +453,9 @@ final class NativeReceiver {
             } else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
         } catch { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
     }
-    private func fail(_ message: String) {
+    private func fail(_ message: String, reason: Failure = .other) {
         log(message); stopOnQueue()
-        DispatchQueue.main.async { [weak self] in self?.onFailure?() }
+        DispatchQueue.main.async { [weak self] in self?.onFailure?(reason) }
     }
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
 

@@ -152,7 +152,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         willSet { networkAttempt?.cancel() }
     }
     private var browserWiFiStability = WiFiStartupStability()
-    private var lastWiFiPath: NWPath?
+    private var lastWiFiPath: Network.NWPath?
     private var waitingForNetwork = false
     private var networkRestartCount = 0
     private var localStartupID: UUID?

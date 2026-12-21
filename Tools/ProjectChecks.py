@@ -20,8 +20,8 @@ version = plist.get("CFBundleShortVersionString", "")
 build = plist.get("CFBundleVersion", "")
 check(re.match(r"^\d+\.\d+\.\d+$", version), f"版本号格式异常: {version}")
 check(str(build).isdigit(), f"build 不是数字: {build}")
-check(version == "1.6.21" and str(build) == "216",
-      f"本次版本应为 1.6.21（216），实际 {version}（{build}）")
+check(version == "1.6.22" and str(build) == "217",
+      f"本次版本应为 1.6.22（217），实际 {version}（{build}）")
 
 receiver = (root / "App/ReceiverViewController.swift").read_text(encoding="utf-8")
 check('name.contains("AE6 Pro")' in receiver and "width: 2048, height: 968" in receiver,
@@ -198,7 +198,7 @@ check("reconnectPolicy.action(id:id,family:family" in bms_client
       and "reconnectPolicy.finishScan(id:id,family:self.selectedFamily)" in bms_client
       and "reconnectPolicy.finishScan(id:item.identifier,family:selectedFamily)" in bms_client,
       "陆行重扫判定或重连接线缺失")
-check("陆行连接已清理，下次重连先重新扫描已选设备" in bms_client
+check("陆行连接已清理，前台重连优先重新扫描已选设备" in bms_client
       and "陆行重扫超时，尝试按已保存的设备标识连接" in bms_client,
       "陆行重连清理或超时回退记录缺失")
 check("reconnectPolicy = BMSReconnectPolicy()" in bms_client
@@ -276,6 +276,38 @@ wifi_tests = wifi_tests_path.read_text(encoding="utf-8") if wifi_tests_path.exis
 check("testRejectUnusableAddresses" in wifi_tests and "testRecoveryAfterLossOrSwitch" in wifi_tests
       and "testCancelledWaitSuppressesFirstDelayedEndpointOnly" in wifi_tests,
       "Wi-Fi 状态机测试缺失")
+
+# 1.6.22：只补 BMS 锁屏/后台链路看护、真过期和前后台恢复；不混后台视频/音频修复。
+bms_experience_22 = (root / "Sources/TDSCarKitCore/BMSExperience.swift").read_text(encoding="utf-8")
+bms_client_22 = (root / "App/ANTBMSClient.swift").read_text(encoding="utf-8")
+check("struct BMSLinkWatchdog" in bms_experience_22 and "graceUntil = now + 4" in bms_experience_22
+      and "background: Bool = false, knownPeripheral: Bool = false" in bms_experience_22
+      and "let limit: TimeInterval = family == .ant || family == .luxing ? 3 : 8" in bms_experience_22,
+      "BMS 链路看护或有限断开等待缺失")
+check("private var watchdog = BMSLinkWatchdog()" in bms_client_22
+      and "didEnterBackgroundNotification" in bms_client_22
+      and "willEnterForegroundNotification" in bms_client_22
+      and "private func handleBackground()" in bms_client_22
+      and "private func handleForeground()" in bms_client_22,
+      "BMS 前后台生命周期接线缺失")
+check("sample.isFresh(at: ProcessInfo.processInfo.systemUptime)" in bms_client_22
+      and "maximumAge: maximumAge" not in bms_client_22 and "let maximumAge: TimeInterval" not in bms_client_22,
+      "后台放宽 60 秒旧读数未移除或前台 5 秒过期被改动")
+check("watchdog.connectionTimedOut(now: now, started: connectedAt" in bms_client_22
+      and "watchdog.tick(now: now, lastValid: lastValidAt)" in bms_client_22,
+      "连接超时或主循环暂停恢复未接入看门狗")
+check("private var lastBackgroundTick" not in bms_client_22
+      and "if UIApplication.shared.applicationState != .active" not in bms_client_22.split("private func tick()")[1].split("private func poll()")[0],
+      "旧的后台轮询降频仍在干扰新看门狗")
+watchdog_tests_path = root / "Tests/TDSCarKitCoreTests/BMSLinkWatchdogTests.swift"
+watchdog_tests = watchdog_tests_path.read_text(encoding="utf-8") if watchdog_tests_path.exists() else ""
+check("testMainLoopPauseAllowsOnlyOneRecoveryWindowUntilNextSample" in watchdog_tests
+      and "testBackgroundConnectCanWaitForDeviceButDiscoveryStillTimesOut" in watchdog_tests
+      and "testEveryGATTFamilyHasABoundedCancellationWait" in (root / "Tests/TDSCarKitCoreTests/BMSReconnectPolicyTests.swift").read_text(encoding="utf-8"),
+      "BMS 锁屏看护或断开等待测试缺失")
+check("outputMode.zeehoAE6" not in bms_client_22 and "BackgroundVideoProgress" not in bms_client_22
+      and "BackgroundKeepAlive" not in bms_client_22,
+      "1.6.22 不应混入后台视频或其他功能")
 
 zip_code = receiver[receiver.find("enum SimpleZip"):]
 check("let method: UInt16 = 0" in zip_code, "诊断包必须使用 store，deflate 曾产出坏包")

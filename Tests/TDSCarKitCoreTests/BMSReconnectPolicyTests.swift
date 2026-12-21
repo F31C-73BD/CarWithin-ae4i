@@ -17,10 +17,31 @@ final class BMSReconnectPolicyTests: XCTestCase {
         let id = UUID()
         var policy = BMSReconnectPolicy()
         policy.disconnected(id: id, family: .luxing)
-        XCTAssertEqual(policy.action(id: id, family: .jbd, disconnectAge: 8), .waitForDisconnect)
+        XCTAssertEqual(policy.action(id: id, family: .jbd, disconnectAge: 1), .waitForDisconnect)
+        XCTAssertEqual(policy.action(id: id, family: .jbd, disconnectAge: 8), .connect)
         XCTAssertEqual(policy.action(id: id, family: .ant, disconnectAge: 8), .connect)
         policy.disconnected(id: id, family: .jbd)
         XCTAssertFalse(policy.finishScan(id: id, family: .luxing))
+    }
+
+    func testEveryGATTFamilyHasABoundedCancellationWait() {
+        for family in BMSFamily.allCases where family.supportsGATT {
+            var policy = BMSReconnectPolicy()
+            XCTAssertEqual(policy.action(id: UUID(), family: family, disconnectAge: 2), .waitForDisconnect)
+            XCTAssertEqual(policy.action(id: UUID(), family: family, disconnectAge: 8), .connect)
+        }
+    }
+
+    func testBackgroundLuXingSkipsScanOnlyWithKnownPeripheral() {
+        let id = UUID()
+        var policy = BMSReconnectPolicy()
+        policy.disconnected(id: id, family: .luxing)
+        XCTAssertEqual(policy.action(id: id, family: .luxing, disconnectAge: 1, background: true, knownPeripheral: true), .waitForDisconnect)
+        XCTAssertEqual(policy.action(id: id, family: .luxing, disconnectAge: nil, background: true, knownPeripheral: true), .connect)
+        policy.disconnected(id: id, family: .luxing)
+        XCTAssertEqual(policy.action(id: id, family: .luxing, disconnectAge: nil, background: true, knownPeripheral: false), .rescan)
+        policy.disconnected(id: id, family: .luxing)
+        XCTAssertEqual(policy.action(id: id, family: .luxing, disconnectAge: nil, background: false, knownPeripheral: true), .rescan)
     }
 
     func testAnotherDeviceClearsPendingRescan() {

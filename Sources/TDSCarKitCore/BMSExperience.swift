@@ -15,11 +15,14 @@ struct BMSReconnectPolicy {
         pendingScan = family == .luxing ? id : nil
     }
 
-    mutating func action(id: UUID, family: BMSFamily, disconnectAge: TimeInterval?) -> Action {
+    mutating func action(id: UUID, family: BMSFamily, disconnectAge: TimeInterval?,
+                         background: Bool = false, knownPeripheral: Bool = false) -> Action {
         if id != pendingScan || family != .luxing { pendingScan = nil }
-        if let age = disconnectAge, age < 3 || (family != .ant && family != .luxing) {
-            return .waitForDisconnect
-        }
+        // 主循环被挂起时，断开回调可能来得晚或丢失；给非 ANT/陆行板型一个有上限的等待。
+        let limit: TimeInterval = family == .ant || family == .luxing ? 3 : 8
+        if let age = disconnectAge, age < limit { return .waitForDisconnect }
+        // 后台已知模块可能不广播服务标识；只有系统能提供这台设备时才跳过重扫。
+        if background && knownPeripheral { pendingScan = nil }
         return pendingScan == id ? .rescan : .connect
     }
 
@@ -28,6 +31,47 @@ struct BMSReconnectPolicy {
         guard family == .luxing, pendingScan == id else { return false }
         pendingScan = nil
         return true
+    }
+}
+
+/// 主循环暂停不等于已经建立的蓝牙链路坏了。每次读数中断只给一个恢复窗口，不改旧读数的时间。
+struct BMSLinkWatchdog {
+    private var lastTick: TimeInterval?
+    private var graceUntil: TimeInterval?
+    private(set) var pendingBackgroundConnect = false
+
+    mutating func connected(now: TimeInterval) {
+        pendingBackgroundConnect = false
+        lastTick = now
+        graceUntil = nil
+    }
+
+    mutating func beginConnect(background: Bool) {
+        self = Self()
+        pendingBackgroundConnect = background
+    }
+
+    mutating func foregrounded() { pendingBackgroundConnect = false }
+
+    mutating func tick(now: TimeInterval, lastValid: TimeInterval?) -> Bool {
+        defer { lastTick = now }
+        guard let lastValid else { return false }
+        if let lastTick, now - lastTick >= 3, now - lastValid >= 3, graceUntil == nil {
+            graceUntil = now + 4
+            return true
+        }
+        return false
+    }
+
+    func waitingForResponse(now: TimeInterval) -> Bool {
+        guard let graceUntil else { return false }
+        return now < graceUntil
+    }
+
+    func connectionTimedOut(now: TimeInterval, started: TimeInterval, connecting: Bool) -> Bool {
+        // 后台正在连接时把请求留给系统；前台恢复正常 15 秒超时。
+        if pendingBackgroundConnect && connecting { return false }
+        return now - started > 15
     }
 }
 

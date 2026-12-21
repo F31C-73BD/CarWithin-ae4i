@@ -33,8 +33,6 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     private var reader: CBCharacteristic?
     private var parser = BMSReadOnlyProtocol(family: .ant)
     private var timer: Timer?
-    /// 后台轮询节流用。
-    private var lastBackgroundTick: TimeInterval = 0
     private var reconnectWork: DispatchWorkItem?
     private var scanTimeout: DispatchWorkItem?
     private var enabled = false
@@ -49,6 +47,11 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     private var retryDelay: TimeInterval = 2
     private var disconnecting: [UUID: TimeInterval] = [:]
     private var reconnectPolicy = BMSReconnectPolicy()
+    private var watchdog = BMSLinkWatchdog()
+    private var lastNotificationAt: TimeInterval?
+    private var foregroundObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var inBackground = false
     private var access: BMSAccessStore.Access?
     private(set) var status = "未连接 BMS"
     private(set) var sample: ANTBMSSample?
@@ -83,10 +86,8 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         pendingSelection?.family ?? savedFamily ?? .ant
     }
     var freshReading: ANTBMSReading? {
-        // 锁屏后 iOS 会节流 BLE 通知投递，5 秒阈值太紧会导致叠加层直接冻结；
-        // 前台保持 5 秒，后台放宽到 60 秒。
-        let maximumAge: TimeInterval = UIApplication.shared.applicationState == .active ? 5 : 60
-        guard let sample, sample.isFresh(at: ProcessInfo.processInfo.systemUptime, maximumAge: maximumAge) else { return nil }
+        // 1.6.22：恢复严格 5 秒真过期；锁屏节流由链路看护和日志区分，不再把旧读数当新读数。
+        guard let sample, sample.isFresh(at: ProcessInfo.processInfo.systemUptime) else { return nil }
         return sample.reading
     }
     init(defaults: UserDefaults = .standard) {
@@ -122,20 +123,82 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         update("原板型已不再支持，请重新选择设备与板型", phase: .needsFamily)
         return true
     }
-    deinit { timer?.invalidate(); reconnectWork?.cancel(); scanTimeout?.cancel() }
+    deinit {
+        timer?.invalidate(); reconnectWork?.cancel(); scanTimeout?.cancel()
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+    }
     func start() {
         guard !enabled else { return }
         enabled = true
         automaticReconnect = true
+        inBackground = UIApplication.shared.applicationState == .background
+        if foregroundObserver == nil {
+            backgroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.handleBackground() }
+            foregroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.handleForeground() }
+        }
         if central == nil { central = CBCentralManager(delegate:self,queue:.main) }
         else if central?.state == .poweredOn { connectRememberedOrScan() }
         else { update("等待蓝牙可用", phase: .bluetoothUnavailable) }
         let timer = Timer(timeInterval:0.25,repeats:true) { [weak self] _ in self?.tick() }
         self.timer=timer;RunLoop.main.add(timer,forMode:.common)
     }
+    private func logLink(_ event: String) {
+        guard selectedID != nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        func age(_ instant: TimeInterval?) -> String {
+            instant.map { "\(Int(max(0, now - $0)))秒前" } ?? "无"
+        }
+        onLog?("\(selectedFamily.shortName) \(event) · \(inBackground ? "后台" : "前台") · \(phase) · 最近通知 \(age(lastNotificationAt)) · 有效读数 \(age(lastValidAt))")
+    }
+
+    private func handleBackground() {
+        inBackground = true
+        guard enabled, automaticReconnect, selectedID != nil else { return }
+        logLink("进入后台")
+        if peripheral?.state == .connecting { watchdog.beginConnect(background: true) }
+        // A scheduled retry may never run while suspended. Hand the reconnect to
+        // CoreBluetooth while the app still has execution time.
+        if peripheral == nil, reconnectWork != nil, selectedFamily.supportsGATT {
+            reconnectWork?.cancel(); reconnectWork = nil
+            connectRememberedOrScan()
+        } else {
+            poll()
+        }
+    }
+
+    private func handleForeground() {
+        inBackground = false
+        if watchdog.pendingBackgroundConnect, peripheral?.state == .connecting {
+            // Give the outstanding system request its normal foreground timeout.
+            connectedAt = ProcessInfo.processInfo.systemUptime
+        }
+        watchdog.foregrounded()
+        guard enabled, automaticReconnect, selectedID != nil, central?.state == .poweredOn else { return }
+        logLink("回到前台")
+        if let item = peripheral {
+            if item.state == .disconnected {
+                disconnected(item, "回到前台时蓝牙已断开")
+            } else {
+                tick()
+            }
+            return
+        }
+        // Leave manual discovery and access failures alone.
+        guard !scanRequested, phase != .needsAccess else { return }
+        reconnectWork?.cancel(); reconnectWork = nil
+        retryDelay = 2
+        connectRememberedOrScan()
+    }
     func stop() {
         enabled=false;scanRequested=false;timer?.invalidate();timer=nil
         reconnectWork?.cancel();reconnectWork=nil;scanTimeout?.cancel();scanTimeout=nil
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver); self.foregroundObserver = nil }
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver); self.backgroundObserver = nil }
         central?.stopScan();pendingSelection=nil;lastReadingUptime=nil;clearConnection()
         reconnectPolicy = BMSReconnectPolicy();disconnecting.removeAll()
         update("未连接 BMS", phase: .idle)
@@ -260,14 +323,18 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         guard let id=selectedID else{scan();return}
         let family=selectedFamily
         let now=ProcessInfo.processInfo.systemUptime
-        let action=reconnectPolicy.action(id:id,family:family,disconnectAge:disconnecting[id].map{now-$0})
+        let known=discovered[id] ?? central.retrievePeripherals(withIdentifiers:[id]).first
+        let action=reconnectPolicy.action(id:id,family:family,disconnectAge:disconnecting[id].map{now-$0},
+                                          background:inBackground,knownPeripheral:known != nil)
         if action == .waitForDisconnect { scheduleReconnect();return }
+        if disconnecting[id] != nil { logLink("未收到断开回调，重新检查已选设备") }
         disconnecting.removeValue(forKey:id)
         if action == .rescan { scanRequested=true;beginScan();return }
         do {access=try BMSAccessStore.load(id)} catch {update(error.localizedDescription, phase: .needsAccess);return}
-        if let target=discovered[id] ?? central.retrievePeripherals(withIdentifiers:[id]).first {
+        if let target=known {
             central.stopScan();scanTimeout?.cancel();peripheral=target;target.delegate=self
             parser=BMSReadOnlyProtocol(family:family,password:access?.password,mac:access?.mac)
+            watchdog.beginConnect(background:inBackground)
             connectedAt=ProcessInfo.processInfo.systemUptime
             update("正在连接 \(selectedName)（\(family.shortName)）…", phase: .connecting);central.connect(target)
         } else {scanRequested=true;beginScan()}
@@ -317,16 +384,34 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     }
     func centralManager(_ central:CBCentralManager,didConnect item:CBPeripheral) {
         guard enabled,item === peripheral else{return}
+        watchdog.connected(now:ProcessInfo.processInfo.systemUptime)
         connectedAt=ProcessInfo.processInfo.systemUptime
         update("已连接蓝牙，正在发现 \(selectedFamily.shortName) 通道…", phase: .discovering)
         item.discoverServices(Array(Set(selectedFamily.channels.map(\.service))).map(CBUUID.init(string:)))
     }
-    func centralManager(_ central:CBCentralManager,didFailToConnect item:CBPeripheral,error:Error?) {disconnected(item,"BMS 连接失败")}
-    func centralManager(_ central:CBCentralManager,didDisconnectPeripheral item:CBPeripheral,error:Error?) {disconnected(item,"BMS 已断开")}
-    private func disconnected(_ item:CBPeripheral,_ reason:String) {
-        if disconnecting.removeValue(forKey:item.identifier) != nil {if enabled,peripheral==nil{scheduleReconnect()};return}
-        guard item === peripheral else{return}
-        clearConnection();guard enabled else{return};update(reason+"，等待重连", phase: .reconnecting);scheduleReconnect()
+    func centralManager(_ central:CBCentralManager,didFailToConnect item:CBPeripheral,error:Error?) {disconnected(item,"BMS 连接失败", error: error)}
+    func centralManager(_ central:CBCentralManager,didDisconnectPeripheral item:CBPeripheral,error:Error?) {disconnected(item,"BMS 已断开", error: error)}
+    private func disconnected(_ item: CBPeripheral, _ reason: String, error: Error? = nil) {
+        if disconnecting.removeValue(forKey: item.identifier) != nil {
+            if enabled, peripheral == nil, item.identifier == selectedID { scheduleReconnect() }
+            return
+        }
+        // A late cancellation from the previous attempt can reference the same CBPeripheral.
+        guard item === peripheral, item.state == .disconnected else { return }
+        let code = error.map { " (\(($0 as NSError).code))" } ?? ""
+        logLink(reason + code)
+        if parser.halted { tick(); return }
+        let resume = inBackground && lastValidAt != nil && automaticReconnect
+        clearConnection()
+        guard enabled, automaticReconnect else { return }
+        update(reason + "，等待重连", phase: .reconnecting)
+        if resume, item.identifier == selectedID, central?.state == .poweredOn {
+            // Only a link that actually delivered valid samples gets an immediate attempt.
+            discovered[item.identifier] = item
+            connectRememberedOrScan()
+        } else {
+            scheduleReconnect()
+        }
     }
     func peripheral(_ item:CBPeripheral,didDiscoverServices error:Error?) {
         guard enabled,item === peripheral else{return}
@@ -390,8 +475,10 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     func peripheral(_ item:CBPeripheral,didUpdateValueFor characteristic:CBCharacteristic,error:Error?) {
         guard enabled,item === peripheral,characteristic === reader,error==nil,let data=characteristic.value else{return}
         let now=ProcessInfo.processInfo.systemUptime
+        lastNotificationAt = now
         ProtocolTrace.shared.record(direction: "← BMS", port: 0, data: data)
         for reading in parser.append(data,now:now) {
+            watchdog.connected(now: now)
             sample=ANTBMSSample(reading:reading,uptime:now);lastValidAt=now;lastReadingUptime=now;retryDelay=2
             update("\(selectedFamily.shortName) 实时数据已连接", phase: .receiving)
         }
@@ -412,11 +499,6 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     private func tick() {
         guard enabled else{return}
         let now=ProcessInfo.processInfo.systemUptime
-        // 后台降低轮询频率（前台 0.25 秒，后台约 3 秒一次），减少 BLE 唤醒与丢包。
-        if UIApplication.shared.applicationState != .active {
-            if now - lastBackgroundTick < 3.0 { return }
-            lastBackgroundTick = now
-        }
         if parser.halted {
             let message = parser.error ?? "所选板型协议不兼容，请核对配置后重试"
             automaticReconnect = false
@@ -424,12 +506,25 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
             return
         }
         if sample != nil,freshReading==nil{update("BMS 数据已过期，等待恢复")}
+        if let item = peripheral, item.state == .disconnected, phase != .connecting {
+            disconnected(item, "轮询时发现蓝牙已断开")
+            return
+        }
+        if peripheral?.state == .connected {
+            if watchdog.tick(now: now, lastValid: lastValidAt) {
+                logLink("轮询间隔过长，先恢复读取")
+            }
+            if watchdog.waitingForResponse(now: now) {
+                poll(); onChange?(); return
+            }
+        }
         if !sendQueue.isEmpty || writePending {
             if now-queuedAt>8{failConnection("BMS 发送超时");return}
         }
         if let channelAt {
             let firstTimeout=selectedFamily == .yanyang ? 30.0:selectedFamily == .jbd ? 25.0:12.0
             if now-(lastValidAt ?? channelAt)>(lastValidAt == nil ? firstTimeout:12){
+                logLink("蓝牙通道读取超时")
                 if let error=parser.error{onLog?(error)}
                 // 上游 1.0.9：蚂蚁板已经收到过有效数据后中断，重连同一台，别换通道。
                 if selectedFamily == .ant, lastValidAt != nil {
@@ -439,7 +534,10 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
                 }
                 return
             }
-        } else if let connectedAt,now-connectedAt>15{failConnection("BMS 服务发现或连接超时");return}
+        } else if let connectedAt, watchdog.connectionTimedOut(now: now, started: connectedAt,
+                                                                connecting: peripheral?.state == .connecting) {
+            failConnection("BMS 服务发现或连接超时"); return
+        }
         poll();onChange?()
     }
     private func poll() {
@@ -467,11 +565,13 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     }
     private func failConnection(_ message:String, phase: BMSConnectionPhase = .reconnecting){clearConnection();update(message, phase: phase);scheduleReconnect()}
     private func clearConnection() {
+        watchdog = BMSLinkWatchdog()
+        lastNotificationAt = nil
         let previous=peripheral
         if let previous,previous.identifier==selectedID,selectedFamily == .luxing {
             reconnectPolicy.disconnected(id:previous.identifier,family:.luxing)
             discovered.removeValue(forKey:previous.identifier)
-            onLog?("陆行连接已清理，下次重连先重新扫描已选设备")
+            onLog?("陆行连接已清理，前台重连优先重新扫描已选设备")
         }
         peripheral=nil;writer=nil;reader=nil;sample=nil;connectedAt=nil;channelAt=nil;lastValidAt=nil
         links=[];linkIndex = -1;remainingServices=0;writePending=false;sendQueue=[];access=nil
